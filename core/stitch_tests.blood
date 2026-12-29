@@ -308,3 +308,60 @@ test "a glance is small and follows the place on the screen" {
     assert s.push(view(src, 500, 300)) is .Still
     assert s.glance(100, 200) != g
 }
+
+/// The view with a scroll bar in a margin beside the page.
+priv fn with_bar(src: Raster, y: u64, h: u64) -> Raster {
+    let f = Raster.filled(src.w + 40, h, 0xffffffff)
+    f.put(0, 0, view(src, y, h))
+    let length = h * h / src.h
+    f.fill_rect(PxRect { x: src.w + 20, y: y * (h - length) / (src.h - h), w: 12, h: length }, 0x808080ff)
+    f
+}
+
+test "a scroll bar under a header that stays leaves nothing behind either" {
+    let src = page(400, 1600)
+    let topped = 40u64
+    let s = Stitcher.new(under_header(with_bar(src, 0, 300), topped))
+    let y: u64 = 0
+    for step in [25u64, 40, 60, 80, 110, 90, 130, 150, 120, 95] {
+        y += step
+        assert s.push(under_header(with_bar(src, y, 300), topped)) == .Added { rows: step }
+    }
+    let done = s.finish()
+    assert done.crop(PxRect { x: 401, y: topped, w: done.w - 401, h: done.h - topped }) == Raster.filled(done.w - 401, done.h - topped, 0xffffffff)
+}
+
+priv fn under_header(move f: Raster, h: u64) -> Raster {
+    let w = f.w
+    f.fill_rect(PxRect { x: 0, y: 0, w, h }, 0x23395dff)
+    f.fill_rect(PxRect { x: 20, y: 12, w: 90, h: 14 }, 0xffffffff)
+    f
+}
+
+test "a scroll bar leaves nothing behind" {
+    let src = page(400, 1600)
+    let s = Stitcher.new(with_bar(src, 0, 300))
+    let y: u64 = 0
+    for step in [25u64, 40, 60, 80, 110, 90, 130, 150, 120, 95] {
+        y += step
+        assert s.push(with_bar(src, y, 300)) == .Added { rows: step }
+    }
+    let done = s.finish()
+    assert done.crop(PxRect { x: 0, y: 0, w: 400, h: done.h }) == view(src, 0, y + 300)
+    assert done.crop(PxRect { x: 401, y: 0, w: done.w - 401, h: done.h }) == Raster.filled(done.w - 401, done.h, 0xffffffff)
+}
+
+test "a small button that floats over text costs none of the text" {
+    let src = page(400, 1600)
+    let shown = view(src, 0, 300)
+    shown.fill_rect(PxRect { x: 200, y: 250, w: 30, h: 30 }, 0xeeeeeeff)
+    let s = Stitcher.new(move shown)
+    let y: u64 = 0
+    for step in [25u64, 40, 60, 80, 110, 90] {
+        y += step
+        let next = view(src, y, 300)
+        next.fill_rect(PxRect { x: 200, y: 250, w: 30, h: 30 }, 0xeeeeeeff)
+        let _ = s.push(move next)
+    }
+    assert s.finish().crop(PxRect { x: 0, y: 0, w: 400, h: y + 200 }) == view(src, 0, y + 200)
+}

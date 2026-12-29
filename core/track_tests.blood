@@ -75,15 +75,14 @@ test "a bar above a page that goes sideways is left out" {
     assert done.crop(PxRect { x: 0, y: done.h - 150, w: 570, h: 150 }) == whole
 }
 
-test "a carousel on a page that stands still changes nothing about the direction" {
+test "a carousel that turned before the page went down is forgotten" {
     let src = sheet(1400, 200)
     let page = sheet(1400, 300).turned()
     let t = Track.new(slides(page, src, 0, 0))
     for x in 1..10u64 { let _ = t.push(slides(page, src, x * 25, 0)) }
-    assert !t.sideways()
-    let length = t.length()
-    for y in [70u64, 100, 140, 190] { assert t.push(slides(page, src, 250, y)) is .Added { .. } }
-    assert !t.sideways() && t.length() == length + 190
+    assert !t.all_sideways()
+    for y in [70u64, 100, 140, 190] { let _ = t.push(slides(page, src, 250, y)) }
+    assert !t.sideways() && t.length() == 200 + 190
 }
 
 test "the glance of a sideways page is wide and stays inside its room" {
@@ -93,4 +92,54 @@ test "the glance of a sideways page is wide and stays inside its room" {
     let g = t.glance(160, 400)
     assert g.w >= 157 && g.w <= 160 && g.h > 30 && g.h < 80
     assert Track.new(window(src, 0, 0)).glance(160, 400).w <= 160
+}
+
+/// A bar, a heading and one line that goes sideways, with nothing below them.
+priv fn one_line(line: Raster, x: u64) -> Raster {
+    let f = Raster.filled(600, 640, 0xffffffff)
+    for i in 0..30u64 { f.fill_rect(PxRect { x: 6 + i * 19, y: 12 + i % 5, w: 7 + i % 6, h: 40 }, 0x334455ff) }
+    for i in 0..18u64 { f.fill_rect(PxRect { x: 8 + i * 17, y: 110 + i % 7, w: 6 + i % 5, h: 30 }, 0x000000ff) }
+    for y in 0..line.h { for c in 0..600u64 { f.set(c, 190 + y, line.at(x + c, y)) } }
+    f
+}
+
+test "one line that goes sideways on an empty page is enough" {
+    let line = sheet(1600, 26)
+    let t = Track.new(one_line(line, 0))
+    for x in [12u64, 40, 90, 150, 230, 330, 450, 600, 760, 900] {
+        assert t.push(one_line(line, x)) is .Added { .. }
+        assert t.sideways() && t.place() == x
+    }
+    let done = t.finish()
+    assert done.w == 1500 && done.h > 400
+    // The line is in it whole, and nothing of the heading above.
+    let top = 190 - (640 - done.h)
+    assert done.crop(PxRect { x: 0, y: top, w: 1500, h: 26 }) == line.crop(PxRect { x: 0, y: 0, w: 1500, h: 26 })
+    assert done.crop(PxRect { x: 0, y: 0, w: 1500, h: top }) == Raster.filled(1500, top, 0xffffffff)
+    // The line is also among the places to try.
+    let hit = false
+    for s in t.spots() { if s.y >= 190 && s.y < 216 { hit = true } }
+    assert hit
+}
+
+/// The line with a scroll bar 16 rows under it, as wide as `600` is of the line.
+priv fn barred_line(line: Raster, x: u64) -> Raster {
+    let f = one_line(line, x)
+    let length = 600 * 600 / line.w
+    f.fill_rect(PxRect { x: x * (600 - length) / (line.w - 600), y: 240, w: length, h: 14 }, 0x808080ff)
+    f
+}
+
+test "the scroll bar under one line that goes sideways leaves nothing behind" {
+    let line = sheet(1260, 26)
+    let t = Track.new(barred_line(line, 0))
+    let x: u64 = 0
+    while x < 660 {
+        x += 20
+        let _ = t.push(barred_line(line, x))
+    }
+    let done = t.finish()
+    let top = 190 - (640 - done.h)
+    assert done.w == 1260
+    assert done.crop(PxRect { x: 0, y: top + 30, w: 1260, h: 60 }) == Raster.filled(1260, 60, 0xffffffff)
 }

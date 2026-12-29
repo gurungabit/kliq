@@ -336,7 +336,7 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
                     s.scrolling.push(Scrolling { display: d, at, track: kliq_core.Track.new(move frame) })
                     std.sys.Stdio.eprintln("      scrolling other apps: ${kliq_native.Desktop.scroll_access()}")
                     if c.auto { s.jobs.push(.AutoScroll) }
-                    c.go(.Scrolling, 5000)
+                    c.go(.Scrolling, if c.auto { 15000 } else { 5000 })
                 }
                 .Err(e) => {
                     c.say("scrolling", false, "${e}")

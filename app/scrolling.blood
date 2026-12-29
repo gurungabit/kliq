@@ -26,6 +26,9 @@ pub struct Scrolling {
     pub moved: bool = false
     pub across: bool = false
     /// Frames in a row in which the page stood still, and where it stood.
+    /// Places the pointer can go, and the one it is at.
+    pub spots: Vec<kliq_core.Place> = []
+    pub spot: u64 = 0
     pub idle: u64 = 0
     pub length: u64 = 0
     pub place: u64 = 0
@@ -61,6 +64,8 @@ pub enum Steer {
     Wait
     /// Pixels to scroll on, sideways and down.
     By { x: i32, y: i32 }
+    /// Nothing moves here: put the pointer at the next place and go on.
+    Elsewhere { x: u64, y: u64 }
     /// The end of the page.
     End
     /// Nothing here scrolls.
@@ -69,8 +74,8 @@ pub enum Steer {
 
 /// Frames without a move after which the page has ended. Feeds need a moment to load more.
 priv const PATIENCE: u64 = 70
-/// Frames without a move after which a page that never moved is tried sideways.
-priv const FIRST_TRY: u64 = 20
+/// Frames without a move after which a page that never moved is tried sideways, or elsewhere.
+priv const FIRST_TRY: u64 = 14
 /// Frames without a match after which Kliq stops looking for its place.
 priv const GIVES_UP: u64 = 80
 /// Points a frame at most: about 800 a second, so that pictures on the page can load.
@@ -79,17 +84,25 @@ priv const PACE: f32 = 26.0
 pub fn Scrolling.start_auto(mut s: Scrolling) {
     s.auto = true
     s.moved = false
-    s.across = false
+    s.across = s.track.all_sideways()
+    s.spots = s.track.spots()
+    s.spot = 0
+    s.stand()
+}
+
+/// Counts from here whether the page moves.
+priv fn Scrolling.stand(mut s: Scrolling) {
+    let (length, place) = s.track.progress(s.across)
     s.idle = 0
-    s.length = s.track.length()
-    s.place = s.track.place()
+    s.length = length
+    s.place = place
 }
 
 /// Follows the frame that was just pushed. The next step waits for it, so a slow page or a slow
 /// computer only makes Kliq scroll slower.
 pub fn Scrolling.steer(mut s: Scrolling) -> Steer {
     if s.full { return .End }
-    let across = s.track.sideways() || s.across
+    let across = s.across
     let view = if across { s.at.w } else { s.at.h }
     let step = kliq_core.clamp_f(view.to_f32() / 12.0, 4.0, PACE * s.display.scale).to_i32()
     if s.misses > 0 {
@@ -98,20 +111,25 @@ pub fn Scrolling.steer(mut s: Scrolling) -> Steer {
         if s.misses < MISSES || !s.auto { return .Wait }
         return if across { .By { x: 0 - step / 2, y: 0 } } else { .By { x: 0, y: 0 - step / 2 } }
     }
-    if s.track.length() != s.length || s.track.place() != s.place {
-        s.length = s.track.length()
-        s.place = s.track.place()
+    if s.track.progress(across) != (s.length, s.place) {
+        s.stand()
         s.moved = true
-        s.idle = 0
     } else {
         s.idle += 1
     }
     if s.idle >= PATIENCE || (!s.moved && s.idle >= FIRST_TRY) {
-        if s.moved || s.track.grown() { return .End }
-        if s.across { return .Stuck }
-        s.across = true
-        s.idle = 0
-        return .By { x: step, y: 0 }
+        // The user may have scrolled to the end already.
+        if s.moved || s.length > view { return .End }
+        if !across {
+            s.across = true
+            s.stand()
+            return .By { x: step, y: 0 }
+        }
+        s.spot += 1
+        if s.spot >= s.spots.len() { return .Stuck }
+        s.across = false
+        s.stand()
+        return .Elsewhere { x: s.spots[s.spot].x, y: s.spots[s.spot].y }
     }
     if across { .By { x: step, y: 0 } } else { .By { x: 0, y: step } }
 }

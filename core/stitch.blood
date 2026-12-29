@@ -27,6 +27,13 @@ pub struct Stitcher {
     /// For each column of pixels, in how many moves it moved along or stood still.
     priv moves: Vec<u32>
     priv stands: Vec<u32>
+    /// For each column, in how many moves something in it went its own way, and in how many
+    /// something in it went along with the page. A scroll bar only does the first.
+    priv strays: Vec<u32>
+    priv follows: Vec<u32>
+    priv times: u32 = 0
+    /// The narrowest band beside still columns that may count as the page.
+    priv least: u64
 }
 
 /// A row is described by the mean brightness of this many blocks along it. Systems dither what
@@ -58,10 +65,16 @@ priv const SOLID: u64 = 48
 priv const STAYED: u64 = 4
 
 pub fn Stitcher.new(move first: Raster) -> Stitcher {
+    let least = std.num.max(first.w / 8, GROUP * 4)
+    Stitcher.within(move first, least)
+}
+
+/// The same for a page that may be as narrow as `least` between things that stand still.
+pub fn Stitcher.within(move first: Raster, least: u64) -> Stitcher {
     let rows = describe(first)
     let (w, h) = (first.w, first.h)
     let grid = sparse(first)
-    Stitcher { picture: move first, w, h, known: rows.clone(), rows: move rows, at: 0, grid: move grid, moves: Vec.filled(w, 0u32), stands: Vec.filled(w, 0u32) }
+    Stitcher { picture: move first, w, h, known: rows.clone(), rows: move rows, at: 0, grid: move grid, moves: Vec.filled(w, 0u32), stands: Vec.filled(w, 0u32), strays: Vec.filled(w, 0u32), follows: Vec.filled(w, 0u32), least }
 }
 
 /// Every `SPARSE`th row is enough to tell which columns move.
@@ -72,12 +85,18 @@ priv fn sparse(r: Raster) -> Vec<u8> {
     let y: u64 = 0
     while y < r.h {
         for x in 0..r.w {
-            let i = (y * r.w + x) * PX
-            out.push(((r.rgba[i].to_u32() + r.rgba[i + 1].to_u32() * 2 + r.rgba[i + 2].to_u32()) / 4).to_u8())
+            out.push(bright(r, y * r.w + x))
         }
         y += SPARSE
     }
     out
+}
+
+/// The brightness of pixel number `n`.
+@inline
+priv fn bright(r: Raster, n: u64) -> u8 {
+    let i = n * PX
+    ((r.rgba[i].to_u32() + r.rgba[i + 1].to_u32() * 2 + r.rgba[i + 2].to_u32()) / 4).to_u8()
 }
 
 /// What one column did between two frames.
@@ -116,7 +135,7 @@ priv const GROUP: u64 = 24
 
 /// The band between the outermost groups of columns that moved, as wide as the still columns
 /// beside it allow. Without anything still at a side it reaches the edge.
-priv fn band_of(c: Vec<Column>) -> Band {
+priv fn band_of(c: Vec<Column>, least: u64) -> Band {
     let w = c.len()
     let whole = Band { from: 0, to: w }
     if w < GROUP * 4 { return whole }
@@ -146,7 +165,7 @@ priv fn band_of(c: Vec<Column>) -> Band {
     // The faint edge of a sidebar's letters is too light to count as still, so a bit more goes.
     from = if left < MIN_SIDE { 0 } else { from + std.num.min((first - from) / 2, FRINGE) }
     to = if right < MIN_SIDE { w } else { to - std.num.min((to - last) / 2, FRINGE) }
-    if to - from < std.num.max(w / 8, GROUP * 4) { whole } else { Band { from, to } }
+    if to - from < least { whole } else { Band { from, to } }
 }
 
 priv const FRINGE: u64 = 12
@@ -180,10 +199,10 @@ priv const ALL: Span = Span { from: 0, to: COMPARED }
 
 /// The blocks that lie inside `b` in a picture `w` wide. Beside a sidebar the last one is left
 /// out as well, for the scroll bar of the part that moves.
-priv fn Band.span(b: Band, w: u64) -> Span {
+priv fn Band.span(b: Band, w: u64, fewest: u64) -> Span {
     let from = (b.from * BLOCKS + w - 1) / w
     let to = if b.to == w { COMPARED } else { (b.to * BLOCKS / w).saturating_sub(1) }
-    if to < from + 4 { ALL } else { Span { from, to } }
+    if to < from + fewest { ALL } else { Span { from, to } }
 }
 
 /// The largest difference between row `i` of `a` and row `j` of `b`; once it is past the
@@ -434,7 +453,7 @@ pub fn Stitcher.push(mut s: Stitcher, move frame: Raster) -> Joined {
     if top == s.h { return .Still }
     let grid = sparse(frame)
     let seen = columns(s.grid, grid, s.w, top, s.h - still_bottom(s.rows, rows, s.h, ALL))
-    let over = band_of(seen).span(s.w)
+    let over = band_of(seen, s.least).span(s.w, if s.least < s.w / 8 { 1 } else { 4 })
     let fitted = s.fit(rows, over)
     // Columns that only looked still leave too little to go by.
     if fitted is .Err(still) && !still && over != ALL { fitted = s.fit(rows, ALL) }
@@ -443,6 +462,7 @@ pub fn Stitcher.push(mut s: Stitcher, move frame: Raster) -> Joined {
         .Err(still) => return if still { .Still } else { .Lost }
     }
     let before = s.picture.h
+    s.watch_bars(grid, f)
     let by = match f.moved {
         .Down { by, cut } => {
             s.add_below(frame, rows, by, cut)
@@ -574,13 +594,97 @@ priv fn Stitcher.band(s: Stitcher) -> Band {
         // One wrong look must not cut anything off.
         c.push(if s.moves[x] * 4 > s.stands[x] { .Moved } else if s.stands[x] >= 3 { .Stood } else { .Blank })
     }
-    band_of(c)
+    band_of(c, s.least)
 }
 
-/// The whole picture, without sidebars that stood still while the page moved.
+/// Compares the frame with the picture so far where they overlap, column by column, without the
+/// rows that stay put above and below the page.
+priv fn Stitcher.watch_bars(mut s: Stitcher, grid: Vec<u8>, f: Fit) {
+    // Frame row `r` is the picture's row `r + down - up`.
+    let (down, up) = match f.moved {
+        .Down { by, .. } => (s.at + by, 0u64)
+        .Up { by, .. } => if by > s.at { (0u64, by - s.at) } else { (s.at - by, 0u64) }
+    }
+    if f.moved is .Down { by, .. } && by == 0 { return }
+    let strays: Vec<u32> = Vec.filled(s.w, 0u32)
+    let follows: Vec<u32> = Vec.filled(s.w, 0u32)
+    for k in 1..s.h / SPARSE {
+        let r = k * SPARSE
+        // The row above is looked at too.
+        if r < up || r < f.top + SPARSE { continue }
+        if r >= f.end { break }
+        let y = r + down - up
+        if y >= s.picture.h { break }
+        for x in 0..s.w {
+            let v = grid[k * s.w + x]
+            if far_apart(v, bright(s.picture, y * s.w + x)) {
+                strays[x] += 1
+                continue
+            }
+            // An edge follows the page when the picture has it at the same place.
+            let above = grid[(k - 1) * s.w + x]
+            if y >= SPARSE && far_apart(v, above) && !far_apart(above, bright(s.picture, (y - SPARSE) * s.w + x)) { follows[x] += 1 }
+        }
+    }
+    s.times += 1
+    for x in 0..s.w {
+        if strays[x] >= 2 { s.strays[x] += 1 }
+        if follows[x] >= 2 { s.follows[x] += 1 }
+    }
+}
+
+/// The widest scroll bar, and how far its soft edge reaches.
+priv const BAR_MOST: u64 = 40
+priv const BAR_EDGE: u64 = 3
+
+/// The columns that only ever held a scroll bar.
+priv fn Stitcher.bars(s: Stitcher) -> Vec<Band> {
+    let out: Vec<Band> = []
+    if s.times < 3 { return out }
+    let x: u64 = 0
+    while x < s.w {
+        if !s.is_bar(x) {
+            x += 1
+            continue
+        }
+        let from = x
+        while x < s.w && s.is_bar(x) { x += 1 }
+        if x - from <= BAR_MOST { out.push(Band { from: from.saturating_sub(BAR_EDGE), to: std.num.min(x + BAR_EDGE, s.w) }) }
+    }
+    out
+}
+
+priv fn Stitcher.is_bar(s: Stitcher, x: u64) -> bool { s.strays[x] * 2 >= s.times && s.follows[x] * 4 <= s.strays[x] }
+
+/// The whole picture, without sidebars that stood still while the page moved, and without what its
+/// scroll bar left behind.
 pub fn Stitcher.finish(s: Stitcher) -> Raster {
     let b = s.band()
-    s.picture.crop(PxRect { x: b.from, y: 0, w: b.to - b.from, h: s.picture.h })
+    let out = s.picture.crop(PxRect { x: b.from, y: 0, w: b.to - b.from, h: s.picture.h })
+    for bar in s.bars() {
+        if bar.to <= b.from || bar.from >= b.to { continue }
+        out.close(bar.from.saturating_sub(b.from), std.num.min(bar.to, b.to) - b.from)
+    }
+    out
+}
+
+/// Replaces the columns `from` to `to` by a blend of what is beside them.
+priv fn Raster.close(mut r: Raster, from: u64, to: u64) {
+    if from == 0 && to >= r.w { return }
+    let n = to - from
+    for y in 0..r.h {
+        let left = if from > 0 { r.at(from - 1, y) } else { r.at(to, y) }
+        let right = if to < r.w { r.at(to, y) } else { left }
+        for x in from..to {
+            let k = x - from + 1
+            let i = (y * r.w + x) * PX
+            for c in 0..3u64 {
+                let shift = (24 - c * 8).to_u32()
+                let (u, v) = (((left >> shift) & 0xff).to_u64(), ((right >> shift) & 0xff).to_u64())
+                r.rgba[i + c] = ((u * (n + 1 - k) + v * k) / (n + 1)).to_u8()
+            }
+        }
+    }
 }
 
 /// A small copy `w` pixels wide and at most `h` tall: all of the picture, or as much as fits

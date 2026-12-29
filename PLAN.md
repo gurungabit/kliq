@@ -14,7 +14,7 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 
 **Next:**
 1. Build and run the self-check on a Windows PC, then fix what it finds. The same on a real Linux desktop, on Wayland above all.
-2. On the Mac, try by hand what a program couldn't press here: shortcuts, Escape, menus, dialogs, dragging a picture into another app from the editor and from the card, Auto-scroll (`--check DIR X,Y,W,H auto` runs it too once it is allowed), a second display, and starting and stopping a recording. Not tried yet: a recording of several hours, a disk that really fills up, and closing the lid in the middle.
+2. On the Mac, try by hand what a program couldn't press here: shortcuts, Escape, menus, dialogs, dragging a picture into another app from the editor and from the card, Auto-scroll in apps other than Chrome (`--check DIR X,Y,W,H auto` runs it on whatever window is in front there), a second display, and starting and stopping a recording. Not tried yet: a recording of several hours, a disk that really fills up, and closing the lid in the middle.
 3. Release work, under milestone 7.
 
 ## How it works for the user
@@ -104,8 +104,9 @@ Decisions:
 - The editor opens a picture much taller than the window at full width from its top, and scrolls only as far as the picture's edges. Blood limits a scale anchor to 0–1, so a picture's negative offset comes from a row aligned to its end.
 - Sidebars: every column of the area counts how often it stood still and how often it moved with the page. Still columns on either side of the moving ones are not compared, so a whole window can be picked, and are cut off the finished picture. With no still columns the picture keeps its full width.
 - A video that is fully in view at some moment is taken from that one frame. One taller than the area can't be, and may show a seam.
-- Sideways: the same matching runs on frames turned on their side. Both directions are followed until the picture has grown by a quarter of a view one way. What moves must reach over half of the area, or a carousel on a page would count.
-- Auto-scroll puts the pointer in the middle of the area, because systems scroll what is under it, and sends about 800 points a second at most, so pictures on the page can load. Each step waits for the frame of the last one. It goes back when it loses its place, tries sideways when nothing moves down, ends the capture when the page has stood still for about 2 seconds, and pauses when the pointer is moved away. Linux uses the X test extension if its library is there.
+- Sideways: the same matching runs on frames turned on their side. Both directions are followed until the picture has grown by a quarter of a view one way. A flat strip is enough, down to a single line on an empty page; if it was only a carousel, it is forgotten once the page itself goes down.
+- Auto-scroll puts the pointer in the middle of the area, because systems scroll what is under it, and sends about 800 points a second at most, so pictures on the page can load. Each step waits for the frame of the last one. It goes back when it loses its place, tries sideways when nothing moves down, then does both at other places with something on them, since the middle may be blank, ends the capture when the page has stood still for about 2 seconds, and pauses when the pointer is moved away. Linux uses the X test extension if its library is there.
+- A scroll bar moves against the page and would leave pieces of itself all along the picture. Narrow columns in which nothing ever follows the page are filled from what is beside them.
 - Pictures larger than 8,192 pixels are shown and exported in pieces in both directions, and a very wide one opens at its left at full height.
 - The live preview sits beside the area, and inside its right edge when there is no room and the system leaves Kliq's windows out of captures. On Linux it is left out then.
 - The ruler shows both gaps live, arrow keys move by one pixel, and a click copies the color.
@@ -161,8 +162,8 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | Quitting, or closing the recorded window | The recording is complete |
 | Colors in a recording | Off by at most 3 of 255 in 24 flat patches |
 | Kliq's bar, reminder and menu bar timer in a recording of the whole display | Not there |
-| Auto-scroll | **Not run for real:** it needs the Accessibility permission, which only the user can give. Its steering is tested on made-up pages: to the end, sideways, after a jump, and where nothing scrolls |
-| Tests | 128 pass (67 in `core`, 61 in `app`); `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
+| Auto-scroll | On a real page in Chrome on which one line goes sideways: found by itself and followed to its end, 1,800 to 3,568 columns. On a long page with a fixed header and sidebar: to the end, 8,262 rows |
+| Tests | 134 pass (72 in `core`, 62 in `app`); `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
 | Disk image | 2.3 MB |
 
 - One later run opened its first overlay in 119 ms, with a video playing and right after a new build; the middle was 47 ms.

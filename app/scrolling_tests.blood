@@ -27,6 +27,7 @@ priv fn ride(src: kliq_core.Raster, w: u64, h: u64, jump: u64) -> (Scrolling, St
                 x = std.num.min(std.num.max(x.to_i64() + dx.to_i64(), 0).to_u64(), src.w - w)
                 y = std.num.min(std.num.max(y.to_i64() + dy.to_i64(), 0).to_u64(), src.h - h)
             }
+            .Elsewhere { .. } => {}
             .End | .Stuck => return (move s, next, x, y)
         }
         if jump > 0 && frame == 12 { y = std.num.min(y + jump, src.h - h) }
@@ -60,6 +61,34 @@ test "an area in which nothing scrolls says so" {
     let (s, last, _, _) = ride(src, 200, 240, 0)
     assert last is .Stuck
     assert s.track.length() == 240
+}
+
+test "Kliq finds the one line that scrolls on a blank page" {
+    let line = long_page(26, 1500).turned()
+    let shown = kliq_core.Raster.filled(600, 640, 0xffffffff)
+    for i in 0..18u64 { shown.fill_rect(kliq_core.PxRect { x: 8 + i * 17, y: 110 + i % 7, w: 6 + i % 5, h: 30 }, 0x000000ff) }
+    let s = Scrolling { display: DEMO_FOR_SCROLL, at: kliq_core.PxRect { x: 0, y: 0, w: 600, h: 640 }, track: kliq_core.Track.new(with_line(shown, line, 0)), access: .Ready }
+    s.start_auto()
+    let (x, pointer) = (0u64, s.spots[0].y)
+    let last: Steer = .Wait
+    for _ in 0..2000u64 {
+        s.push(with_line(shown, line, x))
+        last = s.steer()
+        match last {
+            .By { x: dx, .. } => if pointer >= 190 && pointer < 216 { x = std.num.min(std.num.max(x.to_i64() + dx.to_i64(), 0).to_u64(), 900) }
+            .Elsewhere { y, .. } => pointer = y
+            .Wait => {}
+            .End | .Stuck => break
+        }
+    }
+    assert last is .End && x == 900
+    assert s.track.sideways() && s.track.length() == 1500
+}
+
+priv fn with_line(page: kliq_core.Raster, line: kliq_core.Raster, x: u64) -> kliq_core.Raster {
+    let f = page.crop(page.bounds())
+    f.put(0, 190, line.crop(kliq_core.PxRect { x, y: 0, w: 600, h: 26 }))
+    f
 }
 
 test "Kliq gives up looking for its place and waits for the user" {

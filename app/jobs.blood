@@ -512,15 +512,21 @@ priv fn watch_scroll(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kli
         .Wait => {}
         // The user took the pointer away.
         .By { x, y } => if !kliq_native.Desktop.scroll(x, y) { s.scrolling[0].auto = false }
+        .Elsewhere { x, y } => point_scroll(s, x, y)
         .End => {
             s.scrolling[0].auto = false
             s.jobs.push(.FinishScroll)
         }
         .Stuck => {
             s.scrolling[0].auto = false
-            tell(mut s, "Nothing scrolls in the middle of this area")
+            tell(mut s, "Nothing in this area scrolls")
         }
     }
+}
+
+/// Puts the pointer at a place in the scrolling capture's area.
+priv fn point_scroll(s: App, x: u64, y: u64) needs { kliq_native.Desktop } {
+    kliq_native.Desktop.scroll_at(s.scrolling[0].display.id, s.scrolling[0].at.x + x, s.scrolling[0].at.y + y)
 }
 
 priv fn auto_scroll(mut s: App) needs { kliq_native.Desktop } {
@@ -535,9 +541,8 @@ priv fn auto_scroll(mut s: App) needs { kliq_native.Desktop } {
         .Never => {}
         .Ask => kliq_native.Desktop.ask_to_scroll()
         .Ready => {
-            let at = s.scrolling[0].at
-            kliq_native.Desktop.scroll_at(s.scrolling[0].display.id, at.x + at.w / 2, at.y + at.h / 2)
             s.scrolling[0].start_auto()
+            point_scroll(s, s.scrolling[0].spots[0].x, s.scrolling[0].spots[0].y)
         }
     }
 }

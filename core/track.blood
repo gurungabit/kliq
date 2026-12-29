@@ -31,18 +31,30 @@ pub fn Raster.turned(r: Raster) -> Raster {
 
 priv const SQUARE: u64 = 32
 
+/// The place in the view of something that may scroll, in pixels.
+@derive(Copy, Eq, Show)
+pub struct Place { pub x: u64, pub y: u64 }
+
 pub struct Track {
     priv down: Stitcher
     /// The same frames turned; empty once the page turned out to go up and down.
     priv side: Vec<Stitcher>
+    /// The page goes sideways for certain, and `down` is left behind.
     priv settled: bool = false
+    /// Frames in a row that only fitted further up or down.
+    priv downs: u64 = 0
 }
 
-/// The direction is settled when the picture grew by this part of a view.
+/// The picture must have grown by this part of a view before a direction is ruled out.
 priv const SETTLES: u64 = 4
+/// And only the other direction must have fitted for this many frames.
+priv const IN_A_ROW: u64 = 3
+
+/// The flattest thing that may scroll sideways, such as a single line of text or code.
+priv const LINE: u64 = 24
 
 pub fn Track.new(move first: Raster) -> Track {
-    let turned = Stitcher.new(first.turned())
+    let turned = Stitcher.within(first.turned(), LINE)
     Track { down: Stitcher.new(move first), side: [move turned] }
 }
 
@@ -59,35 +71,76 @@ priv fn Stitcher.moves_most(s: Stitcher) -> bool {
     last > first && (last - first) * 2 >= s.w
 }
 
+/// Whether the page goes sideways, as far as it is known. A flat strip on a page counts until the
+/// page goes down: it may be a table in a page or a carousel that turns by itself.
 pub fn Track.sideways(t: Track) -> bool {
     if t.side.is_empty() { return false }
-    t.settled || (t.side[0].grown() > t.down.grown() * 2 && t.side[0].moves_most())
+    t.settled || t.side[0].grown() > t.down.grown() * 2
 }
 
+/// The same, and not only for something small on it.
+pub fn Track.all_sideways(t: Track) -> bool { t.sideways() && t.side[0].moves_most() }
+
 pub fn Track.push(mut t: Track, move frame: Raster) -> Joined {
-    if t.settled { return if t.side.is_empty() { t.down.push(move frame) } else { t.side[0].push(frame.turned()) } }
+    if t.settled { return t.side[0].push(frame.turned()) }
+    if t.side.is_empty() { return t.down.push(move frame) }
     let turned = frame.turned()
+    let (was_down, was_side) = (t.down.at, t.side[0].at)
     let down = t.down.push(move frame)
     let side = t.side[0].push(move turned)
-    let (a, b) = (t.down.grown(), t.side[0].grown())
-    if a * SETTLES >= t.down.h && a >= b * 2 {
-        t.settled = true
+    if down is .Added { .. } && !(side is .Added { .. }) && t.side[0].at == was_side { t.downs += 1 } else if t.down.at == was_down { t.downs = 0 }
+    if t.downs >= IN_A_ROW && t.down.grown() * SETTLES >= t.down.h {
         t.side.clear()
         return down
     }
-    if b * SETTLES >= t.side[0].h && b > a * 2 {
-        t.settled = true
-        if !t.side[0].moves_most() { t.side.clear() }
-    }
+    if t.side[0].grown() >= t.side[0].h && t.sideways() && t.side[0].moves_most() { t.settled = true }
     if t.sideways() { side } else { down }
 }
+
+/// How far the picture goes and where the view is, in one direction.
+pub fn Track.progress(t: Track, across: bool) -> (u64, u64) {
+    if !across { return (t.down.picture.h, t.down.at) }
+    if t.side.is_empty() { (0, 0) } else { (t.side[0].picture.h, t.side[0].at) }
+}
+
+/// Places with something on them halfway across the view, the nearest to its middle first. The
+/// part that scrolls may be small and the middle blank.
+pub fn Track.spots(t: Track) -> Vec<Place> {
+    let s = t.down
+    let tells = telling(s.rows, s.h, ALL)
+    let out: Vec<Place> = [Place { x: s.w / 2, y: s.h / 2 }]
+    let found: Vec<u64> = []
+    let y: u64 = 0
+    while y < s.h {
+        if !tells[y] {
+            y += 1
+            continue
+        }
+        // A group of lines close to each other, no taller than a part of the view.
+        let from = y
+        let last = y
+        while y < s.h && y < from + s.h / SPOTS && y <= last + LINE {
+            if tells[y] { last = y }
+            y += 1
+        }
+        if last >= from + MIN_EVIDENCE { found.push((from + last) / 2) }
+    }
+    while !found.is_empty() && out.len() < SPOTS {
+        let best: u64 = 0
+        for i in 1..found.len() { if away(found[i], s.h / 2) < away(found[best], s.h / 2) { best = i } }
+        out.push(Place { x: s.w / 2, y: found[best] })
+        let _ = (try found.remove(best)).ok()
+    }
+    out
+}
+
+priv const SPOTS: u64 = 12
+
+priv fn away(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
 
 /// Pixels along the way the page goes: of the whole picture, and before the view.
 pub fn Track.length(t: Track) -> u64 { if t.sideways() { t.side[0].picture.h } else { t.down.picture.h } }
 pub fn Track.place(t: Track) -> u64 { if t.sideways() { t.side[0].at } else { t.down.at } }
-
-/// Whether the picture is larger than one view.
-pub fn Track.grown(t: Track) -> bool { if t.sideways() { t.side[0].grown() > 0 } else { t.down.grown() > 0 } }
 
 /// The whole picture, without the parts beside the page that stood still.
 pub fn Track.finish(t: Track) -> Raster { if t.sideways() { t.side[0].finish().turned() } else { t.down.finish() } }
