@@ -528,6 +528,7 @@ static BOOL CALLBACK first_visible(HWND hwnd, LPARAM ctx) {
     *(HWND *)ctx = hwnd;
     return FALSE;
 }
+void kliq_app_listed(uint32_t on) { (void)on; }  // the taskbar lists windows, not programs
 void kliq_app_activate(void) {
     HWND hwnd = NULL;
     EnumThreadWindows(GetCurrentThreadId(), first_visible, (LPARAM)&hwnd);

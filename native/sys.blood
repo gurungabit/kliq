@@ -100,5 +100,6 @@ pub extern service Sys {
 
     fn window_overlay(title: [u8]) -> u32 = "kliq_window_overlay"
     fn app_activate() = "kliq_app_activate"
+    fn app_listed(on: u32) = "kliq_app_listed"
     fn dark() -> u32 = "kliq_dark"
 }

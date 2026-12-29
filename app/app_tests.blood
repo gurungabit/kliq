@@ -50,3 +50,16 @@ test "macOS counts window positions up from the bottom" {
     assert window_origin(d, kliq_core.Pos.new(110.0, 70.0), size, true) == ui.app.Point.new(110.0, 730.0)
     assert window_origin(d, kliq_core.Pos.new(110.0, 70.0), size, false) == ui.app.Point.new(110.0, 270.0)
 }
+
+test "Kliq is in the Dock only while an ordinary window is open" {
+    let d = kliq_native.Display { id: 1, w: 800.0, h: 600.0, px_w: 1600, px_h: 1200 }
+    let s = App { displays: [d], settings: kliq_core.Settings.defaults(true) }
+    assert !s.in_dock()
+    s.pins.push(Pin.new(1, kliq_core.test_card(40, 40), d))
+    assert !s.in_dock()
+    s.panel.open = true
+    assert s.in_dock()
+    s.panel.open = false
+    s.editors.push(Editor.new(2, kliq_core.test_card(40, 40), d))
+    assert s.in_dock()
+}

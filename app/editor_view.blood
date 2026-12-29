@@ -62,6 +62,8 @@ priv fn shortcuts(e: Editor, mut v: ui.View<EditMsg>) {
     v.key(letter("z"), cmd_shift, .Redo)
     v.key(letter("y"), cmd, .Redo)
     v.key(letter("c"), cmd, .Do { what: .Copy })
+    // Ctrl+C is what hands used to other systems press.
+    if is_mac() { v.key(letter("c"), ui.Mods { ctrl: true }, .Do { what: .Copy }) }
     v.key(letter("s"), cmd, .Do { what: .Save })
     v.key(letter("s"), cmd_shift, .Do { what: .SaveAs })
     v.key(letter("p"), cmd, .Do { what: .Pin })

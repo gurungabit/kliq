@@ -116,4 +116,6 @@ size_t kliq_qr_read(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, uin
 // Window touches the UI toolkit has no call for. `title` names one of this app's windows.
 uint32_t kliq_window_overlay(const uint8_t *title, size_t len);
 void kliq_app_activate(void);
+// Shows or hides the app among the running ones, where that is separate from its windows (the Dock).
+void kliq_app_listed(uint32_t on);
 uint32_t kliq_dark(void);  // 1 when the system uses a dark appearance

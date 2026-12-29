@@ -44,6 +44,9 @@ void kliq_wake_drain(void) {
     while (g_pipe[0] >= 0 && read(g_pipe[0], buf, sizeof buf) > 0) {}
 }
 
+// The app the user was in before Kliq.
+static NSRunningApplication *g_before;
+
 // Opening the app again, from Finder or Spotlight, only sends the running one an event.
 @interface KliqReopen : NSObject
 @end
@@ -57,6 +60,13 @@ void kliq_wake_drain(void) {
 
 int32_t kliq_start(void) {
     if (g_pipe[0] >= 0) return KLIQ_OK;
+    g_before = NSWorkspace.sharedWorkspace.frontmostApplication;
+    if ([g_before isEqual:NSRunningApplication.currentApplication]) g_before = nil;
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceDidActivateApplicationNotification
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            NSRunningApplication *app = note.userInfo[NSWorkspaceApplicationKey];
+            if (app && ![app isEqual:NSRunningApplication.currentApplication]) g_before = app;
+        }];
     if (pipe(g_pipe) != 0) return KLIQ_ERR_FAILED;
     for (int i = 0; i < 2; i++) {
         fcntl(g_pipe[i], F_SETFL, O_NONBLOCK);
@@ -190,6 +200,21 @@ uint32_t kliq_dark(void) {
 }
 
 void kliq_app_activate(void) { [NSApp activateIgnoringOtherApps:YES]; }
+void kliq_app_listed(uint32_t on) {
+    @autoreleasepool {
+        NSApplicationActivationPolicy want = on ? NSApplicationActivationPolicyRegular : NSApplicationActivationPolicyAccessory;
+        if (NSApp.activationPolicy == want) return;
+        [NSApp setActivationPolicy:want];
+        // The menu bar only changes to Kliq's when it becomes active after this.
+        if (on) {
+            kliq_app_activate();
+        } else if (NSApp.active && g_before && !g_before.terminated) {
+            // The last window closed: the keyboard goes back to where the user was.
+            [NSApp yieldActivationToApplication:g_before];
+            [g_before activateFromApplication:NSRunningApplication.currentApplication options:0];
+        }
+    }
+}
 
 size_t kliq_save_dialog(const uint8_t *name, size_t name_len, const uint8_t *dir, size_t dir_len, uint8_t *out, size_t cap) {
     @autoreleasepool {

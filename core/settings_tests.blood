@@ -4,6 +4,7 @@ test "settings survive a round trip" {
     let s = Settings.defaults(true)
     s.folder = "/tmp/Ünï \"shots\""
     s.format = .Jpeg
+    s.close_on_copy = true
     assert s.set_hotkey(.Area, Hotkey.none()) is .None
     assert s.set_hotkey(.Text, Hotkey { key: FN_BASE + 6, mods: 0 }) is .None
     assert Settings.from_json(s.to_json(), true) == s

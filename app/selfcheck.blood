@@ -205,11 +205,15 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             }
             s.panel.folder = c.dir.clone()
             s.panel.open = true
-            s.editors.clear()
+            s.settings.close_on_copy = true
+            s.jobs.push(.Output { id: s.editors[0].id, what: .Copy })
             s.pins.clear()
             c.go(.Settings, 700)
         }
         .Settings => {
+            c.say("close after copying", s.editors.is_empty(), "${s.editors.len()} editors left")
+            s.settings.close_on_copy = false
+            s.editors.clear()
             let _ = c.own_window(s, "settings window", settings_size(s.panel))
             s.panel.open = false
             c.go(.Read, 200)

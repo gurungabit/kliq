@@ -73,6 +73,8 @@ pub struct Settings {
     /// Where captures are saved; empty means the system's pictures folder.
     pub folder: str = ""
     pub format: Format = .Png
+    /// Copying from the editor also closes it.
+    pub close_on_copy: bool = false
 }
 
 /// Shift with the main modifier and a digit. macOS keeps 3, 4 and 5 for its own screenshots.
@@ -102,6 +104,7 @@ pub fn Settings.to_json(s: Settings) -> str {
     for a in ACTIONS { m.insert(a.key(), s.hotkey(a).to_text()) }
     m.insert("folder", s.folder.clone())
     m.insert("format", s.format.extension())
+    m.insert("close_on_copy", if s.close_on_copy { "yes" } else { "no" })
     std.json.encode(m)
 }
 
@@ -117,5 +120,6 @@ pub fn Settings.from_json(text: str, mac: bool) -> Settings {
     }
     if m.lookup_str("folder") is .Some(f) { s.folder = f }
     if m.lookup_str("format") is .Some(f) { s.format = Format.of_path(".${f}", .Png) }
+    if m.lookup_str("close_on_copy") is .Some(t) { s.close_on_copy = t == "yes" }
     s
 }

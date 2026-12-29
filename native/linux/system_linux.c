@@ -489,4 +489,5 @@ uint32_t kliq_window_overlay(const uint8_t *title, size_t len) {
     return 1;
 }
 
+void kliq_app_listed(uint32_t on) { (void)on; }  // docks list windows, not programs
 void kliq_app_activate(void) {}  // the toolkit asks for the keyboard when it opens a window

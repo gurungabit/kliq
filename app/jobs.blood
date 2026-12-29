@@ -51,7 +51,7 @@ pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs 
         .CopyPin { id } => {
             let picture = kliq_core.Raster.empty()
             for p in s.pins { if p.id == id { picture = p.image.crop(p.image.bounds()) } }
-            if !picture.is_empty() { copy_picture(mut s, picture) }
+            if !picture.is_empty() { let _ = copy_picture(mut s, picture) }
         }
         .WatchScroll => watch_scroll(mut s)
         .FinishScroll => {
@@ -271,13 +271,15 @@ priv fn watch_scroll(mut s: App) needs { kliq_native.Capture } {
     if move frame is .Ok(f) { s.scrolling[0].push(move f) }
 }
 
-priv fn copy_picture(mut s: App, picture: kliq_core.Raster) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop } {
+/// Returns whether the picture is on the clipboard.
+priv fn copy_picture(mut s: App, picture: kliq_core.Raster) -> bool needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop } {
     let png = try encode(picture, .Png)
     let copied = match move png {
         .Ok(bytes) => kliq_native.Desktop.copy_png(bytes)
         .Err(_) => false
     }
     tell(mut s, if copied { "Copied" } else { "Could not copy the picture" })
+    copied
 }
 
 /// Saves under a name nothing else has.
@@ -306,7 +308,7 @@ priv fn output(mut s: App, id: u32, what: Output) needs { ui.WindowHost, kliq_na
     }
     let format = s.settings.format
     match what {
-        .Copy => copy_picture(mut s, picture)
+        .Copy => if copy_picture(mut s, picture) && s.settings.close_on_copy { let _ = (try s.editors.remove(at)).ok() }
         .Save => {
             let stem = "${save_folder(s)}/Kliq ${kliq_native.Desktop.file_stamp()}"
             let path = "${stem}.${format.extension()}"

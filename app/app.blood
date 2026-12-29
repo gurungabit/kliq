@@ -85,6 +85,9 @@ pub fn overlay_title(pane: u64) -> str { "Kliq overlay ${pane}" }
 /// The window loop handles at most 16 windows; four are Kliq's own small ones.
 pub fn App.has_room(s: App) -> bool { s.displays.len() + s.editors.len() + s.pins.len() + 4 < 16 }
 
+/// Kliq is in the Dock only while it has an ordinary window; pins and the overlay don't count.
+pub fn App.in_dock(s: App) -> bool { s.panel.open || !s.editors.is_empty() }
+
 pub fn App.new_id(mut s: App) -> u32 {
     let id = s.next_id
     s.next_id += 1
@@ -309,6 +312,10 @@ priv fn update_panel(mut s: App, m: PanelMsg, mut cmds: ui.Cmds<Msg>) {
             s.jobs.push(.SaveSettings)
         }
         .Login { on } => s.jobs.push(.Login { on })
+        .CloseOnCopy { on } => {
+            s.settings.close_on_copy = on
+            s.jobs.push(.SaveSettings)
+        }
         .OpenPermission => s.jobs.push(.OpenPermission)
         .Close => {
             s.panel.open = false

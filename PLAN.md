@@ -95,11 +95,12 @@ Decisions:
 
 **Editor**
 - Highlight, blur and pixelate change the exported pixels, not just what is drawn on top.
-- Copy keeps the editor open, Pin closes it, and closing doesn't ask.
+- Copy keeps the editor open unless Settings says to close it, Pin closes it, and closing doesn't ask.
 - Captures save to Kliq in the Pictures folder unless Settings says otherwise.
 - The toolkit allows 16 windows, so Kliq asks you to close a screenshot when it runs out.
 
 **System**
+- Kliq is in the Dock only while an editor or Settings is open; otherwise it lives in the menu bar.
 - Starting Kliq while it runs opens Settings in the running one.
 - On Linux every Kliq window is an X11 window, through XWayland on Wayland, because Wayland can't place a window. That settles the earlier open question: Wayland is included, with the limits in README.md.
 - The clipboard on Linux holds a copied picture only while Kliq runs, unless the desktop has a clipboard manager.
@@ -116,7 +117,7 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | Copied pixels, colors | Off by at most 8 of 255 |
 | Off-screen export at 3456 × 2234 | Every pixel exact |
 | Scrolling capture | 600 rows grew to about 2,090; every row matched the real page |
-| Tests | 64 pass (37 in `core`, 27 in `app`); `blood check` and `blood lint` are clean |
+| Tests | 65 pass (37 in `core`, 28 in `app`); `blood check` and `blood lint` are clean |
 | Disk image | 1.8 MB |
 
 - The time starts when Kliq gets the request, not when the key goes down: pressing keys from a program needs a permission this work didn't have. `Kliq --timing` prints the time for real key presses.

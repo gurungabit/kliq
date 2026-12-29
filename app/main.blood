@@ -60,6 +60,7 @@ priv fn run(timing: bool, at_login: bool, move check: Vec<Check>) needs { ui.Win
     while r.next(mut s, shell, draw, { mut s, move m, mut cmds => update(mut s, move m, mut cmds) }) {
         if pressed > 0 && s.overlay.is_open() {
             std.sys.Stdio.eprintln("overlay visible ${(kliq_native.Desktop.now_ns() - pressed) / 1000} us after the hotkey")
+            let _ = r.with_window(.Overlay { pane: 0 }) { mut w => std.sys.Stdio.eprintln("overlay has the keyboard: ${w.panel_has_key_focus()}") }
         }
         pressed = 0
         if !check.is_empty() && !check[0].turn(mut s) { return }
@@ -73,6 +74,8 @@ priv fn run(timing: bool, at_login: bool, move check: Vec<Check>) needs { ui.Win
             run_job(mut s, mut r, move job)
         }
         if s.quitting || r.quit_requested() { return }
+        // The toolkit puts every app in the Dock when it starts.
+        kliq_native.Desktop.show_in_dock(s.in_dock())
         if sync_textures(mut s, mut r) || busy || !s.jobs.is_empty() {
             // The loop redraws after messages; it can't see what the jobs changed.
             r.invalidate_all()
