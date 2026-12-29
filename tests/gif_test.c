@@ -423,6 +423,48 @@ static void long_sides_work(void) {
     }
 }
 
+// In very large pictures only some rows are looked at to choose the colours.
+static void a_change_in_one_row_is_seen(void) {
+    enum { W = 65535, H = 200 };
+    uint8_t *p = blank(W, H, 90);
+    FILE *f = tmpfile();
+    KliqGif *g = kliq_gif_open(f, W, H);
+    CHECK(kliq_gif_add(g, p, 0));
+    for (int i = 0; i < W; i++) {
+        p[(W + i) * 4] = (uint8_t)(i / 257);
+        p[(W + i) * 4 + 1] = (uint8_t)(255 - i / 300);
+    }
+    CHECK(kliq_gif_add(g, p, 100) && kliq_gif_close(g, 200));
+    Reader r = read_start(f);
+    CHECK(read_next(&r) && read_next(&r));
+    CHECK(furthest(r.rgba, p, (size_t)W * H) <= 12);
+    CHECK(!read_next(&r) && r.ended);
+    read_end(&r);
+    free(p);
+    fclose(f);
+}
+
+// Any mix of sizes, times and changes gives a file that is right.
+static void anything_goes(void) {
+    for (int round = 0; round < 300; round++) {
+        uint32_t w = 1 + dice(40), h = 1 + dice(40);
+        uint8_t *p = blank(w, h, (uint8_t)dice(256));
+        FILE *f = tmpfile();
+        KliqGif *g = kliq_gif_open(f, w, h);
+        uint64_t ms = 0;
+        for (int k = 1 + (int)dice(20); k > 0; k--) {
+            if (dice(4) == 0) for (size_t i = 0; i < (size_t)w * h * 4; i++) p[i] = (uint8_t)(p[i] + dice(1 + dice(40)));
+            if (dice(2) == 0) box(p, w, h, (int)dice(40), (int)dice(40), (int)dice(30), (int)dice(30), dice(1 << 24));
+            CHECK(kliq_gif_add(g, p, ms));
+            ms += dice(3) ? dice(150) : dice(12);
+        }
+        CHECK(kliq_gif_close(g, ms));
+        check_all(f, (ms + 5) / 10, -1, __LINE__);
+        free(p);
+        fclose(f);
+    }
+}
+
 // Noise fills the table of the packer again and again.
 static void noise_packs(void) {
     enum { W = 400, H = 300 };
@@ -481,6 +523,8 @@ int main(void) {
     times_stay_right();
     odd_calls_are_refused();
     long_sides_work();
+    a_change_in_one_row_is_seen();
+    anything_goes();
     noise_packs();
     a_full_disk_is_reported();
     if (g_failed == 0) printf("gif: all checks passed\n");
