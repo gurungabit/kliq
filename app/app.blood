@@ -84,7 +84,7 @@ pub enum Job {
     RecordingNow { is: kliq_native.Progress }
     /// Shows the finished recording in its folder.
     ShowRecording
-    TextReady
+    TextReady { ticket: u32 }
     Rearrange
     ReadLook
     SaveSettings
@@ -119,6 +119,9 @@ pub struct App {
     /// Closed editors whose marks still have to be written down.
     pub leaving: Vec<Editor> = []
     pub arrivals: Vec<Arrival> = []
+    /// Pictures whose text is wanted. The first is being read and the rest wait, because the system
+    /// keeps only one result.
+    pub reads: Vec<Read> = []
     /// Captures waiting in the corner, oldest first.
     pub shelf: Vec<Card> = []
     pub countdown: Option<Countdown> = .None
@@ -197,7 +200,7 @@ pub fn editor_size(e: Editor, d: kliq_native.Display) -> ui.Size {
 
 priv const NOTICE_H: f32 = 38.0
 
-priv fn notice_width(text: str) -> f32 { kliq_core.clamp_f(text.len().to_f32() * 7.4 + 44.0, 120.0, 560.0) }
+priv fn notice_width(text: str) -> f32 { kliq_core.clamp_f(std.f32.ceil(text.len().to_f32() * 7.4) + 44.0, 120.0, 560.0) }
 
 pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
     for i in 0..s.displays.len() {

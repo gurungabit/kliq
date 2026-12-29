@@ -338,3 +338,16 @@ test "no words and strange words are harmless" {
     let odd = Word { line: 0, at: PxRect { x: 0, y: 0, w: 0, h: 0 }, text: "ann@example.com" }
     assert find_private([move odd]).len() == 1
 }
+
+test "what macOS really read of made-up lines is found or left" {
+    assert check_all([
+        ("GITHUB=ghp_а1В2с3D4e5F6g7H8¡9J0k1L2m3N4o5P6q7R8", "Key[GITHUB=ghp_а1В2с3D4e5F6g7H8¡9J0k1L2m3N4o5P6q7R8]")
+        ("GITHUB=ghp_a1B2c3D4e5F6g7H819J0K1L2m3N405P6q7R8", "Key[GITHUB=ghp_a1B2c3D4e5F6g7H819J0K1L2m3N405P6q7R8]")
+        ("commit 260741f8b5a1c3d9e7f0a2b4c6d8eOf1a3b5c7d9", "")
+        ("commit 260741f8b5a1c3d9e7f0a2b4c6d8e0fla3b5c7d9", "")
+        ("/usı/local/lib/python3.11/site-packages", "")
+        ("Total $1,234, 567.89 for 415 items", "")
+        ("Пишите: анна@example.com, спасибо", "Email[анна@example.com,]")
+        ("Срочно оплатите счёт до пятницы", "")
+    ])
+}

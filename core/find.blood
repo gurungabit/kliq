@@ -166,14 +166,23 @@ priv fn row_of_words(words: Vec<Word>, line: Vec<u64>) -> Row {
     Row { words: line.clone(), at, text: move text, spans: move spans }
 }
 
-/// Dashes of any length become `-`, and full-width characters become normal ones.
+/// Dashes of any length become `-`, and full-width characters and look-alikes become normal ones.
 priv fn plain_char(c: u32) -> u32 {
     if c >= 0x2010 && c <= 0x2015 || c == 0x2212 { return '-' }
     if c >= 0xff01 && c <= 0xff5e { return c - 0xfee0 }
     if c == 0x201c || c == 0x201d { return '"' }
     if c == 0x2018 || c == 0x2019 { return '\'' }
+    let i: u64 = 0
+    for l in LOOKS_LATIN.chars() {
+        if l == c { return LATIN.byte(i).to_u32() }
+        i += 1
+    }
     c
 }
+
+/// Letters that readers put into Latin text, mostly Cyrillic ones, and what they look like.
+priv const LOOKS_LATIN: str = "асеорхуіјѕАВСЕНІЈКМОРЅТХ¡ı"
+priv const LATIN: str = "aceopxyijsABCEHIJKMOPSTXii"
 
 /// The nearest row under row `r` that starts where `r` starts, or where its last word does.
 priv fn row_below(words: Vec<Word>, rows: Vec<Row>, r: u64) -> Option<u64> {

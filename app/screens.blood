@@ -69,6 +69,67 @@ priv fn tall_editor(size: ui.Size, dy: f32) -> Editor {
     e
 }
 
+/// The lines of a page with made-up private details, and where each starts; those right of the
+/// middle are on a dark panel.
+priv const DETAILS: [(f32, f32, str); 13] = [
+    (60.0, 110.0, "Your account")
+    (60.0, 190.0, "Name: Ann Lee")
+    (60.0, 250.0, "Email: ann.lee@example.com")
+    (60.0, 310.0, "Phone: +1 (415) 555-0134")
+    (60.0, 370.0, "Card: 4111 1111 1111 1111, until 12/27")
+    (60.0, 430.0, "Order: 112-7654321-88")
+    (60.0, 490.0, "Member since 29.12.2024 10:30")
+    (960.0, 190.0, "git log -1 --format=%H")
+    (960.0, 240.0, "260741f8b5a1c3d9e7f0a2b4c6d8e0f1a3b5c7d9")
+    (960.0, 330.0, "export GITHUB_TOKEN=ghp_a1B2c3D4e5F6g7H8")
+    (960.0, 380.0, "i9J0k1L2m3N4o5P6q7R8")
+    (960.0, 470.0, "curl https://example.com/v2/status")
+    (960.0, 520.0, "ssh ann@build.example.com")
+]
+
+/// A page with private details and its words, as text recognition would give them.
+priv fn details_page() -> (kliq_core.Raster, Vec<kliq_core.Word>) needs { ui.WindowHost } {
+    let words: Vec<kliq_core.Word> = []
+    let font = ui.Font { size_pt: 30.0 }
+    let drawn: Option<kliq_core.Raster> = try offscreen<Msg>(1800, 640, false) { mut win, mut scene =>
+        let kind = scene.step_host_with((), mut win) { _s, mut v =>
+            // This runs again once the text has been measured.
+            words.clear()
+            let page = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 1.0)) })
+            v.stack("page", ui.Box { h: .Fill, style: page }) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(920.0, 130.0, 830.0, 460.0), fill: ui.Color.from_rgb(0x1c1c1e, 1.0), radius: 16.0 })
+                for i in 0..DETAILS.len() {
+                    let (x, y, line) = DETAILS[i]
+                    let ink = ui.Color.from_rgb(if x > 900.0 { 0xe5e5ea } else { 0x1d1d1f }, 1.0)
+                    for part in line.split(" ") {
+                        let w = v.measure_text(part, font)
+                        let _ = v.paint_text(part, ui.PaintText { at: ui.Rect.new(x, y, w + 20.0, 38.0), color: ink, font })
+                        words.push(kliq_core.Word { line: i, at: box(x.to_u64(), y.to_u64(), w.to_u64() + 1, 38), text: part.clone() })
+                        x += w + 9.0
+                    }
+                }
+            }
+        }
+        let _ = win.present_offscreen(mut scene, kind, false)
+    }
+    (drawn ?? kliq_core.Raster.empty(), words)
+}
+
+/// The editor before, while and after the private details are hidden.
+priv fn save_hiding(dir: str, name: str, size: ui.Size) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let (page, words) = details_page()
+    let s = with_editor(Editor.new(1, move page, DEMO))
+    s.editors[0].update(.Room { size: stage_of(size) })
+    save(dir, "${name}-before", mut s, .Editor { id: 1 }, size)
+    s.editors[0].hiding = true
+    save(dir, "${name}-busy", mut s, .Editor { id: 1 }, size)
+    s.editors[0].hiding = false
+    let n = s.editors[0].hide(words, 0, 0)
+    save(dir, name, mut s, .Editor { id: 1 }, size)
+    s.notice = .Some(Notice { text: hidden_text(n, false), until_ns: 0, display: DEMO })
+    save(dir, "${name}-notice", mut s, .Notice, ui.Size { w: notice_width(hidden_text(n, false)), h: NOTICE_H })
+}
+
 /// Gives every picture in `s` a texture in `win`, which stands in for whichever window is drawn.
 priv fn upload_all(mut s: App, mut win: ui.Window) needs { ui.WindowHost } {
     for i in 0..s.overlay.panes.len() {
@@ -170,6 +231,8 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
     lighting.update(.Press { p: at(200.0, 100.0), pan: false })
     lighting.update(.Point { p: at(700.0, 330.0) })
     save(dir, "editor-spotlight-drag", mut with_editor(move lighting), editor, size)
+    save_hiding(dir, "editor-hide", size)
+    save_hiding(dir, "editor-hide-small", EDITOR_MIN)
     save(dir, "editor-tall", mut with_editor(tall_editor(size, 0.0)), editor, size)
     save(dir, "editor-tall-end", mut with_editor(tall_editor(size, 99999.0)), editor, size)
 

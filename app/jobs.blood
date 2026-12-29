@@ -29,7 +29,7 @@ pub fn queue_event(mut s: App, e: kliq_native.Event) {
             _ => if id >= MENU_TIMER && id < MENU_TIMER + WAITS.len().to_u32() { s.jobs.push(.StartTimer { seconds: WAITS[(id - MENU_TIMER).to_u64()] }) } else if id >= MENU_RECENT { s.jobs.push(.Reopen { index: (id - MENU_RECENT).to_u64() }) } else if id >= MENU_ACTIONS { start_action(mut s, id - MENU_ACTIONS, 0) }
         }
         .DisplaysChanged => s.jobs.push(.Rearrange)
-        .TextReady { .. } => s.jobs.push(.TextReady)
+        .TextReady { ticket } => s.jobs.push(.TextReady { ticket })
         .LookChanged => s.jobs.push(.ReadLook)
         .OpenedAgain => s.jobs.push(.ShowSettings)
         .Recording { is } => s.jobs.push(.RecordingNow { is })
@@ -125,16 +125,7 @@ pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs 
         }
         .CountDown => count_down(mut s)
         .AutoScroll => auto_scroll(mut s)
-        .TextReady => {
-            let text = kliq_native.Ocr.text()
-            if text.trim().is_empty() {
-                tell(mut s, "No text found")
-            } else if kliq_native.Desktop.copy_text(text) {
-                tell(mut s, "Text copied")
-            } else {
-                tell(mut s, "Could not copy the text")
-            }
-        }
+        .TextReady { ticket } => text_ready(mut s, ticket)
         .Rearrange => {
             if s.overlay.is_open() { s.close_overlay() }
             s.displays = kliq_native.Capture.displays()
@@ -531,9 +522,92 @@ priv fn read_text(mut s: App, image: kliq_core.Raster) needs { ui.WindowHost, kl
     let code = kliq_native.Ocr.qr(image)
     if !code.is_empty() {
         tell(mut s, if kliq_native.Desktop.copy_text(code) { "QR code copied" } else { "Could not copy the QR code" })
-    } else if kliq_native.Ocr.start(image) is .None {
+    } else {
+        s.reads.push(Read { image: image.crop(image.bounds()) })
+        read_next(mut s)
+    }
+}
+
+/// A picture whose text is wanted.
+pub struct Read {
+    pub image: kliq_core.Raster
+    /// The number the system gave it; 0 while it waits.
+    pub ticket: u32 = 0
+    /// The editor whose private details it is for, and where in its image the picture starts.
+    /// `None` copies the text.
+    pub hide: Option<(u32, kliq_core.PxRect)> = .None
+}
+
+/// Starts reading the first picture that waits, unless one is being read.
+priv fn read_next(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Ocr } {
+    if s.reads.is_empty() || s.reads[0].ticket != 0 { return }
+    let hide = s.reads[0].hide
+    let closed = for e in s.editors { if hide is .Some((id, _)) && e.id == id { break false } } else { hide is .Some(_) }
+    if !closed {
+        let started = if hide is .Some(_) { kliq_native.Ocr.start_exact(s.reads[0].image) } else { kliq_native.Ocr.start(s.reads[0].image) }
+        s.reads[0].image = kliq_core.Raster.empty()
+        if started is .Some(ticket) {
+            s.reads[0].ticket = ticket
+            return
+        }
+        if hide is .Some((id, _)) { let _ = stop_hiding(mut s, id) }
         tell(mut s, "Text recognition is not available")
     }
+    let _ = (try s.reads.remove(0)).ok()
+    read_next(mut s)
+}
+
+/// The text of the picture with this ticket can be fetched.
+priv fn text_ready(mut s: App, ticket: u32) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr } {
+    let hide: Option<(u32, kliq_core.PxRect)> = .None
+    if !s.reads.is_empty() && s.reads[0].ticket == ticket {
+        hide = s.reads[0].hide
+        let _ = (try s.reads.remove(0)).ok()
+    }
+    if hide is .Some((id, from)) {
+        hide_details(mut s, id, kliq_native.Ocr.words(), from)
+    } else {
+        let text = kliq_native.Ocr.text()
+        tell(mut s, if text.trim().is_empty() { "No text found" } else if kliq_native.Desktop.copy_text(text) { "Text copied" } else { "Could not copy the text" })
+    }
+    read_next(mut s)
+}
+
+/// Reads what the editor shows, without the marks on it, to find the private details.
+priv fn look_for_details(mut s: App, at: u64) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Ocr } {
+    if s.editors[at].hiding { return }
+    s.editors[at].hiding = true
+    let crop = s.editors[at].doc.crop
+    s.reads.push(Read { image: s.editors[at].doc.image.crop(crop), hide: .Some((s.editors[at].id, crop)) })
+    read_next(mut s)
+}
+
+/// Returns the editor's place among the open ones; `None` when it was closed.
+priv fn stop_hiding(mut s: App, id: u32) -> Option<u64> {
+    for i in 0..s.editors.len() {
+        if s.editors[i].id != id { continue }
+        s.editors[i].hiding = false
+        return .Some(i)
+    }
+    .None
+}
+
+/// Says how many details were hidden, and never that these were all.
+fn hidden_text(n: u64, covered: bool) -> str {
+    let what = if n == 1 { "1 detail hidden" } else if n > 1 { "${n} details hidden" } else if covered { "Nothing more found" } else { "Nothing found to hide" }
+    "${what}. Look it over before you share it."
+}
+
+priv const LOOK_NS: u64 = 2_500_000_000
+
+/// Covers what was found in the editor that asked, and says that it may not be everything.
+priv fn hide_details(mut s: App, id: u32, words: Vec<kliq_core.Word>, from: kliq_core.PxRect) needs { ui.WindowHost, kliq_native.Capture } {
+    let .Some(i) = stop_hiding(mut s, id) else { return }
+    let covered = s.editors[i].doc.has_covers()
+    let n = s.editors[i].hide(words, from.x, from.y)
+    tell(mut s, hidden_text(n, covered))
+    // Longer than other messages, so it takes longer to read.
+    if s.notice is .Some(note) { s.notice = .Some(Notice { text: note.text.clone(), until_ns: note.until_ns + LOOK_NS, display: note.display }) }
 }
 
 priv fn watch_scroll(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop } {
@@ -687,6 +761,10 @@ priv fn output(mut s: App, id: u32, what: Output) needs { ui.WindowHost, kliq_na
     let at: u64 = 0
     while at < s.editors.len() && s.editors[at].id != id { at += 1 }
     if at == s.editors.len() { return }
+    if what is .Hide {
+        look_for_details(mut s, at)
+        return
+    }
     s.editors[at].finish_text()
     let flat = try flatten(s.editors[at].doc)
     let .Ok(picture) = move flat else {
@@ -711,6 +789,7 @@ priv fn output(mut s: App, id: u32, what: Output) needs { ui.WindowHost, kliq_na
         }
         .Drag => drag_out(mut s, picture)
         .Text => read_text(mut s, picture)
+        .Hide => {}
     }
 }
 

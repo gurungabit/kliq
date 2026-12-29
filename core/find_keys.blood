@@ -250,15 +250,21 @@ priv fn turns(text: [u32]) -> u64 {
     n
 }
 
+/// Plain hexadecimal, with one letter in ten read for the 0 or 1 it looks like.
 priv fn is_hex(text: [u32]) -> bool {
     let upper = false
     let lower = false
+    let misread: u64 = 0
     for c in text {
+        if is_one_of(c, "OolI") {
+            misread += 1
+            continue
+        }
         if !(is_digit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') { return false }
         if is_upper(c) { upper = true }
         if is_lower(c) { lower = true }
     }
-    !(upper && lower)
+    !(upper && lower) && misread * 10 <= text.len()
 }
 
 /// Starts like a place on a disk.
@@ -316,7 +322,7 @@ priv fn is_random(text: [u32]) -> bool {
         if is_random_run(text[start..i]) { return true }
         start = i + 1
     }
-    !dots && text.len() >= 36 && has_all_kinds(text) && turns(text).to_f32() >= text.len().to_f32() * RANDOM_TURNS
+    !dots && text.len() >= 36 && !is_hex(text) && has_all_kinds(text) && turns(text).to_f32() >= text.len().to_f32() * RANDOM_TURNS
 }
 
 priv fn has_digit(text: [u32]) -> bool {

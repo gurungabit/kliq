@@ -156,3 +156,251 @@ test "the handle takes the picture along only when it is dragged" {
     e.update(.Pull { p: kliq_core.Pos.new(9.0, 5.0) })
     assert e.grip is .None && !e.pulls(kliq_core.Pos.new(90.0, 5.0)) && e.doc.marks.is_empty()
 }
+
+/// A reader whose ticket is the picture's width, plus 1000 when it reads exactly. It always finds
+/// the same words.
+priv layer FakeOcr: kliq_native.Ocr {
+    fn start(image: kliq_core.Raster) -> Option<u32> { .Some(image.w.to_u32()) }
+    fn start_exact(image: kliq_core.Raster) -> Option<u32> { .Some(1000 + image.w.to_u32()) }
+    fn text() -> str { "ann@example.com" }
+    fn words() -> Vec<kliq_core.Word> { kliq_core.words_of("0 20 20 60 10 Hello\n0 90 20 90 10 ann@example.com\n1 20 50 80 10 415-555-0134\n") }
+    fn qr(image: kliq_core.Raster) -> str { "" }
+}
+
+/// Reads, but the pictures hold nothing private.
+priv layer PlainOcr: kliq_native.Ocr {
+    fn start(image: kliq_core.Raster) -> Option<u32> { .Some(1) }
+    fn start_exact(image: kliq_core.Raster) -> Option<u32> { .Some(1) }
+    fn text() -> str { "" }
+    fn words() -> Vec<kliq_core.Word> { [] }
+    fn qr(image: kliq_core.Raster) -> str { "" }
+}
+
+/// A system that can't read text.
+priv layer NoOcr: kliq_native.Ocr {
+    fn start(image: kliq_core.Raster) -> Option<u32> { .None }
+    fn start_exact(image: kliq_core.Raster) -> Option<u32> { .None }
+    fn text() -> str { "" }
+    fn words() -> Vec<kliq_core.Word> { [] }
+    fn qr(image: kliq_core.Raster) -> str { "" }
+}
+
+/// One display and nothing on it.
+priv layer FakeCapture: kliq_native.Capture {
+    fn allowed() -> bool { true }
+    fn request() {}
+    fn open_settings() {}
+    fn displays() -> Vec<kliq_native.Display> { [SCREEN] }
+    fn see_through() -> bool { true }
+    fn leave_out(title: str) {}
+    fn windows() -> Vec<kliq_native.DesktopWindow> { [] }
+    fn freeze() -> Vec<kliq_native.Shot> fails { kliq_native.CaptureError } { [] }
+    fn window(id: u64) -> kliq_core.Raster fails { kliq_native.CaptureError } { fail .Unsupported }
+    fn area(display: u32, at: kliq_core.PxRect) -> kliq_core.Raster fails { kliq_native.CaptureError } { fail .Unsupported }
+}
+
+/// Takes everything and shows nothing.
+priv layer FakeDesktop: kliq_native.Desktop {
+    fn start() -> bool { true }
+    fn next_event() -> Option<kliq_native.Event> { .None }
+    fn wake_fd() -> Option<i32> { .None }
+    fn wake_drain() {}
+    fn now_ns() -> u64 { 0 }
+    fn set_hotkey(id: u32, keys: kliq_core.Hotkey) -> bool { true }
+    fn clear_hotkey(id: u32) {}
+    fn show_tray(items: [kliq_native.MenuItem]) -> bool { true }
+    fn copy_png(png: [u8]) -> bool { true }
+    fn copy_text(text: str) -> bool { true }
+    fn ask_save(name: str, dir: str) -> Option<str> { .None }
+    fn ask_folder(dir: str) -> Option<str> { .None }
+    fn reveal(path: str) {}
+    fn config_dir() -> str { "" }
+    fn pictures_dir() -> str { "" }
+    fn file_stamp() -> str { "" }
+    fn time_text(ms: u64) -> str { "" }
+    fn opens_at_login() -> bool { false }
+    fn set_opens_at_login(on: bool) -> bool { true }
+    fn raise_overlay(title: str) -> bool { true }
+    fn activate() {}
+    fn drag_file(path: str) -> bool { true }
+    fn scroll_access() -> kliq_native.ScrollAccess { .Never }
+    fn ask_to_scroll() {}
+    fn scroll_at(display: u32, x: u64, y: u64) {}
+    fn scroll(dx: i32, dy: i32) -> bool { false }
+    fn show_in_dock(on: bool) {}
+    fn is_dark() -> bool { false }
+}
+
+/// Two editors, with pictures 400 and 300 pixels wide.
+priv fn two_editors() -> App {
+    let s = App { displays: [SCREEN], settings: kliq_core.Settings.defaults(true) }
+    s.editors.push(Editor.new(1, kliq_core.test_card(400, 200), SCREEN))
+    s.editors.push(Editor.new(2, kliq_core.test_card(300, 200), SCREEN))
+    s
+}
+
+priv fn notice(s: App) -> str { if s.notice is .Some(n) { n.text.clone() } else { "" } }
+
+test "the button and its key ask for one job, and nothing else asks while it runs" {
+    let s = two_editors()
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    update(mut s, .Edit { id: 1, m: .Do { what: .Hide } }, mut cmds)
+    assert s.jobs.len() == 1 && s.jobs[0] is .Output { id, what } && id == 1 && what == .Hide
+    provide { ui.WindowHost, FakeCapture, FakeOcr } {
+        look_for_details(mut s, 0)
+        look_for_details(mut s, 0)
+        assert s.reads.len() == 1 && s.reads[0].ticket == 1400 && s.editors[0].hiding && !s.editors[1].hiding
+    }
+}
+
+@target(os: "macos")
+test "details are covered in one step, once, and undo brings them back" {
+    provide { ui.WindowHost, FakeCapture, FakeDesktop, FakeOcr } {
+        let s = two_editors()
+        s.editors[0].stale = false
+        look_for_details(mut s, 0)
+        text_ready(mut s, 1400)
+        assert !s.editors[0].hiding && s.editors[0].stale && s.reads.is_empty()
+        assert s.editors[0].doc.marks.len() == 2 && s.editors[1].doc.marks.is_empty()
+        assert notice(s) == "2 details hidden. Look it over before you share it."
+        look_for_details(mut s, 0)
+        text_ready(mut s, 1400)
+        assert s.editors[0].doc.marks.len() == 2 && notice(s).starts_with("Nothing more found.")
+        s.editors[0].update(.Undo)
+        assert s.editors[0].doc.marks.is_empty() && !s.editors[0].doc.can_undo()
+        s.editors[0].update(.Redo)
+        assert s.editors[0].doc.marks.len() == 2
+        // Like any mark: picked, moved and deleted.
+        s.editors[0].update(.Room { size: ui.Size { w: 448.0, h: 248.0 + DOCK_SPACE } })
+        s.editors[0].update(.Tool { t: .Select })
+        let p = s.editors[0].placing().at(kliq_core.Pos.new(130.0, 25.0))
+        drag(mut s.editors[0], p.x, p.y, p.x + 20.0, p.y)
+        assert s.editors[0].selected == .Some(0) && s.editors[0].doc.marks[0].bounds().x > 110.0
+        s.editors[0].update(.Delete)
+        assert s.editors[0].doc.marks.len() == 1
+    }
+}
+
+@target(os: "macos")
+test "the picture is read without its marks and covers land right in a crop" {
+    provide { ui.WindowHost, FakeCapture, FakeDesktop, FakeOcr } {
+        let s = two_editors()
+        s.editors[0].doc.add(kliq_core.Mark { shape: .Text { at: kliq_core.Pos.new(0.0, 0.0), text: "Note", size: 20.0 } })
+        s.editors[0].doc.crop_to(kliq_core.PxRect { x: 100, y: 50, w: 250, h: 100 })
+        look_for_details(mut s, 0)
+        // Cropped further while it was read: the second find is outside now.
+        s.editors[0].doc.crop_to(kliq_core.PxRect { x: 100, y: 50, w: 250, h: 40 })
+        text_ready(mut s, 1250)
+        assert s.editors[0].doc.marks.len() == 2 && notice(s).starts_with("1 detail hidden.")
+        assert s.editors[0].doc.marks[1].shape is .Cover { at } && at == kliq_core.cover_of(kliq_core.PxRect { x: 190, y: 70, w: 90, h: 10 }, 400, 200)
+    }
+}
+
+@target(os: "macos")
+test "the result belongs to the editor that asked, and to nobody when that one closed" {
+    provide { ui.WindowHost, FakeCapture, FakeDesktop, FakeOcr } {
+        let s = two_editors()
+        look_for_details(mut s, 1)
+        s.leave(0)
+        text_ready(mut s, 1300)
+        assert s.editors.len() == 1 && s.editors[0].id == 2 && s.editors[0].doc.marks.len() == 2
+        s.notice = .None
+        look_for_details(mut s, 0)
+        s.leave(0)
+        text_ready(mut s, 1300)
+        // Neither a message nor the text on the clipboard.
+        assert s.reads.is_empty() && s.notice is .None && s.leaving[1].doc.marks.len() == 2
+    }
+}
+
+@target(os: "macos")
+test "copying text and hiding take turns and never get each other's result" {
+    provide { ui.WindowHost, FakeCapture, FakeDesktop, FakeOcr } {
+        let s = two_editors()
+        read_text(mut s, kliq_core.test_card(50, 50))
+        look_for_details(mut s, 0)
+        look_for_details(mut s, 1)
+        read_text(mut s, kliq_core.test_card(60, 60))
+        assert s.reads.len() == 4 && s.reads[0].ticket == 50 && s.reads[1].ticket == 0
+        assert s.editors[0].hiding && s.editors[1].hiding
+        // A ticket Kliq isn't waiting for changes no picture.
+        text_ready(mut s, 777)
+        assert s.editors[0].doc.marks.is_empty() && s.reads.len() == 4
+        text_ready(mut s, 50)
+        assert notice(s) == "Text copied" && s.editors[0].doc.marks.is_empty() && s.reads[0].ticket == 1400
+        text_ready(mut s, 1400)
+        assert s.editors[0].doc.marks.len() == 2 && s.editors[1].hiding && s.reads[0].ticket == 1300
+        s.leave(1)
+        text_ready(mut s, 1300)
+        assert s.reads.len() == 1 && s.reads[0].ticket == 60
+        text_ready(mut s, 60)
+        assert s.reads.is_empty() && notice(s) == "Text copied"
+    }
+}
+
+@target(os: "macos")
+test "an editor that closed before its turn is not read" {
+    provide { ui.WindowHost, FakeCapture, FakeDesktop, FakeOcr } {
+        let s = two_editors()
+        read_text(mut s, kliq_core.test_card(50, 50))
+        look_for_details(mut s, 0)
+        look_for_details(mut s, 1)
+        s.leave(0)
+        text_ready(mut s, 50)
+        assert s.reads.len() == 1 && s.reads[0].ticket == 1300
+    }
+}
+
+@target(os: "macos")
+test "finding nothing and not being able to look are told apart, and neither promises anything" {
+    let s = two_editors()
+    provide { ui.WindowHost, FakeCapture, FakeDesktop, PlainOcr } {
+        look_for_details(mut s, 0)
+        text_ready(mut s, 1)
+        assert notice(s) == "Nothing found to hide. Look it over before you share it."
+        assert !s.editors[0].hiding && !s.editors[0].doc.can_undo()
+    }
+    provide { ui.WindowHost, FakeCapture, NoOcr } {
+        look_for_details(mut s, 0)
+        assert notice(s) == "Text recognition is not available"
+        assert !s.editors[0].hiding && s.reads.is_empty()
+    }
+}
+
+/// Starts only with the untouched pixels of the first editor's crop.
+priv layer PickyOcr: kliq_native.Ocr {
+    fn start(image: kliq_core.Raster) -> Option<u32> { .None }
+    fn start_exact(image: kliq_core.Raster) -> Option<u32> {
+        if image == kliq_core.test_card(400, 200).crop(kliq_core.PxRect { x: 100, y: 50, w: 250, h: 100 }) { .Some(7) } else { .None }
+    }
+    fn text() -> str { "" }
+    fn words() -> Vec<kliq_core.Word> { [] }
+    fn qr(image: kliq_core.Raster) -> str { "" }
+}
+
+@target(os: "macos")
+test "what is read is the original inside the crop, not what the marks made of it" {
+    provide { ui.WindowHost, FakeCapture, PickyOcr } {
+        let s = two_editors()
+        s.editors[0].doc.add(kliq_core.Mark { shape: .Blur { at: kliq_core.PxRect { x: 90, y: 40, w: 120, h: 60 } } })
+        s.editors[0].doc.crop_to(kliq_core.PxRect { x: 100, y: 50, w: 250, h: 100 })
+        look_for_details(mut s, 0)
+        assert s.reads.len() == 1 && s.reads[0].ticket == 7
+    }
+}
+
+@target(os: "macos")
+test "an exported picture is the same whatever was under a cover, also with marks drawn on top" {
+    provide { ui.WindowHost } {
+        let out: Vec<kliq_core.Raster> = []
+        for ink in [0x000000ffu32, 0xffffffff] {
+            let r = kliq_core.test_card(400, 200)
+            r.fill_rect(kliq_core.PxRect { x: 90, y: 20, w: 90, h: 10 }, ink)
+            let e = Editor.new(1, move r, SCREEN)
+            assert e.hide(kliq_core.words_of("0 90 20 90 10 ann@example.com\n"), 0, 0) == 1
+            e.doc.add(kliq_core.Mark { shape: .Line { from: kliq_core.Pos.new(100.0, 10.0), to: kliq_core.Pos.new(100.0, 90.0) } })
+            out.push(flatten(e.doc)?)
+        }
+        assert out[0] == out[1] && out[0].at(150, 25) == kliq_core.COVER_COLOR << 8 | 0xff
+    }
+}

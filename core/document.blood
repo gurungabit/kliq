@@ -103,6 +103,11 @@ pub fn Document.cover(mut d: Document, finds: Vec<Find>, x: u64, y: u64) -> u64 
     n
 }
 
+pub fn Document.has_covers(d: Document) -> bool {
+    for m in d.marks { if m.shape is .Cover { .. } { return true } }
+    false
+}
+
 /// Whether one cover hides all of `at`. Blur and pixelate don't count: digits under them can be
 /// worked out by trying all of them.
 priv fn Document.is_covered(d: Document, at: PxRect) -> bool {
