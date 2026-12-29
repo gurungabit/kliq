@@ -1,0 +1,30 @@
+[Desktop Entry]
+Type=Application
+Name=Kliq
+Comment=Take, mark up and share screenshots
+Exec=kliq
+Icon=app.kliq.Kliq
+Categories=Utility;Graphics;
+Keywords=screenshot;capture;ruler;color;
+StartupNotify=false
+Actions=area;window;display;text;measure;
+
+[Desktop Action area]
+Name=Capture an area
+Exec=kliq --do area
+
+[Desktop Action window]
+Name=Capture a window
+Exec=kliq --do window
+
+[Desktop Action display]
+Name=Capture a display
+Exec=kliq --do display
+
+[Desktop Action text]
+Name=Copy text
+Exec=kliq --do text
+
+[Desktop Action measure]
+Name=Measure
+Exec=kliq --do measure
