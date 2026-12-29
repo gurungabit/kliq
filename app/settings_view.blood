@@ -26,12 +26,14 @@ pub enum PanelMsg {
     PickFormat { f: kliq_core.Format }
     Login { on: bool }
     CloseOnCopy { on: bool }
+    PickAfter { a: kliq_core.After }
+    PickKeep { k: kliq_core.Keep }
     OpenPermission
     Close
 }
 
-/// Tall enough for everything; the permission notice needs more.
-pub fn settings_size(p: Panel) -> ui.Size { ui.Size { w: 460.0, h: if p.allowed { 549.0 } else { 705.0 } } }
+/// Tall enough for what it shows: without the permission, only that and the shortcuts.
+pub fn settings_size(p: Panel) -> ui.Size { ui.Size { w: 460.0, h: if p.allowed { 672.0 } else { 544.0 } } }
 
 pub fn recorder_id() -> ui.Id { ui.key("settings").child("page") }
 
@@ -80,17 +82,29 @@ pub fn draw_settings(p: Panel, s: kliq_core.Settings, look: Look, mut v: ui.View
         let note = if !p.problem.is_empty() { p.problem.clone() } else if p.recording is .Some(_) { "Press the new keys, or Delete for none." } else { "Click a shortcut to change it." }
         let note_style = v.style(ui.Style { font: ui.Font { size_pt: 11.0 }, color: .Some(if p.problem.is_empty() { look.muted() } else { look.warning() }), pad: ui.Insets.xy(14.0, 0.0) })
         v.text("note", note, note_style)
+        // Nothing else matters until Kliq can see the screen.
+        if !p.allowed { return }
         v.spacer("space", .Fill, .Fixed { pt: 4.0 })
         card(mut v, look, "saving") { mut v =>
+            line(mut v, look, "after", "After capture") { mut v =>
+                segments(mut v, look, ["Edit", "Copy", "Save", "Copy and save"], s.after.index(), { i => .PickAfter { a: kliq_core.AFTERS[i] } })
+            }
+            divider(mut v, look, 2)
             line(mut v, look, "folder", "Save to") { mut v =>
                 v.text("path", shorten(p.folder, 26), text_style(mut v, 13.0, look.muted()))
                 soft_button(mut v, look, "choose", "Choose…", .ChooseFolder)
             }
             divider(mut v, look, 1)
-            line(mut v, look, "format", "Format") { mut v => format_choice(s.format, look, mut v) }
+            line(mut v, look, "format", "Format") { mut v =>
+                segments(mut v, look, ["PNG", "JPEG"], if s.format is .Png { 0 } else { 1 }, { i => .PickFormat { f: if i == 0 { .Png } else { .Jpeg } } })
+            }
         }
         v.spacer("space 2", .Fill, .Fixed { pt: 4.0 })
         card(mut v, look, "general") { mut v =>
+            line(mut v, look, "keep", "Keep recent captures") { mut v =>
+                segments(mut v, look, ["Off", "Day", "Week", "Month"], s.keep.index(), { i => .PickKeep { k: kliq_core.KEEPS[i] } })
+            }
+            divider(mut v, look, 2)
             line(mut v, look, "copying", "Close the editor after copying") { mut v => switch(mut v, look, "switch", "Close the editor after copying", s.close_on_copy, .CloseOnCopy { on: !s.close_on_copy }) }
             divider(mut v, look, 1)
             line(mut v, look, "login", "Open at login") { mut v => switch(mut v, look, "switch", "Open at login", p.at_login, .Login { on: !p.at_login }) }
@@ -155,11 +169,13 @@ priv fn shortcut_row(p: Panel, s: kliq_core.Settings, look: Look, a: kliq_core.A
     }
 }
 
-priv fn format_choice(f: kliq_core.Format, look: Look, mut v: ui.View<PanelMsg>) {
+/// One choice out of a few, side by side.
+@inline
+priv fn segments(mut v: ui.View<PanelMsg>, look: Look, names: [str], chosen: u64, msg: |u64| -> PanelMsg) {
     let track = v.style(ui.Style { bg: .Some(look.fill()), radius: 7.0, pad: ui.Insets.xy(2.0, 2.0) })
-    v.row("choice", ui.Box { w: .Fixed { pt: 124.0 }, h: .Fixed { pt: 26.0 }, style: track }) { mut v =>
-        for (name, choice) in [("PNG", kliq_core.Format.Png), ("JPEG", kliq_core.Format.Jpeg)] {
-            let on = f == choice
+    v.row("choice", ui.Box { h: .Fixed { pt: 26.0 }, w: .Hug, style: track }) { mut v =>
+        for i in 0..names.len() {
+            let on = i == chosen
             let bg = if !on { ui.Color.clear() } else if look.dark { look.track() } else { ui.Color.srgb(255, 255, 255, 1.0) }
             let style = v.style(ui.Style {
                 font: ui.Font { size_pt: 12.0, face: if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, align: .Center }
@@ -171,7 +187,7 @@ priv fn format_choice(f: kliq_core.Format, look: Look, mut v: ui.View<PanelMsg>)
                 shadow_dy: if on { 1.0 } else { 0.0 }
                 shadow_alpha: if on { 0.12 } else { 0.0 }
             })
-            v.button_box(name, name, .Fixed { pt: 60.0 }, .Fixed { pt: 22.0 }, style, .PickFormat { f: choice })
+            v.button_box(names[i], names[i], .Fixed { pt: names[i].len().to_f32() * 6.0 + 28.0 }, .Fixed { pt: 22.0 }, style, msg(i))
             v.describe_radio(on)
         }
     }

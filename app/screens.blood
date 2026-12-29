@@ -49,6 +49,8 @@ priv fn sample_editor(size: ui.Size) -> Editor {
         wave.push(at(120.0 + t * 900.0, 900.0 + std.f32.sin(t * 40.0) * 60.0))
     }
     add(mut e, .Pen { points: move wave }, 0xff9f0a, 8.0)
+    for i in 0..3u64 { add(mut e, .Step { at: at(1240.0 + i.to_f32() * 90.0, 560.0), n: i.to_u32() + 1, size: 60.0 }, [0xff3b30u32, 0x0a84ffu32, 0xffffffu32][i], 8.0) }
+    add(mut e, .Step { at: at(1510.0, 560.0), n: 12, size: 60.0 }, 0x34c759, 8.0)
     e.update(.Room { size: stage_of(size) })
     e
 }

@@ -107,3 +107,29 @@ test "the colours close as soon as drawing starts" {
     drag(mut e, 50.0, 50.0, 150.0, 120.0)
     assert !e.styling && e.doc.marks.len() == 1
 }
+
+test "a click places a numbered step, and deleting one renumbers the rest" {
+    let e = editor()
+    e.update(.Tool { t: .Step })
+    drag(mut e, 60.0, 60.0, 60.0, 60.0)
+    drag(mut e, 100.0, 60.0, 130.0, 60.0)
+    drag(mut e, 200.0, 60.0, 200.0, 60.0)
+    assert e.doc.marks.len() == 3
+    assert e.doc.marks[1].shape is .Step { at, n, .. } && n == 2 && at == e.to_image(kliq_core.Pos.new(130.0, 60.0))
+    e.update(.Tool { t: .Select })
+    drag(mut e, 62.0, 60.0, 62.0, 60.0)
+    e.update(.Weight { w: 2 })
+    assert e.doc.marks[0].shape is .Step { size, n, .. } && size == 88.0 && n == 1
+    e.update(.Delete)
+    assert e.doc.marks.len() == 2 && e.doc.marks[1].shape is .Step { n: second, .. } && second == 2
+}
+
+test "the handle takes the picture along only when it is dragged" {
+    let e = editor()
+    e.update(.Grip { p: kliq_core.Pos.new(5.0, 5.0) })
+    assert !e.pulls(kliq_core.Pos.new(6.0, 6.0)) && e.pulls(kliq_core.Pos.new(9.0, 5.0))
+    e.update(.Pull { p: kliq_core.Pos.new(6.0, 6.0) })
+    assert e.grip is .Some(_)
+    e.update(.Pull { p: kliq_core.Pos.new(9.0, 5.0) })
+    assert e.grip is .None && !e.pulls(kliq_core.Pos.new(90.0, 5.0)) && e.doc.marks.is_empty()
+}

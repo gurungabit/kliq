@@ -2,7 +2,7 @@
 namespace kliq_core
 
 /// A whole-pixel rectangle. Empty when either side is zero.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct PxRect {
     pub x: u64
     pub y: u64
@@ -11,14 +11,14 @@ pub struct PxRect {
 }
 
 /// A position in logical points, or in image pixels where a name says so.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct Pos {
     pub x: f32
     pub y: f32
 }
 
 /// A rectangle in the same units as `Pos`, with `w` and `h` never negative.
-@derive(Copy, Eq, Show)
+@derive(Copy, Eq, Show, std.Json)
 pub struct Area {
     pub x: f32
     pub y: f32

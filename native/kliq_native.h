@@ -89,10 +89,15 @@ int32_t kliq_capture_area(uint32_t display, uint32_t x, uint32_t y, uint32_t w, 
 uint32_t kliq_hotkey_set(uint32_t id, uint32_t key, uint32_t mods);
 void kliq_hotkey_clear(uint32_t id);
 
-// Tray menu. An empty label is a separator.
+// Tray menu. An empty label is a separator; a label with id 0 is shown but can't be picked.
 uint32_t kliq_tray_show(void);
 void kliq_tray_reset(void);
 void kliq_tray_item(uint32_t id, const uint8_t *label, size_t label_len, uint32_t key, uint32_t mods, uint32_t checked);
+// Puts a small picture in front of the item added last.
+void kliq_tray_picture(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h);
+// Items between these two go into a submenu called `label`.
+void kliq_tray_group(const uint8_t *label, size_t label_len);
+void kliq_tray_group_end(void);
 
 // Clipboard, files and login
 uint32_t kliq_clipboard_png(const uint8_t *png, size_t len);
@@ -100,10 +105,12 @@ uint32_t kliq_clipboard_text(const uint8_t *text, size_t len);
 // Shows the save dialog. Returns the chosen path's length, or 0 when cancelled.
 size_t kliq_save_dialog(const uint8_t *name, size_t name_len, const uint8_t *dir, size_t dir_len, uint8_t *out, size_t cap);
 size_t kliq_folder_dialog(const uint8_t *dir, size_t dir_len, uint8_t *out, size_t cap);
-void kliq_reveal(const uint8_t *path, size_t len);
+void kliq_reveal(const uint8_t *path, size_t len);  // opens a folder, or shows a file in its folder
 size_t kliq_config_dir(uint8_t *out, size_t cap);
 size_t kliq_pictures_dir(uint8_t *out, size_t cap);
 size_t kliq_file_stamp(uint8_t *out, size_t cap);  // local time as 2026-01-31 at 14.05.09
+// A moment, in milliseconds since 1970, as the user's system writes it: a time for today, else with the day.
+size_t kliq_time_text(uint64_t ms, uint8_t *out, size_t cap);
 uint32_t kliq_login_item(void);
 uint32_t kliq_login_item_set(uint32_t on);
 
@@ -116,6 +123,9 @@ size_t kliq_qr_read(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, uin
 // Window touches the UI toolkit has no call for. `title` names one of this app's windows.
 uint32_t kliq_window_overlay(const uint8_t *title, size_t len);
 void kliq_app_activate(void);
+// Drags a file out of the app's front window, for the mouse button that is already down. Returns 0
+// when the button is up or the system refuses. The drop itself may end after this returns.
+uint32_t kliq_drag_file(const uint8_t *path, size_t len);
 // Shows or hides the app among the running ones, where that is separate from its windows (the Dock).
 void kliq_app_listed(uint32_t on);
 uint32_t kliq_dark(void);  // 1 when the system uses a dark appearance

@@ -1,0 +1,74 @@
+namespace kliq_core
+
+priv fn all_marks() -> Vec<Mark> {
+    let at = PxRect { x: 1, y: 2, w: 30, h: 20 }
+    let shapes: Vec<Shape> = [
+        .Arrow { from: Pos.new(1.5, 2.0), to: Pos.new(3.0, 4.25) }
+        .Line { from: Pos.new(0.1, 0.2), to: Pos.new(0.3, 1234.5678) }
+        .Box { at: Area { x: -4.0, y: 1.0, w: 9.0, h: 3.0 } }
+        .Pen { points: [Pos.new(0.0, 0.1), Pos.new(7.0, 7.0)] }
+        .Highlight { at }
+        .Text { at: Pos.new(5.0, 5.0), text: "hé \"quoted\"\n", size: 22.0 }
+        .Pixelate { at }
+        .Blur { at }
+        .Step { at: Pos.new(9.0, 9.0), n: 3, size: 40.0 }
+    ]
+    let out: Vec<Mark> = []
+    for shape in move shapes { out.push(Mark { shape: move shape, color: 0x34c759, width: 7.5 }) }
+    out
+}
+
+test "a note keeps every kind of mark exactly" {
+    let n = Note { taken_ms: 1798550000123, scale: 2.0, crop: PxRect { x: 3, y: 4, w: 50, h: 60 }, marks: all_marks() }
+    assert Note.parse(std.json.encode(n)) == .Some(n)
+}
+
+test "a damaged note is refused" {
+    let n = Note { taken_ms: 1, scale: 2.0, crop: PxRect { x: 0, y: 0, w: 5, h: 5 }, marks: [Mark { shape: .Pen { points: [] } }] }
+    assert Note.parse(std.json.encode(n)) is .None
+    let odd = Note { taken_ms: 1, scale: 0.0, crop: PxRect { x: 0, y: 0, w: 5, h: 5 } }
+    assert Note.parse(std.json.encode(odd)) is .None
+    assert Note.parse("{\"taken_ms\":1") is .None && Note.parse("") is .None
+}
+
+test "captures leave when their time is over" {
+    let day: u64 = 86400000
+    assert Keep.Off.is_over(5, 5)
+    assert !Keep.Day.is_over(day, day * 2) && Keep.Day.is_over(day, day * 2 + 1)
+    assert !Keep.Week.is_over(0, day * 7) && Keep.Week.is_over(0, day * 8)
+    assert !Keep.Month.is_over(day * 90, day)
+}
+
+test "a reopened document keeps its crop and marks and starts without undo" {
+    let d = Document.reopened(test_card(64, 48), PxRect { x: 4, y: 4, w: 20, h: 900 }, all_marks())
+    assert d.crop == PxRect { x: 4, y: 4, w: 20, h: 44 } && d.marks == all_marks() && !d.can_undo()
+    let odd = Document.reopened(test_card(64, 48), PxRect { x: 99, y: 99, w: 5, h: 5 }, [])
+    assert odd.crop == odd.image.bounds()
+}
+
+test "a thumbnail fills its size from the middle of wide pictures and the top of tall ones" {
+    let wide = Raster.filled(300, 20, 0xff0000ff)
+    wide.fill_rect(PxRect { x: 130, y: 0, w: 40, h: 20 }, 0x00ff00ff)
+    let a = wide.thumbnail(wide.bounds(), 30, 20)
+    assert a.w == 30 && a.h == 20 && a.at(15, 10) == 0x00ff00ff && a.at(1, 10) == 0x00ff00ff
+    let tall = Raster.filled(30, 600, 0x0000ffff)
+    tall.fill_rect(PxRect { x: 0, y: 0, w: 30, h: 20 }, 0xffffffff)
+    let b = tall.thumbnail(tall.bounds(), 30, 20)
+    assert b.at(15, 1) == 0xffffffff && b.at(15, 18) == 0xffffffff
+    assert b.at(0, 0) & 0xff < 64 && b.at(3, 0) & 0xff == 255
+    assert test_card(5, 5).thumbnail(PxRect { x: 9, y: 9, w: 1, h: 1 }, 30, 20).is_empty()
+}
+
+priv fn step(n: u32) -> Mark { Mark { shape: .Step { at: Pos.new(10.0 * n.to_f32(), 10.0), n, size: 8.0 } } }
+
+test "steps count up and close the gap when one goes, in one undo step" {
+    let d = Document.new(test_card(64, 48))
+    for _ in 0..3u64 { d.add(step(d.next_step())) }
+    assert d.marks == [step(1), step(2), step(3)]
+    assert d.mark_at(Pos.new(23.0, 11.0), 0.0) == .Some(1) && d.mark_at(Pos.new(25.0, 10.0), 0.5) is .None
+    d.remove(0)
+    assert d.next_step() == 3
+    assert d.marks[0].shape is .Step { n, at, .. } && n == 1 && at.x == 20.0
+    d.undo()
+    assert d.marks == [step(1), step(2), step(3)]
+}

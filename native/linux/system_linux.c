@@ -223,6 +223,13 @@ static void on_key(const xcb_key_press_event_t *e, bool down) {
 // Clipboard. X11 has no store: Kliq keeps the bytes and hands them to whoever asks.
 
 typedef struct Bytes { uint8_t *data; size_t len; } Bytes;
+
+// A file being dragged into another program, with the XDND messages every X11 toolkit speaks.
+// Kliq can't take the pointer from its own window, which holds it while the button is down, so a
+// thread watches where it goes. All of this is guarded by g_mu.
+typedef struct Drag { char *uri; xcb_window_t over; uint32_t version; bool asked, wanted; } Drag;
+static Drag g_drag;
+static bool g_dragging;
 static Bytes g_clip;  // guarded by g_mu, like g_clip_png
 static bool g_clip_png;
 
@@ -241,7 +248,25 @@ static Bytes clip_copy(bool *png) {
     return b;
 }
 
+static bool give_drag(const xcb_selection_request_event_t *e, xcb_atom_t prop) {
+    xcb_atom_t targets = kliq_linux_atom("TARGETS"), uris = kliq_linux_atom("text/uri-list");
+    if (e->target == targets) {
+        xcb_atom_t can[2] = { targets, uris };
+        xcb_change_property(g_x, XCB_PROP_MODE_REPLACE, e->requestor, prop, XCB_ATOM_ATOM, 32, 2, can);
+        return true;
+    }
+    if (e->target != uris) return false;
+    pthread_mutex_lock(&g_mu);
+    char *uri = g_drag.uri ? strdup(g_drag.uri) : NULL;
+    pthread_mutex_unlock(&g_mu);
+    if (!uri) return false;
+    xcb_change_property(g_x, XCB_PROP_MODE_REPLACE, e->requestor, prop, uris, 8, (uint32_t)strlen(uri), uri);
+    free(uri);
+    return true;
+}
+
 static bool give(const xcb_selection_request_event_t *e, xcb_atom_t prop) {
+    if (e->selection == kliq_linux_atom("XdndSelection")) return give_drag(e, prop);
     bool png;
     Bytes b = clip_copy(&png);
     xcb_atom_t targets = kliq_linux_atom("TARGETS"), utf8 = kliq_linux_atom("UTF8_STRING");
@@ -321,6 +346,17 @@ static uint32_t own_clipboard(const uint8_t *bytes, size_t len, bool png) {
 uint32_t kliq_clipboard_png(const uint8_t *png, size_t len) { return own_clipboard(png, len, true); }
 uint32_t kliq_clipboard_text(const uint8_t *text, size_t len) { return own_clipboard(text, len, false); }
 
+// Whether the program under the pointer would take the file.
+static void on_message(const xcb_client_message_event_t *e) {
+    if (e->type != kliq_linux_atom("XdndStatus")) return;
+    pthread_mutex_lock(&g_mu);
+    if (e->data.data32[0] == g_drag.over) {
+        g_drag.asked = false;
+        g_drag.wanted = (e->data.data32[1] & 1u) != 0;
+    }
+    pthread_mutex_unlock(&g_mu);
+}
+
 static void *x_thread(void *arg) {
     (void)arg;
     const xcb_query_extension_reply_t *randr = xcb_get_extension_data(g_x, &xcb_randr_id);
@@ -331,6 +367,7 @@ static void *x_thread(void *arg) {
         case XCB_KEY_PRESS: on_key((const xcb_key_press_event_t *)e, true); break;
         case XCB_KEY_RELEASE: on_key((const xcb_key_press_event_t *)e, false); break;
         case XCB_SELECTION_REQUEST: on_request((const xcb_selection_request_event_t *)e); break;
+        case XCB_CLIENT_MESSAGE: on_message((const xcb_client_message_event_t *)e); break;
         case XCB_PROPERTY_NOTIFY: on_property((const xcb_property_notify_event_t *)e); break;
         case XCB_DESTROY_NOTIFY:
             for (int i = 0; i < 4; i++)
@@ -418,6 +455,20 @@ size_t kliq_file_stamp(uint8_t *out, size_t cap) {
     return kliq_linux_copy_text(buf, out, cap);
 }
 
+size_t kliq_time_text(uint64_t ms, uint8_t *out, size_t cap) {
+    GDateTime *t = g_date_time_new_from_unix_local((gint64)(ms / 1000)), *now = g_date_time_new_now_local();
+    size_t n = 0;
+    if (t && now) {
+        bool today = g_date_time_get_year(t) == g_date_time_get_year(now) && g_date_time_get_day_of_year(t) == g_date_time_get_day_of_year(now);
+        char *s = g_date_time_format(t, today ? "%R" : "%x %R");
+        n = kliq_linux_copy_text(s, out, cap);
+        g_free(s);
+    }
+    if (t) g_date_time_unref(t);
+    if (now) g_date_time_unref(now);
+    return n;
+}
+
 // Login item
 
 static char *autostart_file(void) { return g_build_filename(g_get_user_config_dir(), "autostart", "app.kliq.Kliq.desktop", NULL); }
@@ -491,3 +542,85 @@ uint32_t kliq_window_overlay(const uint8_t *title, size_t len) {
 
 void kliq_app_listed(uint32_t on) { (void)on; }  // docks list windows, not programs
 void kliq_app_activate(void) {}  // the toolkit asks for the keyboard when it opens a window
+
+// Dragging a file out
+
+static void say_drag(xcb_window_t to, const char *type, uint32_t a, uint32_t b, uint32_t c, uint32_t d) {
+    xcb_client_message_event_t m = { .response_type = XCB_CLIENT_MESSAGE, .format = 32, .window = to, .type = kliq_linux_atom(type),
+        .data.data32 = { g_owner, a, b, c, d } };
+    xcb_send_event(g_x, 0, to, XCB_EVENT_MASK_NO_EVENT, (const char *)&m);
+}
+
+// The window under the pointer that takes drops, with the version of XDND it speaks.
+static xcb_window_t drop_window(xcb_window_t top, uint32_t *version) {
+    xcb_atom_t aware = kliq_linux_atom("XdndAware");
+    for (xcb_window_t w = top; w != XCB_NONE;) {
+        if (kliq_linux_prop(w, aware, version, 1) == 1) return w;
+        xcb_query_pointer_reply_t *p = xcb_query_pointer_reply(g_x, xcb_query_pointer(g_x, w), NULL);
+        w = p ? p->child : XCB_NONE;
+        free(p);
+    }
+    return XCB_NONE;
+}
+
+static void *drag_thread(void *arg) {
+    (void)arg;
+    xcb_atom_t uris = kliq_linux_atom("text/uri-list"), copy = kliq_linux_atom("XdndActionCopy");
+    for (bool down = true; down; usleep(15000)) {
+        xcb_query_pointer_reply_t *p = xcb_query_pointer_reply(g_x, xcb_query_pointer(g_x, g_screen->root), NULL);
+        if (!p) break;
+        down = (p->mask & XCB_BUTTON_MASK_1) != 0;
+        uint32_t version = 0;
+        xcb_window_t over = drop_window(p->child, &version);
+        if (version > 5) version = 5;
+        pthread_mutex_lock(&g_mu);
+        Drag was = g_drag;
+        if (down && over != was.over) g_drag = (Drag){ .uri = was.uri, .over = over, .version = version };
+        bool ask = down && over != XCB_NONE && !g_drag.asked;
+        if (ask) g_drag.asked = true;
+        pthread_mutex_unlock(&g_mu);
+        if (down && over != was.over) {
+            if (was.over != XCB_NONE) say_drag(was.over, "XdndLeave", 0, 0, 0, 0);
+            if (over != XCB_NONE) say_drag(over, "XdndEnter", version << 24, uris, 0, 0);
+        }
+        // One question at a time: the next goes out after the answer.
+        if (ask) say_drag(over, "XdndPosition", 0, (uint32_t)(uint16_t)p->root_x << 16 | (uint16_t)p->root_y, XCB_CURRENT_TIME, copy);
+        if (!down && was.over != XCB_NONE) say_drag(was.over, was.wanted ? "XdndDrop" : "XdndLeave", 0, XCB_CURRENT_TIME, 0, 0);
+        xcb_flush(g_x);
+        free(p);
+    }
+    // The address stays: the other program asks for it after the drop.
+    pthread_mutex_lock(&g_mu);
+    g_drag = (Drag){ .uri = g_drag.uri };
+    g_dragging = false;
+    pthread_mutex_unlock(&g_mu);
+    return NULL;
+}
+
+uint32_t kliq_drag_file(const uint8_t *path, size_t len) {
+    if (!g_x) return 0;
+    char *name = kliq_linux_text(path, len), *uri = name ? g_filename_to_uri(name, NULL, NULL) : NULL;
+    free(name);
+    if (!uri) return 0;
+    pthread_mutex_lock(&g_mu);
+    bool busy = g_dragging;
+    if (!busy) {
+        free(g_drag.uri);
+        g_drag = (Drag){ .uri = malloc(strlen(uri) + 3) };
+        if (g_drag.uri) sprintf(g_drag.uri, "%s\r\n", uri);
+        g_dragging = true;
+    }
+    pthread_mutex_unlock(&g_mu);
+    g_free(uri);
+    if (busy) return 0;
+    xcb_set_selection_owner(g_x, g_owner, kliq_linux_atom("XdndSelection"), XCB_CURRENT_TIME);
+    pthread_t thread;
+    if (pthread_create(&thread, NULL, drag_thread, NULL) != 0) {
+        pthread_mutex_lock(&g_mu);
+        g_dragging = false;
+        pthread_mutex_unlock(&g_mu);
+        return 0;
+    }
+    pthread_detach(thread);
+    return 1;
+}

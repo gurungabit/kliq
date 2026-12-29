@@ -5,6 +5,7 @@ namespace kliq_core
 @derive(Copy, Eq, Show)
 pub enum Action {
     Area
+    Repeat
     Window
     Display
     Text
@@ -12,22 +13,24 @@ pub enum Action {
     Measure
 }
 
-pub const ACTIONS: [Action; 6] = [.Area, .Window, .Display, .Text, .Scroll, .Measure]
+pub const ACTIONS: [Action; 7] = [.Area, .Repeat, .Window, .Display, .Text, .Scroll, .Measure]
 
 pub fn Action.index(a: Action) -> u64 {
     match a {
         .Area => 0
-        .Window => 1
-        .Display => 2
-        .Text => 3
-        .Scroll => 4
-        .Measure => 5
+        .Repeat => 1
+        .Window => 2
+        .Display => 3
+        .Text => 4
+        .Scroll => 5
+        .Measure => 6
     }
 }
 
 pub fn Action.title(a: Action) -> str {
     match a {
         .Area => "Capture area"
+        .Repeat => "Repeat last area"
         .Window => "Capture window"
         .Display => "Capture full display"
         .Text => "Copy text or QR code"
@@ -40,6 +43,7 @@ pub fn Action.title(a: Action) -> str {
 priv fn Action.key(a: Action) -> str {
     match a {
         .Area => "hotkey.area"
+        .Repeat => "hotkey.repeat"
         .Window => "hotkey.window"
         .Display => "hotkey.display"
         .Text => "hotkey.text"
@@ -66,6 +70,81 @@ pub fn Format.of_path(path: str, fallback: Format) -> Format {
     fallback
 }
 
+/// What happens to a capture as soon as it is taken.
+@derive(Copy, Eq, Show)
+pub enum After { Edit, Copy, Save, Both }
+
+pub const AFTERS: [After; 4] = [.Edit, .Copy, .Save, .Both]
+
+pub fn After.index(a: After) -> u64 {
+    match a {
+        .Edit => 0
+        .Copy => 1
+        .Save => 2
+        .Both => 3
+    }
+}
+
+pub fn After.copies(a: After) -> bool { a is .Copy || a is .Both }
+
+pub fn After.saves(a: After) -> bool { a is .Save || a is .Both }
+
+priv fn After.key(a: After) -> str {
+    match a {
+        .Edit => "edit"
+        .Copy => "copy"
+        .Save => "save"
+        .Both => "both"
+    }
+}
+
+/// How long recent captures stay.
+@derive(Copy, Eq, Show)
+pub enum Keep { Off, Day, Week, Month }
+
+pub const KEEPS: [Keep; 4] = [.Off, .Day, .Week, .Month]
+
+pub fn Keep.index(k: Keep) -> u64 {
+    match k {
+        .Off => 0
+        .Day => 1
+        .Week => 2
+        .Month => 3
+    }
+}
+
+pub fn Keep.days(k: Keep) -> u64 {
+    match k {
+        .Off => 0
+        .Day => 1
+        .Week => 7
+        .Month => 30
+    }
+}
+
+/// Part of one display, in its pixels.
+@derive(Copy, Eq, Show)
+pub struct Spot {
+    pub display: u32
+    pub at: PxRect
+}
+
+priv fn Spot.to_text(s: Spot) -> str { "${s.display},${s.at.x},${s.at.y},${s.at.w},${s.at.h}" }
+
+priv fn Spot.parse(text: str) -> Option<Spot> {
+    let n: Vec<u64> = []
+    for part in text.split(",") {
+        let one: Option<u64> = try std.num.parse_u64(part)
+        let .Some(v) = one else { return .None }
+        n.push(v)
+    }
+    if n.len() != 5 || n[0] > std.u32.MAX.to_u64() { return .None }
+    // No display is this large; the limit keeps later sums from overflowing.
+    for v in n[1..] { if v > 1000000 { return .None } }
+    let at = PxRect { x: n[1], y: n[2], w: n[3], h: n[4] }
+    if at.is_empty() { .None } else { .Some(Spot { display: n[0].to_u32(), at }) }
+}
+
 @derive(Eq)
 pub struct Settings {
     /// One per entry of `ACTIONS`, in that order.
@@ -75,13 +154,17 @@ pub struct Settings {
     pub format: Format = .Png
     /// Copying from the editor also closes it.
     pub close_on_copy: bool = false
+    pub after: After = .Edit
+    pub keep: Keep = .Week
+    /// The area captured last, for “Repeat last area”.
+    pub last: Option<Spot> = .None
 }
 
 /// Shift with the main modifier and a digit. macOS keeps 3, 4 and 5 for its own screenshots.
 pub fn Settings.defaults(mac: bool) -> Settings {
     let mods = MOD_SHIFT | (if mac { MOD_CMD } else { MOD_CTRL })
     let hotkeys: Vec<Hotkey> = []
-    let digits: [u32; 6] = ['2', '6', '1', '7', '8', '9']
+    let digits: [u32; 7] = ['2', '0', '6', '1', '7', '8', '9']
     for key in digits { hotkeys.push(Hotkey { key, mods }) }
     Settings { hotkeys: move hotkeys }
 }
@@ -105,6 +188,9 @@ pub fn Settings.to_json(s: Settings) -> str {
     m.insert("folder", s.folder.clone())
     m.insert("format", s.format.extension())
     m.insert("close_on_copy", if s.close_on_copy { "yes" } else { "no" })
+    m.insert("after", s.after.key())
+    m.insert("keep_days", "${s.keep.days()}")
+    if s.last is .Some(spot) { m.insert("last_area", spot.to_text()) }
     std.json.encode(m)
 }
 
@@ -113,13 +199,24 @@ pub fn Settings.from_json(text: str, mac: bool) -> Settings {
     let s = Settings.defaults(mac)
     let empty: std.Map<str, str> = std.Map.new()
     let m = std.json.decode<std.Map<str, str>>(text) ?? move empty
+    let missing: Vec<Action> = []
     for a in ACTIONS {
+        if m.lookup_str(a.key()) is .None { missing.push(a) }
         if m.lookup_str(a.key()) is .Some(t) && Hotkey.parse(t) is .Some(keys) && (keys.is_none() || keys.is_safe()) {
             s.hotkeys[a.index()] = keys
+        }
+    }
+    // An action newer than the file gives way when its keys were already given to another one.
+    for a in missing {
+        for other in ACTIONS {
+            if other != a && !missing.contains(other) && s.hotkey(other) == s.hotkey(a) { s.hotkeys[a.index()] = Hotkey.none() }
         }
     }
     if m.lookup_str("folder") is .Some(f) { s.folder = f }
     if m.lookup_str("format") is .Some(f) { s.format = Format.of_path(".${f}", .Png) }
     if m.lookup_str("close_on_copy") is .Some(t) { s.close_on_copy = t == "yes" }
+    if m.lookup_str("after") is .Some(t) { for a in AFTERS { if a.key() == t { s.after = a } } }
+    if m.lookup_str("keep_days") is .Some(t) { for k in KEEPS { if "${k.days()}" == t { s.keep = k } } }
+    if m.lookup_str("last_area") is .Some(t) { s.last = Spot.parse(t) }
     s
 }

@@ -2,9 +2,9 @@
 namespace kliq
 
 @derive(Copy, Eq, Show)
-pub enum Tool { Select, Arrow, Line, Box, Pen, Text, Highlight, Pixelate, Blur, Crop }
+pub enum Tool { Select, Arrow, Line, Box, Pen, Text, Step, Highlight, Pixelate, Blur, Crop }
 
-pub const TOOLS: [Tool; 10] = [.Select, .Arrow, .Line, .Box, .Pen, .Text, .Highlight, .Pixelate, .Blur, .Crop]
+pub const TOOLS: [Tool; 11] = [.Select, .Arrow, .Line, .Box, .Pen, .Text, .Step, .Highlight, .Pixelate, .Blur, .Crop]
 
 pub fn Tool.title(t: Tool) -> str {
     match t {
@@ -14,6 +14,7 @@ pub fn Tool.title(t: Tool) -> str {
         .Box => "Box"
         .Pen => "Freehand"
         .Text => "Text"
+        .Step => "Numbered step"
         .Highlight => "Highlight"
         .Pixelate => "Pixelate"
         .Blur => "Blur"
@@ -30,6 +31,7 @@ pub fn Tool.symbol(t: Tool) -> str {
         .Box => "rectangle"
         .Pen => "scribble"
         .Text => "textformat"
+        .Step => "1.circle"
         .Highlight => "highlighter"
         .Pixelate => "squareshape.split.3x3"
         .Blur => "drop"
@@ -46,6 +48,7 @@ pub fn Tool.letter(t: Tool) -> str {
         .Box => "r"
         .Pen => "p"
         .Text => "t"
+        .Step => "n"
         .Highlight => "h"
         .Pixelate => "x"
         .Blur => "b"
@@ -61,6 +64,8 @@ priv const MARKER: u32 = 0xffe14d
 /// Stroke widths and text sizes for thin, medium and thick, in points.
 priv const WIDTHS: [f32; 3] = [2.0, 4.0, 7.0]
 priv const TEXT_SIZES: [f32; 3] = [14.0, 22.0, 36.0]
+/// Across a numbered step.
+priv const STEP_SIZES: [f32; 3] = [22.0, 30.0, 44.0]
 
 /// Text being typed, before it becomes a mark.
 pub struct Entry {
@@ -102,6 +107,8 @@ pub struct Editor {
     pub entry: Entry = Entry {}
     /// The colours and widths are showing.
     pub styling: bool = false
+    /// Where the drag handle was pressed, until the pointer has moved far enough to drag the picture out.
+    pub grip: Option<kliq_core.Pos> = .None
     /// The stage in points, its zoom in points per image pixel, and the image point at its middle.
     pub room: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     pub zoom: f32 = 0.5
@@ -111,6 +118,8 @@ pub struct Editor {
     /// Pixels changed, so the textures need a new upload.
     pub stale: bool = true
     pub closing: bool = false
+    /// The moment that names it among the recent captures; 0 when it is not one of them.
+    pub kept: u64 = 0
 }
 
 pub enum EditMsg {
@@ -134,11 +143,15 @@ pub enum EditMsg {
     Room { size: ui.Size }
     Close
     Do { what: Output }
+    /// The handle that drags the picture into another app.
+    Grip { p: kliq_core.Pos }
+    Pull { p: kliq_core.Pos }
+    LetGo
 }
 
 /// What to do with the finished picture.
 @derive(Copy, Eq, Show)
-pub enum Output { Copy, Save, SaveAs, Pin, Text }
+pub enum Output { Copy, Save, SaveAs, Pin, Text, Drag }
 
 pub fn Editor.new(id: u32, move image: kliq_core.Raster, display: kliq_native.Display) -> Editor {
     Editor { id, doc: kliq_core.Document.new(move image), display, scale: display.scale }
@@ -203,6 +216,7 @@ priv fn Editor.shape_between(e: Editor, a: kliq_core.Pos, b: kliq_core.Pos) -> O
         .Highlight => .Highlight { at: px }
         .Pixelate => .Pixelate { at: px }
         .Blur => .Blur { at: px }
+        .Step => .Step { at: b, n: e.doc.next_step(), size: e.step_size() }
         _ => return .None
     }
     .Some(kliq_core.Mark { shape: move shape, color: if e.tool is .Highlight { MARKER } else { e.color }, width: e.width() })
@@ -211,6 +225,8 @@ priv fn Editor.shape_between(e: Editor, a: kliq_core.Pos, b: kliq_core.Pos) -> O
 priv fn Editor.width(e: Editor) -> f32 { WIDTHS[e.weight] * e.scale }
 
 pub fn Editor.text_size(e: Editor) -> f32 { TEXT_SIZES[e.weight] * e.scale }
+
+priv fn Editor.step_size(e: Editor) -> f32 { STEP_SIZES[e.weight] * e.scale }
 
 /// Points closer than this to the last one add nothing to a freehand line.
 priv const PEN_STEP: f32 = 2.0
@@ -237,6 +253,11 @@ priv fn Editor.press(mut e: Editor, stage: kliq_core.Pos, pan: bool) {
         }
         .Pen => {
             e.draft = .Some(kliq_core.Mark { shape: .Pen { points: [p] }, color: e.color, width: e.width() })
+            e.gesture = .Draw { from: p }
+        }
+        .Step => {
+            // A click is enough; dragging only moves it before it lands.
+            e.draft = e.shape_between(p, p)
             e.gesture = .Draw { from: p }
         }
         _ => e.gesture = .Draw { from: p }
@@ -308,7 +329,7 @@ priv fn Editor.release(mut e: Editor, stage: kliq_core.Pos) {
                 }
                 return
             }
-            if !(e.tool is .Pen) && from.dist(p) * e.zoom < MIN_DRAG { return }
+            if !(e.tool is .Pen || e.tool is .Step) && from.dist(p) * e.zoom < MIN_DRAG { return }
             if move draft is .Some(m) {
                 if m.is_effect() {
                     if e.pixels_between(from, p).is_empty() { return }
@@ -393,8 +414,14 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
         }
         .Close => e.closing = true
         .Do { .. } => {}
+        .Grip { p } => e.grip = .Some(p)
+        .Pull { p } => if e.pulls(p) { e.grip = .None }
+        .LetGo => e.grip = .None
     }
 }
+
+/// Whether a pointer at `p` has dragged the handle far enough to take the picture along.
+pub fn Editor.pulls(e: Editor, p: kliq_core.Pos) -> bool { e.grip is .Some(from) && from.dist(p) >= MIN_DRAG }
 
 /// Undo or redo, then bring the pixels and the view up to date.
 priv fn Editor.travel(mut e: Editor, back: bool) {
@@ -412,10 +439,10 @@ priv fn Editor.restyle(mut e: Editor) {
     let .Some(i) = e.selected else { return }
     let m = e.doc.marks[i].clone()
     if m.is_effect() { return }
-    let changed = if m.shape is .Text { at, text, .. } {
-        kliq_core.Mark { shape: .Text { at, text: text.clone(), size: e.text_size() }, color: e.color, width: 0.0 }
-    } else {
-        kliq_core.Mark { shape: m.shape.clone(), color: e.color, width: e.width() }
+    let changed = match m.shape {
+        .Text { at, text, .. } => kliq_core.Mark { shape: .Text { at, text: text.clone(), size: e.text_size() }, color: e.color, width: 0.0 }
+        .Step { at, n, .. } => kliq_core.Mark { shape: .Step { at, n, size: e.step_size() }, color: e.color, width: e.width() }
+        _ => kliq_core.Mark { shape: m.shape.clone(), color: e.color, width: e.width() }
     }
     e.doc.replace(i, move changed)
 }

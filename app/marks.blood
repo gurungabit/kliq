@@ -90,8 +90,28 @@ pub fn draw_mark<M>(mut v: ui.View<M>, key: str, m: kliq_core.Mark, g: Placing, 
                 })
             }
         }
+        .Step { at, n, size: across } => {
+            let p = g.at(at)
+            let side = across * g.zoom
+            let disc = ui.Rect.new(p.x - side / 2.0, p.y - side / 2.0, side, side)
+            // Three digits have to fit as well.
+            let share: f32 = if n < 10 { 0.6 } else if n < 100 { 0.5 } else { 0.38 }
+            v.stack(key, ui.Box { h: .Fill }) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: disc, fill: ink, radius: side / 2.0 })
+                let _ = v.paint_text("${n}", ui.PaintText {
+                    at: ui.Rect.new(disc.x, p.y - side * share * LINE / 2.0, side, side * share * LINE)
+                    color: ui.Color.from_rgb(if is_bright(m.color) { 0x1c1c1e } else { 0xffffff }, 1.0)
+                    font: ui.Font { size_pt: side * share, face: ui.FACE_SEMIBOLD, align: .Center }
+                })
+            }
+        }
         _ => {}
     }
+}
+
+/// Whether dark text reads better on `color` than white text.
+priv fn is_bright(color: u32) -> bool {
+    ((color >> 16) & 0xff) * 299 + ((color >> 8) & 0xff) * 587 + (color & 0xff) * 114 > 190000
 }
 
 /// Wider than any image, so text never wraps.

@@ -47,19 +47,23 @@ pub fn icon_button<M>(mut v: ui.View<M>, look: Look, key: str, label: str, symbo
         hover_bg: if state is .Idle { .Some(look.fill()) } else { .None }
     })
     v.stack(key, ui.Box { style, w: .Fixed { pt: ICON }, h: .Fixed { pt: ICON } }) { mut v =>
-        if is_mac() {
-            v.system_symbol("symbol", symbol, ICON, 15.0, 0u8, .Color { color: ink })
-        } else {
-            let inset = (ICON - DRAWN) / 2.0
-            v.stack("drawn", ui.Box { pad: ui.Insets.xy(inset, inset) }) { mut v =>
-                v.canvas_static("icon", ui.Size { w: DRAWN, h: DRAWN }) { mut c =>
-                    paint(mut c, ui.canvas.StrokeStyle { width: 1.6, ink })
-                }
-            }
-        }
+        icon(mut v, symbol, ink, paint)
     }
     v.describe_label(label)
     if !(state is .Disabled) { v.on_click(move msg) }
+}
+
+/// Apple's symbol on macOS, and a drawn icon elsewhere, `ICON` points wide.
+@inline
+pub fn icon<M>(mut v: ui.View<M>, symbol: str, ink: ui.Color, paint: |mut ui.canvas.Ctx, ui.canvas.StrokeStyle| -> ()) {
+    if is_mac() {
+        v.system_symbol("symbol", symbol, ICON, 15.0, 0u8, .Color { color: ink })
+        return
+    }
+    let inset = (ICON - DRAWN) / 2.0
+    v.stack("drawn", ui.Box { pad: ui.Insets.xy(inset, inset) }) { mut v =>
+        v.canvas_static("icon", ui.Size { w: DRAWN, h: DRAWN }) { mut c => paint(mut c, ui.canvas.StrokeStyle { width: 1.6, ink }) }
+    }
 }
 
 /// The side of an icon button.
@@ -91,6 +95,17 @@ pub fn paint_tool(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, t: Tool) {
             path(mut c, st, [(9.0, 11.0), (9.0, 8.5), (21.0, 8.5), (21.0, 11.0)])
             path(mut c, st, [(15.0, 8.5), (15.0, 22.0)])
             path(mut c, st, [(12.5, 22.0), (17.5, 22.0)])
+        }
+        .Step => {
+            let p: [(f32, f32); 8] = [(15.0, 7.0), (20.7, 9.3), (23.0, 15.0), (20.7, 20.7), (15.0, 23.0), (9.3, 20.7), (7.0, 15.0), (9.3, 9.3)]
+            // Eight arcs, each bent at the corner where its two ends' tangents meet.
+            for i in 0..8u64 {
+                let (ax, ay) = p[i]
+                let (bx, by) = p[(i + 1) % 8]
+                let bend: f32 = 1.172
+                c.quad_bezier(ui.canvas.Pt.new(ax, ay), ui.canvas.Pt.new(15.0 + ((ax + bx) / 2.0 - 15.0) * bend, 15.0 + ((ay + by) / 2.0 - 15.0) * bend), ui.canvas.Pt.new(bx, by), st)
+            }
+            path(mut c, st, [(13.2, 12.6), (15.4, 11.0), (15.4, 19.0)])
         }
         .Highlight => {
             path(mut c, st, [(11.5, 16.0), (18.5, 7.5), (22.0, 10.5), (15.0, 19.0), (11.5, 16.0)])
@@ -146,6 +161,12 @@ pub fn paint_save(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
     path(mut c, st, [(15.0, 6.5), (15.0, 17.5)])
     path(mut c, st, [(11.0, 13.8), (15.0, 17.8), (19.0, 13.8)])
     path(mut c, st, [(8.0, 17.0), (8.0, 22.5), (22.0, 22.5), (22.0, 17.0)])
+}
+
+/// A framed landscape.
+pub fn paint_picture(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    path(mut c, st, [(7.0, 8.5), (23.0, 8.5), (23.0, 21.5), (7.0, 21.5), (7.0, 8.5)])
+    path(mut c, st, [(7.0, 19.0), (12.0, 13.5), (16.0, 17.5), (18.0, 15.5), (23.0, 20.0)])
 }
 
 /// Lines of text inside the corners of a frame.

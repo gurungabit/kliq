@@ -7,11 +7,15 @@ Icon=app.kliq.Kliq
 Categories=Utility;Graphics;
 Keywords=screenshot;capture;ruler;color;
 StartupNotify=false
-Actions=area;window;display;text;measure;
+Actions=area;repeat;window;display;text;measure;
 
 [Desktop Action area]
 Name=Capture an area
 Exec=kliq --do area
+
+[Desktop Action repeat]
+Name=Repeat the last area
+Exec=kliq --do repeat
 
 [Desktop Action window]
 Name=Capture a window

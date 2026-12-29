@@ -99,13 +99,14 @@ size_t kliq_win_copy_path(const wchar_t *s, uint8_t *out, size_t cap) {
 #define WM_KLIQ_SHOW_TRAY (WM_APP + 3)
 #define WM_KLIQ_OPEN (WM_APP + 4)  // from a second Kliq, which then ends
 #define MENU_BASE 1000u
-#define MAX_ITEMS 32u
+#define MAX_ITEMS 64u
 
 static HWND g_host;
 static UINT g_taskbar_created;
 static bool g_tray_on;
 
-typedef struct MenuLine { uint32_t id; wchar_t text[96]; bool checked; } MenuLine;
+typedef enum LineKind { LINE_ITEM, LINE_GROUP, LINE_GROUP_END } LineKind;
+typedef struct MenuLine { LineKind kind; uint32_t id; wchar_t text[96]; bool checked; uint8_t *rgba; uint32_t w, h; } MenuLine;
 static MenuLine g_menu[MAX_ITEMS];
 static uint32_t g_menu_count;
 
@@ -139,21 +140,74 @@ static bool tray_icon(DWORD what) {
     return true;
 }
 
+// The line's picture at half its size in points, as menus want it: BGRA with the colours multiplied by alpha.
+static HBITMAP menu_picture(const MenuLine *l, UINT dpi) {
+    int w = MulDiv((int)l->w, (int)dpi, 192), h = MulDiv((int)l->h, (int)dpi, 192);
+    if (!l->rgba || w <= 0 || h <= 0) return NULL;
+    BITMAPINFO bi = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = w, .biHeight = -h, .biPlanes = 1, .biBitCount = 32 } };
+    uint8_t *out = NULL;
+    HBITMAP bmp = CreateDIBSection(NULL, &bi, DIB_RGB_COLORS, (void **)&out, NULL, 0);
+    if (!bmp || !out) return bmp;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            // The average of the source pixels this one covers.
+            uint32_t x0 = (uint32_t)x * l->w / (uint32_t)w, x1 = ((uint32_t)x + 1) * l->w / (uint32_t)w;
+            uint32_t y0 = (uint32_t)y * l->h / (uint32_t)h, y1 = ((uint32_t)y + 1) * l->h / (uint32_t)h;
+            if (x1 <= x0) x1 = x0 + 1;
+            if (y1 <= y0) y1 = y0 + 1;
+            uint32_t sum[4] = { 0 }, n = (x1 - x0) * (y1 - y0);
+            for (uint32_t v = y0; v < y1; v++) {
+                for (uint32_t u = x0; u < x1; u++) {
+                    const uint8_t *p = l->rgba + ((size_t)v * l->w + u) * 4;
+                    for (int c = 0; c < 3; c++) sum[c] += p[c] * p[3] / 255u;
+                    sum[3] += p[3];
+                }
+            }
+            uint8_t *q = out + ((size_t)y * (size_t)w + (size_t)x) * 4;
+            q[0] = (uint8_t)(sum[2] / n);
+            q[1] = (uint8_t)(sum[1] / n);
+            q[2] = (uint8_t)(sum[0] / n);
+            q[3] = (uint8_t)(sum[3] / n);
+        }
+    }
+    return bmp;
+}
+
 static void show_menu(int x, int y) {
-    HMENU menu = CreatePopupMenu();
-    if (!menu) return;
+    HMENU root = CreatePopupMenu(), menu = root;
+    HBITMAP pictures[MAX_ITEMS];
+    uint32_t drawn = 0;
+    if (!root) return;
+    UINT dpi = GetDpiForSystem();
     AcquireSRWLockShared(&g_mu);
     for (uint32_t i = 0; i < g_menu_count; i++) {
-        if (!g_menu[i].text[0]) AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
-        else AppendMenuW(menu, MF_STRING | (g_menu[i].checked ? MF_CHECKED : 0u), MENU_BASE + g_menu[i].id, g_menu[i].text);
+        const MenuLine *l = &g_menu[i];
+        if (l->kind == LINE_GROUP) {
+            HMENU sub = CreatePopupMenu();
+            if (!sub) continue;
+            AppendMenuW(root, MF_POPUP | MF_STRING, (UINT_PTR)sub, l->text);
+            menu = sub;
+        } else if (l->kind == LINE_GROUP_END) {
+            menu = root;
+        } else if (!l->text[0]) {
+            AppendMenuW(menu, MF_SEPARATOR, 0, NULL);
+        } else {
+            AppendMenuW(menu, MF_STRING | (l->checked ? MF_CHECKED : 0u) | (l->id == 0 ? MF_GRAYED : 0u), MENU_BASE + l->id, l->text);
+            HBITMAP bmp = menu_picture(l, dpi);
+            if (!bmp) continue;
+            MENUITEMINFOW info = { .cbSize = sizeof info, .fMask = MIIM_BITMAP, .hbmpItem = bmp };
+            SetMenuItemInfoW(menu, MENU_BASE + l->id, FALSE, &info);
+            pictures[drawn++] = bmp;
+        }
     }
     ReleaseSRWLockShared(&g_mu);
     // Without this the menu stays open when the user clicks somewhere else.
     SetForegroundWindow(g_host);
-    UINT picked = (UINT)TrackPopupMenuEx(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, x, y, g_host, NULL);
+    UINT picked = (UINT)TrackPopupMenuEx(root, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, x, y, g_host, NULL);
     PostMessageW(g_host, WM_NULL, 0, 0);
-    DestroyMenu(menu);
-    if (picked >= MENU_BASE) kliq_win_push(KLIQ_EVENT_MENU, picked - MENU_BASE, kliq_now_ns());
+    DestroyMenu(root);  // and its submenus
+    for (uint32_t i = 0; i < drawn; i++) DeleteObject(pictures[i]);
+    if (picked > MENU_BASE) kliq_win_push(KLIQ_EVENT_MENU, picked - MENU_BASE, kliq_now_ns());
 }
 
 static LRESULT set_hotkey(uint32_t id, uint32_t packed) {
@@ -264,8 +318,42 @@ uint32_t kliq_tray_show(void) { return g_host && SendMessageW(g_host, WM_KLIQ_SH
 
 void kliq_tray_reset(void) {
     AcquireSRWLockExclusive(&g_mu);
+    for (uint32_t i = 0; i < g_menu_count; i++) free(g_menu[i].rgba);
     g_menu_count = 0;
     ReleaseSRWLockExclusive(&g_mu);
+}
+
+static void add_line(MenuLine line) {
+    AcquireSRWLockExclusive(&g_mu);
+    if (g_menu_count < MAX_ITEMS) g_menu[g_menu_count++] = line;
+    ReleaseSRWLockExclusive(&g_mu);
+}
+
+void kliq_tray_group(const uint8_t *label, size_t label_len) {
+    MenuLine line = { .kind = LINE_GROUP };
+    wchar_t *text = kliq_win_wide(label, label_len);
+    if (text) _snwprintf(line.text, 95, L"%ls", text);
+    free(text);
+    add_line(line);
+}
+void kliq_tray_group_end(void) { add_line((MenuLine){ .kind = LINE_GROUP_END }); }
+
+void kliq_tray_picture(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h) {
+    size_t need = (size_t)w * h * 4;
+    if (!rgba || need == 0 || len < need) return;
+    uint8_t *copy = malloc(need);
+    if (!copy) return;
+    memcpy(copy, rgba, need);
+    AcquireSRWLockExclusive(&g_mu);
+    if (g_menu_count > 0 && !g_menu[g_menu_count - 1].rgba) {
+        MenuLine *l = &g_menu[g_menu_count - 1];
+        l->rgba = copy;
+        l->w = w;
+        l->h = h;
+        copy = NULL;
+    }
+    ReleaseSRWLockExclusive(&g_mu);
+    free(copy);
 }
 
 void kliq_tray_item(uint32_t id, const uint8_t *label, size_t label_len, uint32_t key, uint32_t mods, uint32_t checked) {
@@ -284,9 +372,7 @@ void kliq_tray_item(uint32_t id, const uint8_t *label, size_t label_len, uint32_
             mods & KLIQ_MOD_SHIFT ? L"Shift+" : L"", mods & KLIQ_MOD_CMD ? L"Win+" : L"", name);
     }
     free(text);
-    AcquireSRWLockExclusive(&g_mu);
-    if (g_menu_count < MAX_ITEMS) g_menu[g_menu_count++] = line;
-    ReleaseSRWLockExclusive(&g_mu);
+    add_line(line);
 }
 
 // Clipboard
@@ -436,7 +522,10 @@ size_t kliq_folder_dialog(const uint8_t *dir, size_t dir_len, uint8_t *out, size
 void kliq_reveal(const uint8_t *path, size_t len) {
     wchar_t *w = kliq_win_wide_path(path, len);
     PIDLIST_ABSOLUTE id = NULL;
-    if (w && SUCCEEDED(SHParseDisplayName(w, NULL, &id, 0, NULL))) {
+    DWORD kind = w ? GetFileAttributesW(w) : INVALID_FILE_ATTRIBUTES;
+    if (kind != INVALID_FILE_ATTRIBUTES && (kind & FILE_ATTRIBUTE_DIRECTORY)) {
+        ShellExecuteW(NULL, L"open", w, NULL, NULL, SW_SHOWNORMAL);
+    } else if (w && SUCCEEDED(SHParseDisplayName(w, NULL, &id, 0, NULL))) {
         SHOpenFolderAndSelectItems(id, 0, NULL, 0);
         CoTaskMemFree(id);
     }
@@ -466,6 +555,21 @@ size_t kliq_file_stamp(uint8_t *out, size_t cap) {
     if (n <= 0) return 0;
     if (out && (size_t)n <= cap) memcpy(out, buf, (size_t)n);
     return (size_t)n;
+}
+
+size_t kliq_time_text(uint64_t ms, uint8_t *out, size_t cap) {
+    ULARGE_INTEGER ticks = { .QuadPart = ms * 10000u + 116444736000000000u };  // from 1970 to 1601, in 100 ns
+    FILETIME ft = { ticks.LowPart, ticks.HighPart };
+    SYSTEMTIME utc, t, now;
+    wchar_t day[64] = L"", hour[64] = L"", all[130];
+    if (!FileTimeToSystemTime(&ft, &utc) || !SystemTimeToTzSpecificLocalTime(NULL, &utc, &t)) return 0;
+    GetLocalTime(&now);
+    GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &t, NULL, hour, 64);
+    bool today = t.wYear == now.wYear && t.wMonth == now.wMonth && t.wDay == now.wDay;
+    if (!today) GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, DATE_SHORTDATE, &t, NULL, day, 64, NULL);
+    _snwprintf(all, 129, L"%ls%ls%ls", day, today ? L"" : L" ", hour);
+    all[129] = 0;
+    return kliq_win_copy_text(all, out, cap);
 }
 
 // Login item and appearance, both in the user's own part of the registry
@@ -533,4 +637,31 @@ void kliq_app_activate(void) {
     HWND hwnd = NULL;
     EnumThreadWindows(GetCurrentThreadId(), first_visible, (LPARAM)&hwnd);
     if (hwnd) SetForegroundWindow(hwnd);
+}
+
+// Dragging a file out. SHDoDragDrop runs until the drop and draws the file's own picture.
+uint32_t kliq_drag_file(const uint8_t *path, size_t len) {
+    static bool ole;
+    HWND hwnd = GetCapture() ? GetCapture() : GetActiveWindow();
+    int button = GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON : VK_LBUTTON;  // the keys are the physical ones
+    if (!hwnd || !(GetAsyncKeyState(button) & 0x8000)) return 0;
+    if (!ole) ole = SUCCEEDED(OleInitialize(NULL));
+    wchar_t *w = kliq_win_wide_path(path, len);
+    IShellItem *item = NULL;
+    IDataObject *data = NULL;
+    HRESULT done = E_FAIL;
+    if (ole && w && SUCCEEDED(SHCreateItemFromParsingName(w, NULL, &IID_IShellItem, (void **)&item)) &&
+        SUCCEEDED(IShellItem_BindToHandler(item, NULL, &BHID_DataObject, &IID_IDataObject, (void **)&data))) {
+        DWORD effect = DROPEFFECT_NONE;
+        done = SHDoDragDrop(hwnd, data, NULL, DROPEFFECT_COPY, &effect);
+        // The drag swallowed the release, and the window still believes the button is down.
+        POINT p;
+        GetCursorPos(&p);
+        ScreenToClient(hwnd, &p);
+        PostMessageW(hwnd, WM_LBUTTONUP, 0, MAKELPARAM(p.x, p.y));
+    }
+    if (data) IDataObject_Release(data);
+    if (item) IShellItem_Release(item);
+    free(w);
+    return SUCCEEDED(done) ? 1u : 0u;
 }

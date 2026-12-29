@@ -5,6 +5,9 @@ test "settings survive a round trip" {
     s.folder = "/tmp/Ünï \"shots\""
     s.format = .Jpeg
     s.close_on_copy = true
+    s.after = .Both
+    s.keep = .Month
+    s.last = .Some(Spot { display: 7, at: PxRect { x: 1, y: 2, w: 3, h: 4 } })
     assert s.set_hotkey(.Area, Hotkey.none()) is .None
     assert s.set_hotkey(.Text, Hotkey { key: FN_BASE + 6, mods: 0 }) is .None
     assert Settings.from_json(s.to_json(), true) == s
@@ -31,4 +34,16 @@ test "a file name picks its format" {
     assert Format.of_path("/a/b.JPG", .Png) == .Jpeg
     assert Format.of_path("/a/b.png", .Jpeg) == .Png
     assert Format.of_path("/a/b", .Jpeg) == .Jpeg
+}
+
+test "a new action gives way to keys the user already chose" {
+    let old = Settings.from_json("{\"hotkey.area\":\"${Settings.defaults(true).hotkey(.Repeat).to_text()}\"}", true)
+    assert old.hotkey(.Area) == Settings.defaults(true).hotkey(.Repeat)
+    assert old.hotkey(.Repeat).is_none() && old.hotkey(.Text) == Settings.defaults(true).hotkey(.Text)
+}
+
+test "a damaged last area is forgotten" {
+    for bad in ["", "1,2,3", "1,2,3,0,5", "1,2,3,x,5", "1,2,3,99999999999,5"] {
+        assert Settings.from_json("{\"last_area\":\"${bad}\"}", true).last is .None
+    }
 }

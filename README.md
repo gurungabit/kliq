@@ -11,13 +11,16 @@ Kliq lives in the menu bar or system tray. The shortcuts can be changed in Setti
 | Shortcut | What it does |
 |---|---|
 | ⇧⌘2 | Capture an area, or click a window |
+| ⇧⌘0 | Capture the last area again |
 | ⇧⌘6 | Capture a window |
 | ⇧⌘1 | Capture the display with the pointer |
 | ⇧⌘7 | Copy text or a QR code from an area |
 | ⇧⌘8 | Scrolling capture |
 | ⇧⌘9 | Measure distances and pick a color |
 
-Escape cancels. A capture opens in the editor, where you mark it up, then copy, save or pin it.
+Escape cancels. A capture opens in the editor, where you mark it up, then copy, save or pin it. To put it into another app, drag the picture button next to the tools. Settings can also have Kliq copy or save each capture straight away, without the editor.
+
+**Recent captures** in the menu holds the last 20 for a week and opens them with their marks still editable. They stay on this computer, in a folder only you can read, and include the original pixels under anything you blurred or cut off. Settings changes how long they stay or turns them off; turning them off deletes them.
 
 ## macOS
 
@@ -56,7 +59,7 @@ tar -xf dist/kliq-*.tar.gz -C /tmp && /tmp/kliq-*/install.sh
 What differs by desktop:
 
 - **Wayland:** Kliq's windows run through XWayland. Reading the screen and shortcuts go through the desktop's portals, which ask for your approval. Window picking and scrolling capture are not available.
-- **No shortcut portal** (GNOME before 48): add shortcuts in the desktop's keyboard settings that run `kliq --do area`, or `window`, `display`, `text`, `measure`.
+- **No shortcut portal** (GNOME before 48): add shortcuts in the desktop's keyboard settings that run `kliq --do area`, or `repeat`, `window`, `display`, `text`, `measure`.
 - **No tray** (plain GNOME): start Kliq again to open Settings, or right-click its icon in the app menu.
 
 ## Checking a build

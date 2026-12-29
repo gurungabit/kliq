@@ -243,7 +243,11 @@ size_t kliq_folder_dialog(const uint8_t *dir, size_t dir_len, uint8_t *out, size
 
 void kliq_reveal(const uint8_t *path, size_t len) {
     @autoreleasepool {
-        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ [NSURL fileURLWithPath:kliq_mac_text(path, len)] ]];
+        NSURL *url = [NSURL fileURLWithPath:kliq_mac_text(path, len)];
+        NSNumber *folder = nil;
+        [url getResourceValue:&folder forKey:NSURLIsDirectoryKey error:nil];
+        if (folder.boolValue) [NSWorkspace.sharedWorkspace openURL:url];
+        else [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ url ]];
     }
 }
 
@@ -266,6 +270,17 @@ size_t kliq_file_stamp(uint8_t *out, size_t cap) {
     return n;
 }
 
+size_t kliq_time_text(uint64_t ms, uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        NSDate *when = [NSDate dateWithTimeIntervalSince1970:(double)ms / 1000.0];
+        NSDateFormatter *f = [NSDateFormatter new];
+        f.timeStyle = NSDateFormatterShortStyle;
+        f.dateStyle = [NSCalendar.currentCalendar isDateInToday:when] ? NSDateFormatterNoStyle : NSDateFormatterMediumStyle;
+        f.doesRelativeDateFormatting = YES;  // "Yesterday"
+        return kliq_mac_copy_text([f stringFromDate:when], out, cap);
+    }
+}
+
 uint32_t kliq_login_item(void) { return SMAppService.mainAppService.status == SMAppServiceStatusEnabled; }
 uint32_t kliq_login_item_set(uint32_t on) {
     @autoreleasepool {
@@ -286,5 +301,48 @@ uint32_t kliq_window_overlay(const uint8_t *title, size_t len) {
             return 1;
         }
         return 0;
+    }
+}
+
+// Dragging a file out
+
+@interface KliqDrag : NSObject <NSDraggingSource>
+@property (nonatomic, weak) NSWindow *window;
+@end
+@implementation KliqDrag
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    // Dropping the picture back on Kliq means nothing.
+    return context == NSDraggingContextOutsideApplication ? NSDragOperationCopy : NSDragOperationNone;
+}
+- (void)draggingSession:(NSDraggingSession *)session endedAtPoint:(NSPoint)at operation:(NSDragOperation)operation {
+    // The drag swallowed the release, and the window still believes the button is down.
+    NSWindow *w = self.window;
+    if (!w) return;
+    NSEvent *up = [NSEvent mouseEventWithType:NSEventTypeLeftMouseUp location:[w convertPointFromScreen:at] modifierFlags:0
+        timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:1 pressure:0];
+    [NSApp postEvent:up atStart:NO];
+}
+@end
+
+uint32_t kliq_drag_file(const uint8_t *path, size_t len) {
+    @autoreleasepool {
+        static KliqDrag *source;
+        NSWindow *w = NSApp.keyWindow;
+        NSURL *url = [NSURL fileURLWithPath:kliq_mac_text(path, len)];
+        NSImage *picture = [[NSImage alloc] initWithContentsOfURL:url];
+        if (!w.contentView || !picture || (NSEvent.pressedMouseButtons & 1u) == 0) return 0;
+        if (!source) source = [KliqDrag new];
+        source.window = w;
+        NSPoint at = w.mouseLocationOutsideOfEventStream;
+        NSEvent *drag = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDragged location:at modifierFlags:0
+            timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:w.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+        // Small enough to see where it goes.
+        NSSize size = picture.size;
+        CGFloat k = MIN(1.0, 160.0 / MAX(MAX(size.width, size.height), 1.0));
+        size = NSMakeSize(MAX(size.width * k, 16.0), MAX(size.height * k, 16.0));
+        NSPoint p = [w.contentView convertPoint:at fromView:nil];
+        NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:url];
+        [item setDraggingFrame:NSMakeRect(p.x - size.width / 2.0, p.y - size.height / 2.0, size.width, size.height) contents:picture];
+        return [w.contentView beginDraggingSessionWithItems:@[ item ] event:drag source:source] ? 1u : 0u;
     }
 }

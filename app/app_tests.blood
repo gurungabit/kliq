@@ -63,3 +63,32 @@ test "Kliq is in the Dock only while an ordinary window is open" {
     s.editors.push(Editor.new(2, kliq_core.test_card(40, 40), d))
     assert s.in_dock()
 }
+
+test "a closed editor waits until its marks are written down" {
+    let s = sample_app()
+    s.editors.push(Editor.new(1, kliq_core.test_card(20, 20), s.displays[0]))
+    turn(mut s, .Edit { id: 1, m: .Close })
+    assert s.editors.is_empty() && s.leaving.len() == 1 && s.jobs.len() == 1 && s.jobs[0] is .Leave
+}
+
+test "dragging the handle asks for the drag once, and a click explains it" {
+    let s = sample_app()
+    s.editors.push(Editor.new(1, kliq_core.test_card(20, 20), s.displays[0]))
+    for x in [5.0f32, 6.0, 20.0, 30.0] {
+        turn(mut s, .Edit { id: 1, m: if x == 5.0 { .Grip { p: kliq_core.Pos.new(x, 5.0) } } else { .Pull { p: kliq_core.Pos.new(x, 5.0) } } })
+    }
+    turn(mut s, .Edit { id: 1, m: .LetGo })
+    assert s.jobs.len() == 1 && s.jobs[0] is .Output { what, .. } && what == .Drag
+    turn(mut s, .Edit { id: 1, m: .Grip { p: kliq_core.Pos.new(5.0, 5.0) } })
+    turn(mut s, .Edit { id: 1, m: .LetGo })
+    assert s.jobs.len() == 2 && s.jobs[1] is .ExplainDrag
+}
+
+test "a shorter time deletes nothing until Settings closes" {
+    let s = sample_app()
+    s.panel.open = true
+    turn(mut s, .Panel { m: .PickKeep { k: .Off } })
+    for job in s.jobs { assert !(job is .Tidy) }
+    turn(mut s, .Panel { m: .Close })
+    assert s.jobs[s.jobs.len() - 1] is .Tidy
+}

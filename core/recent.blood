@@ -1,0 +1,73 @@
+/// What Kliq remembers about a recent capture besides its pixels, and its small picture.
+namespace kliq_core
+
+/// The oldest capture goes when there are more than this.
+pub const RECENT_MOST: u64 = 20
+
+/// How a capture was left: enough to open it again with its marks still editable.
+@derive(Eq, std.Json)
+pub struct Note {
+    /// Milliseconds since 1970.
+    pub taken_ms: u64
+    /// Pixels per point of the display it came from.
+    pub scale: f32
+    pub crop: PxRect
+    pub marks: Vec<Mark> = []
+}
+
+/// Reads a note; `None` when it is damaged.
+pub fn Note.parse(text: str) -> Option<Note> {
+    let read = (try std.json.decode<Note>(text)).ok()
+    let .Some(n) = move read else { return .None }
+    if !(n.scale >= 0.5 && n.scale <= 8.0) { return .None }
+    for m in n.marks { if m.shape is .Pen { points } && points.is_empty() { return .None } }
+    .Some(n)
+}
+
+/// Whether a capture from `taken_ms` is too old to stay. One from the future stays: the clock was changed.
+pub fn Keep.is_over(k: Keep, taken_ms: u64, now_ms: u64) -> bool {
+    k is .Off || now_ms > taken_ms && now_ms - taken_ms > k.days() * 86400000
+}
+
+/// Samples per side of the square that is averaged into one pixel.
+priv const SAMPLES: u64 = 4
+
+/// The part of `r` under `at`, cut and shrunk to fill `w` by `h` pixels, with round corners.
+pub fn Raster.thumbnail(r: Raster, at: PxRect, w: u64, h: u64) -> Raster {
+    let c = clip_px(at, r.w, r.h)
+    if c.is_empty() || w == 0 || h == 0 { return Raster.empty() }
+    // The largest piece with the right proportions: the middle of a wide picture, the top of a tall one.
+    let wide = c.w * h > c.h * w
+    let sw = if wide { std.num.max(c.h * w / h, 1) } else { c.w }
+    let sh = if wide { c.h } else { std.num.max(c.w * h / w, 1) }
+    let x0 = c.x + (c.w - sw) / 2
+    let out = Raster.filled(w, h, 0)
+    let round = std.num.min(w, h).to_f32() / 8.0
+    for y in 0..h {
+        for x in 0..w {
+            let sum: [u64; 3] = [0, 0, 0]
+            for j in 0..SAMPLES {
+                for i in 0..SAMPLES {
+                    let px = x0 + (x * SAMPLES + i) * sw / (w * SAMPLES)
+                    let py = c.y + (y * SAMPLES + j) * sh / (h * SAMPLES)
+                    let p = r.at(px, py)
+                    sum[0] += (p >> 24).to_u64()
+                    sum[1] += ((p >> 16) & 0xff).to_u64()
+                    sum[2] += ((p >> 8) & 0xff).to_u64()
+                }
+            }
+            let n = SAMPLES * SAMPLES
+            let alpha = (corner(x, w, y, h, round) * 255.0 + 0.5).to_u32()
+            out.set(x, y, (sum[0] / n).to_u32() << 24 | (sum[1] / n).to_u32() << 16 | (sum[2] / n).to_u32() << 8 | alpha)
+        }
+    }
+    out
+}
+
+/// How much of a pixel lies inside a rectangle with corners of radius `round`.
+priv fn corner(x: u64, w: u64, y: u64, h: u64, round: f32) -> f32 {
+    let dx = round - (std.num.min(x, w - 1 - x).to_f32() + 0.5)
+    let dy = round - (std.num.min(y, h - 1 - y).to_f32() + 0.5)
+    if dx <= 0.0 || dy <= 0.0 { return 1.0 }
+    clamp_f(round - std.f32.sqrt(dx * dx + dy * dy) + 0.5, 0.0, 1.0)
+}

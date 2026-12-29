@@ -2,7 +2,7 @@
 namespace kliq_core
 
 /// What a mark draws. Positions are pixels of the original image, so a crop never moves a mark.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub enum Shape {
     Arrow { from: Pos, to: Pos }
     Line { from: Pos, to: Pos }
@@ -12,10 +12,12 @@ pub enum Shape {
     Text { at: Pos, text: str, size: f32 }
     Pixelate { at: PxRect }
     Blur { at: PxRect }
+    /// A numbered disc around `at`, `size` pixels across.
+    Step { at: Pos, n: u32, size: f32 }
 }
 
 /// One annotation. `color` is 0xRRGGBB and `width` is in image pixels.
-@derive(Eq)
+@derive(Eq, std.Json)
 pub struct Mark {
     pub shape: Shape
     pub color: u32 = 0xff3b30
@@ -42,6 +44,22 @@ pub fn Document.new(move image: Raster) -> Document {
     Document { image: move image, crop }
 }
 
+/// A document as it was left, with nothing to undo.
+pub fn Document.reopened(move image: Raster, crop: PxRect, move marks: Vec<Mark>) -> Document {
+    let d = Document.new(move image)
+    let c = clip_px(crop, d.image.w, d.image.h)
+    if !c.is_empty() { d.crop = c }
+    d.marks = move marks
+    d
+}
+
+/// The number the next step gets.
+pub fn Document.next_step(d: Document) -> u32 {
+    let most: u32 = 0
+    for m in d.marks { if m.shape is .Step { n, .. } { most = std.num.max(most, n) } }
+    most + 1
+}
+
 priv fn edits_of(d: Document) -> Edits { Edits { crop: d.crop, marks: d.marks.clone() } }
 
 /// Remembers the current state; any new edit ends the chance to redo.
@@ -55,10 +73,16 @@ pub fn Document.add(mut d: Document, move m: Mark) {
     d.marks.push(move m)
 }
 
+/// Removes a mark. The steps after a removed one move up, so the numbers have no gap.
 pub fn Document.remove(mut d: Document, index: u64) {
     if index >= d.marks.len() { return }
     remember(mut d)
-    let _ = (try d.marks.remove(index)).ok()
+    let gone = (try d.marks.remove(index)).ok()
+    let .Some(m) = move gone else { return }
+    let .Step { n: removed, .. } = m.shape else { return }
+    for i in 0..d.marks.len() {
+        if d.marks[i].shape is .Step { at, n, size } && n > removed { d.marks[i].shape = .Step { at, n: n - 1, size } }
+    }
 }
 
 pub fn Document.replace(mut d: Document, index: u64, move m: Mark) {
@@ -158,6 +182,7 @@ pub fn Mark.bounds(m: Mark) -> Area {
         // Text is measured by the font; this is close enough to pick and outline it.
         .Text { at, text, size } => Area { x: at.x, y: at.y, w: char_count(text).to_f32() * size * 0.56, h: size * 1.25 }
         .Highlight { at } | .Pixelate { at } | .Blur { at } => Area.of_px(at)
+        .Step { at, size, .. } => Area { x: at.x, y: at.y, w: 0.0, h: 0.0 }.grown(size / 2.0)
     }
 }
 
@@ -179,6 +204,7 @@ priv fn Mark.touches(m: Mark, p: Pos, slop: f32) -> bool {
             }
             points[0].dist(p) <= reach
         }
+        .Step { at, size, .. } => at.dist(p) <= size / 2.0 + slop
         _ => m.bounds().grown(slop).contains(p)
     }
 }
@@ -208,6 +234,7 @@ pub fn Mark.moved(m: Mark, dx: f32, dy: f32) -> Mark {
         .Highlight { at } => .Highlight { at: at.moved(dx, dy) }
         .Pixelate { at } => .Pixelate { at: at.moved(dx, dy) }
         .Blur { at } => .Blur { at: at.moved(dx, dy) }
+        .Step { at, n, size } => .Step { at: at.moved(dx, dy), n, size }
     }
     Mark { shape: move shape, color: m.color, width: m.width }
 }

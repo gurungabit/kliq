@@ -24,7 +24,7 @@ static _Atomic bool g_dark;
 static bool g_shortcuts;
 
 // Action names for `--do`, in the order of the app's actions.
-static const char *const ACTIONS[] = { "area", "window", "display", "text", "scroll", "measure" };
+static const char *const ACTIONS[] = { "area", "repeat", "window", "display", "text", "scroll", "measure" };
 
 static void act(const char *what) {
     for (uint32_t i = 0; i < G_N_ELEMENTS(ACTIONS); i++) {
@@ -193,7 +193,7 @@ static void bind_all(const Shortcut *keys, uint32_t n) {
         uint32_t m = keys[i].mods;
         trigger = g_strdup_printf("%s%s%s%s%s", m & KLIQ_MOD_CTRL ? "CTRL+" : "", m & KLIQ_MOD_ALT ? "ALT+" : "",
             m & KLIQ_MOD_SHIFT ? "SHIFT+" : "", m & KLIQ_MOD_CMD ? "LOGO+" : "", key);
-        static const char *const names[] = { "Capture an area", "Capture a window", "Capture a display", "Copy text", "Scrolling capture", "Measure" };
+        static const char *const names[] = { "Capture an area", "Repeat the last area", "Capture a window", "Capture a display", "Copy text", "Scrolling capture", "Measure" };
         GVariantBuilder d;
         g_variant_builder_init(&d, G_VARIANT_TYPE_VARDICT);
         g_variant_builder_add(&d, "{sv}", "description", g_variant_new_string(keys[i].id < G_N_ELEMENTS(names) ? names[keys[i].id] : "Kliq"));
@@ -278,10 +278,11 @@ uint32_t kliq_dark(void) { return atomic_load(&g_dark) ? 1u : 0u; }
 
 // Tray: a StatusNotifierItem with a dbusmenu, which KDE, Ubuntu's GNOME, XFCE and others show
 
-#define MAX_ITEMS 32u
-typedef struct Line { uint32_t id; char text[96]; bool checked; } Line;
+#define MAX_ITEMS 64u
+// `parent` is the number of the submenu's line, or 0 in the menu itself.
+typedef struct Line { uint32_t id; char text[96]; bool checked, group; uint32_t parent; GBytes *png; } Line;
 static Line g_menu[MAX_ITEMS];
-static uint32_t g_menu_count, g_revision = 1;
+static uint32_t g_menu_count, g_revision = 1, g_group;
 static GMutex g_menu_mu;
 static bool g_tray_wanted, g_item_there;
 static _Atomic bool g_menu_dirty;
@@ -370,7 +371,9 @@ static GVariant *line_props(uint32_t at) {
         g_variant_builder_add(&p, "{sv}", "type", g_variant_new_string("separator"));
     } else {
         g_variant_builder_add(&p, "{sv}", "label", g_variant_new_string(g_menu[at].text));
-        g_variant_builder_add(&p, "{sv}", "enabled", g_variant_new_boolean(TRUE));
+        g_variant_builder_add(&p, "{sv}", "enabled", g_variant_new_boolean(g_menu[at].group || g_menu[at].id != 0));
+        if (g_menu[at].group) g_variant_builder_add(&p, "{sv}", "children-display", g_variant_new_string("submenu"));
+        if (g_menu[at].png) g_variant_builder_add(&p, "{sv}", "icon-data", g_variant_new_from_bytes(G_VARIANT_TYPE_BYTESTRING, g_menu[at].png, TRUE));
         if (g_menu[at].checked) {
             g_variant_builder_add(&p, "{sv}", "toggle-type", g_variant_new_string("checkmark"));
             g_variant_builder_add(&p, "{sv}", "toggle-state", g_variant_new_int32(1));
@@ -385,6 +388,16 @@ static GVariant *root_props(void) {
     g_variant_builder_init(&p, G_VARIANT_TYPE_VARDICT);
     g_variant_builder_add(&p, "{sv}", "children-display", g_variant_new_string("submenu"));
     return g_variant_builder_end(&p);
+}
+
+// Line `at` with what is under it, `deep` levels down; -1 is all of them. The caller holds g_menu_mu.
+static GVariant *layout(uint32_t at, int32_t deep) {
+    GVariantBuilder kids;
+    g_variant_builder_init(&kids, G_VARIANT_TYPE("av"));
+    // Lines come after the line they are under, so this ends.
+    for (uint32_t i = at; i < g_menu_count && deep != 0; i++)
+        if (g_menu[i].parent == at) g_variant_builder_add(&kids, "v", layout(i + 1, deep > 0 ? deep - 1 : deep));
+    return g_variant_new("(i@a{sv}@av)", (int32_t)at, at ? line_props(at - 1) : root_props(), g_variant_builder_end(&kids));
 }
 
 static void menu_event(int32_t at, const char *what) {
@@ -403,13 +416,9 @@ static void menu_call(GDBusConnection *c, const char *sender, const char *path, 
         int32_t from = 0, deep = 0;
         g_variant_get_child(args, 0, "i", &from);
         g_variant_get_child(args, 1, "i", &deep);
-        GVariantBuilder kids;
-        g_variant_builder_init(&kids, G_VARIANT_TYPE("av"));
         g_mutex_lock(&g_menu_mu);
-        bool one = from >= 1 && (uint32_t)from <= g_menu_count;
-        for (uint32_t i = 0; i < g_menu_count && !one && deep != 0; i++)
-            g_variant_builder_add(&kids, "v", g_variant_new("(i@a{sv}@av)", (int32_t)i + 1, line_props(i), g_variant_new_array(G_VARIANT_TYPE_VARIANT, NULL, 0)));
-        out = g_variant_new("(u(i@a{sv}@av))", g_revision, one ? from : 0, one ? line_props((uint32_t)from - 1) : root_props(), g_variant_builder_end(&kids));
+        bool known = from >= 1 && (uint32_t)from <= g_menu_count;
+        out = g_variant_new("(u@(ia{sv}av))", g_revision, layout(known ? (uint32_t)from : 0, deep));
         g_mutex_unlock(&g_menu_mu);
     } else if (strcmp(method, "GetGroupProperties") == 0) {
         GVariantIter *ids = NULL;
@@ -545,23 +554,56 @@ static void touch_menu(void) {
 
 void kliq_tray_reset(void) {
     g_mutex_lock(&g_menu_mu);
-    g_menu_count = 0;
+    for (uint32_t i = 0; i < g_menu_count; i++) if (g_menu[i].png) g_bytes_unref(g_menu[i].png);
+    g_menu_count = g_group = 0;
     g_mutex_unlock(&g_menu_mu);
     touch_menu();
+}
+
+static void add_line(Line line, const uint8_t *label, size_t len) {
+    char *text = kliq_linux_text(label, len);
+    if (!text) return;
+    g_strlcpy(line.text, text, sizeof line.text);
+    free(text);
+    g_mutex_lock(&g_menu_mu);
+    if (g_menu_count < MAX_ITEMS) {
+        line.parent = g_group;
+        g_menu[g_menu_count++] = line;
+        if (line.group) g_group = g_menu_count;
+    }
+    g_mutex_unlock(&g_menu_mu);
+    touch_menu();
+}
+
+void kliq_tray_group(const uint8_t *label, size_t label_len) { add_line((Line){ .group = true }, label, label_len); }
+void kliq_tray_group_end(void) {
+    g_mutex_lock(&g_menu_mu);
+    g_group = 0;
+    g_mutex_unlock(&g_menu_mu);
+}
+
+void kliq_tray_picture(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h) {
+    if (!rgba || w == 0 || h == 0 || len < (size_t)w * h * 4) return;
+    png_image img = { .version = PNG_IMAGE_VERSION, .width = w, .height = h, .format = PNG_FORMAT_RGBA };
+    png_alloc_size_t n = PNG_IMAGE_PNG_SIZE_MAX(img);
+    uint8_t *png = malloc(n);
+    if (!png) return;
+    bool ok = png_image_write_to_memory(&img, png, &n, 0, rgba, 0, NULL) != 0;
+    GBytes *bytes = ok ? g_bytes_new(png, n) : NULL;
+    free(png);
+    g_mutex_lock(&g_menu_mu);
+    if (bytes && g_menu_count > 0 && !g_menu[g_menu_count - 1].png) {
+        g_menu[g_menu_count - 1].png = bytes;
+        bytes = NULL;
+    }
+    g_mutex_unlock(&g_menu_mu);
+    if (bytes) g_bytes_unref(bytes);
 }
 
 void kliq_tray_item(uint32_t id, const uint8_t *label, size_t label_len, uint32_t key, uint32_t mods, uint32_t checked) {
     (void)key;  // panels show dbusmenu shortcuts badly or not at all; Settings lists them
     (void)mods;
-    char *text = kliq_linux_text(label, label_len);
-    if (!text) return;
-    Line line = { .id = id, .checked = checked != 0 };
-    g_strlcpy(line.text, text, sizeof line.text);
-    free(text);
-    g_mutex_lock(&g_menu_mu);
-    if (g_menu_count < MAX_ITEMS) g_menu[g_menu_count++] = line;
-    g_mutex_unlock(&g_menu_mu);
-    touch_menu();
+    add_line((Line){ .id = id, .checked = checked != 0 }, label, label_len);
 }
 
 // Start

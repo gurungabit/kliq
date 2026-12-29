@@ -82,6 +82,9 @@ pub extern service Sys {
     fn tray_show() -> u32 = "kliq_tray_show"
     fn tray_reset() = "kliq_tray_reset"
     fn tray_item(id: u32, label: [u8], key: u32, mods: u32, checked: u32) = "kliq_tray_item"
+    fn tray_picture(rgba: [u8], w: u32, h: u32) = "kliq_tray_picture"
+    fn tray_group(label: [u8]) = "kliq_tray_group"
+    fn tray_group_end() = "kliq_tray_group_end"
 
     fn clipboard_png(png: [u8]) -> u32 = "kliq_clipboard_png"
     fn clipboard_text(text: [u8]) -> u32 = "kliq_clipboard_text"
@@ -91,6 +94,7 @@ pub extern service Sys {
     fn config_dir(mut out: [u8]) -> u64 = "kliq_config_dir"
     fn pictures_dir(mut out: [u8]) -> u64 = "kliq_pictures_dir"
     fn file_stamp(mut out: [u8]) -> u64 = "kliq_file_stamp"
+    fn time_text(ms: u64, mut out: [u8]) -> u64 = "kliq_time_text"
     fn login_item() -> u32 = "kliq_login_item"
     fn login_item_set(on: u32) -> u32 = "kliq_login_item_set"
 
@@ -100,6 +104,7 @@ pub extern service Sys {
 
     fn window_overlay(title: [u8]) -> u32 = "kliq_window_overlay"
     fn app_activate() = "kliq_app_activate"
+    fn drag_file(path: [u8]) -> u32 = "kliq_drag_file"
     fn app_listed(on: u32) = "kliq_app_listed"
     fn dark() -> u32 = "kliq_dark"
 }

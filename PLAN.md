@@ -14,7 +14,7 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 
 **Next:**
 1. Build and run the self-check on a Windows PC and a Linux machine, then fix what it finds.
-2. On the Mac, try by hand what a program couldn't press here: shortcuts, Escape, menus, dialogs, dragging, a second display.
+2. On the Mac, try by hand what a program couldn't press here: shortcuts, Escape, menus, dialogs, dragging a picture into another app, a second display.
 3. Release work, under milestone 7.
 
 ## How it works for the user
@@ -27,15 +27,16 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 
 | Feature | Details |
 |---|---|
-| Capture | Area, window, full display; multiple displays and mixed scaling |
+| Capture | Area, last area again, window, full display; multiple displays and mixed scaling |
+| Recent captures | The last 20 in the menu, reopened with their marks editable |
 | Scrolling capture | You scroll, Kliq stitches the frames into one image |
-| Annotate | Arrow, box, line, text, freehand, highlight, pixelate, blur, crop, undo/redo |
+| Annotate | Arrow, box, line, text, numbered steps, freehand, highlight, pixelate, blur, crop, undo/redo |
 | OCR and QR | Select an area, text goes to the clipboard |
 | Pin | Screenshot floats above other windows |
 | Ruler | Arrow keys measure the gap between edges under the pointer |
 | Color picker | Magnifier; copy the color as hex |
-| Output | Copy, save to a chosen folder, PNG or JPEG |
-| Settings | Hotkeys, save folder, format, launch at login |
+| Output | Copy, save to a chosen folder, PNG or JPEG, drag into another app; copy or save without the editor |
+| Settings | Hotkeys, what happens after a capture, save folder, format, how long recent captures stay, launch at login |
 
 **Not in version 1:** screen recording, cloud upload, accounts, gradient backgrounds, object removal, automatic scrolling, mobile.
 
@@ -88,7 +89,8 @@ Decisions:
 
 **Capture**
 - macOS delivers captures in the display's own colors and Kliq converts them to sRGB. Asking macOS for sRGB dithered and darkened plain greys.
-- Shortcuts are ⇧⌘ (Ctrl+Shift elsewhere) with 2, 6, 1, 7, 8, 9, because macOS keeps 3, 4 and 5.
+- Shortcuts are ⇧⌘ (Ctrl+Shift elsewhere) with 2, 0, 6, 1, 7, 8, 9, because macOS keeps 3, 4 and 5. A shortcut added by an update stays empty when the user already gave its keys to something else.
+- Repeating the last area leaves Kliq's own windows out, because the editor with the last capture often covers the spot. Wayland can't do that. When the display is gone, it asks for an area.
 - A QR code wins over text in the same area.
 - Scrolling capture compares rows with a small tolerance, because real frames carry dithering noise. It stops at 60,000 rows, and its banner has buttons only.
 - The ruler shows both gaps live, arrow keys move by one pixel, and a click copies the color.
@@ -97,7 +99,16 @@ Decisions:
 - Highlight, blur and pixelate change the exported pixels, not just what is drawn on top.
 - Copy keeps the editor open unless Settings says to close it, Pin closes it, and closing doesn't ask.
 - Captures save to Kliq in the Pictures folder unless Settings says otherwise.
+- Deleting a numbered step renumbers the ones after it, and undo brings back both.
+- The handle that drags the picture out sits next to the tools, not in the title bar, where macOS moves the window instead. The dragged file stays in Kliq's own folder until the next start, because the other app may read it late.
+- Without the editor, a capture that can't be copied or saved opens in it, so nothing is lost.
 - The toolkit allows 16 windows, so Kliq asks you to close a screenshot when it runs out.
+
+**Recent captures**
+- Each is the untouched picture and a small file with its marks and crop, in a folder only the user can read. That includes what was blurred or cut off, so README.md says so.
+- 20 at most, for a week unless Settings says a day, a month or not at all. A shorter time deletes only when Settings closes, so a wrong click does no harm.
+- The picture is written right after the editor opens, as QOI rather than PNG: 25 ms instead of several hundred for a full-screen photo.
+- A capture is written down again when its editor closes or Kliq quits. A crash loses the marks of open editors, not the pictures.
 
 **System**
 - Kliq is in the Dock only while an editor or Settings is open; otherwise it lives in the menu bar.
@@ -117,7 +128,8 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | Copied pixels, colors | Off by at most 8 of 255 |
 | Off-screen export at 3456 × 2234 | Every pixel exact |
 | Scrolling capture | 600 rows grew to about 2,090; every row matched the real page |
-| Tests | 65 pass (37 in `core`, 28 in `app`); `blood check` and `blood lint` are clean |
+| Writing a recent capture | 26 ms for a full-screen photo of 3456 × 2234, about 9.5 MB |
+| Tests | 81 pass (45 in `core`, 36 in `app`); `blood check` and `blood lint` are clean |
 | Disk image | 1.8 MB |
 
 - The time starts when Kliq gets the request, not when the key goes down: pressing keys from a program needs a permission this work didn't have. `Kliq --timing` prints the time for real key presses.
@@ -149,7 +161,7 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 **Yes, keep it.** The parts that could have ruled it out all work on macOS: the overlay, its speed, exact export and floating windows. The app is small and one codebase covers three systems.
 
 The costs seen so far:
-- The system parts are C and Objective-C, about 3,600 lines. They sit behind one plain C interface that another language could reuse.
+- The system parts are C and Objective-C, about 4,100 lines. They sit behind one plain C interface that another language could reuse.
 - The toolkit has gaps to work around: no crosshair pointer, 16 windows, and windows that need an explicit redraw after background work.
 - Few people know Blood, and it changes between releases, so the version stays pinned.
 

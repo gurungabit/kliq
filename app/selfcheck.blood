@@ -4,7 +4,7 @@
 namespace kliq
 
 @derive(Copy, Eq, Show)
-priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Read, Reading, Scroll, Scrolling, Done }
+priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Read, Reading, Scroll, Scrolling, Done }
 
 pub struct Check {
     pub dir: str
@@ -19,6 +19,9 @@ pub struct Check {
     priv pressed_ns: u64 = 0
     priv failed: u64 = 0
     priv had_settings: bool = false
+    /// The user's settings file, put back at the end.
+    priv settings_text: str = ""
+    priv marks: Vec<kliq_core.Mark> = []
 }
 
 priv const ROUNDS: u64 = 10
@@ -113,14 +116,19 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             c.say("screen recording", allowed, if allowed { "allowed" } else { "not allowed" })
             if !allowed || s.displays.is_empty() { return false }
             s.panel.open = false
+            // Left over from an earlier check in the same folder.
+            delete_recent(mut s)
             c.had_settings = std.sys.Fs.exists(settings_path()) ?? false
+            c.settings_text = std.sys.Fs.read_text(settings_path()) ?? ""
+            s.settings.after = .Edit
+            s.settings.keep = .Day
+            s.settings.close_on_copy = false
             s.jobs.push(.SaveSettings)
             c.go(.Keep, 200)
         }
         .Keep => {
             let kept = std.sys.Fs.read_text(settings_path()) ?? ""
             c.say("settings file", kept == s.settings.to_json(), settings_path())
-            if !c.had_settings && (try std.sys.Fs.remove(settings_path())) is .Err(e) { c.say("settings file removed", false, "${e}") }
             // Left as it was: on for a moment only when it was off.
             if !kliq_native.Desktop.opens_at_login() {
                 let on = kliq_native.Desktop.set_opens_at_login(true) && kliq_native.Desktop.opens_at_login()
@@ -181,14 +189,18 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
         }
         .Save => {
             c.say("save", s.notice is .Some(n) && n.text.starts_with("Saved"), if s.notice is .Some(n) { n.text.clone() } else { "no message" })
-            c.go(.Window, 0)
+            c.say("recent capture", s.recent.len() == 1 && s.editors[0].kept == s.recent[0].note.taken_ms, "${s.recent.len()} kept")
+            s.editors[0].doc.add(kliq_core.Mark { shape: .Step { at: kliq_core.Pos.new(60.0, 60.0), n: 1, size: 60.0 } })
+            c.marks = s.editors[0].doc.marks.clone()
+            c.go(.Window, 200)
         }
         .Window => {
             if kliq_native.Capture.windows().is_empty() {
                 std.sys.Stdio.eprintln("skip  windows: this desktop does not show them to other programs")
-                s.editors.clear()
+                while !s.editors.is_empty() { s.leave(0) }
                 s.pins.clear()
-                c.go(.Read, 300)
+                s.jobs.push(.Reopen { index: 0 })
+                c.go(.Reopened, 700)
                 return true
             }
             let shown = c.own_window(s, "editor window", editor_size(s.editors[0], s.editors[0].display))
@@ -216,6 +228,26 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             s.editors.clear()
             let _ = c.own_window(s, "settings window", settings_size(s.panel))
             s.panel.open = false
+            s.jobs.push(.Reopen { index: 0 })
+            c.go(.Reopened, 700)
+        }
+        .Reopened => {
+            let same = s.editors.len() == 1 && s.editors[0].doc.marks == c.marks && s.editors[0].doc.image.w == CARD_W - 8
+            c.say("open it again", same, if same { "with its mark" } else { "${s.editors.len()} editors" })
+            s.editors.clear()
+            s.notice = .None
+            // Only copied: this one shows the real screen, and nothing of it may stay behind.
+            s.settings.after = .Copy
+            s.jobs.push(.Start { a: .Repeat, pressed_ns: now })
+            c.go(.Repeated, 0)
+        }
+        .Repeated => {
+            if s.notice is .None { return true }
+            let done = s.notice is .Some(n) && n.text == "Copied" && s.editors.is_empty() && !s.overlay.is_open()
+            c.say("repeat the last area", done && s.recent.len() == 2 && s.recent[0].note.crop == s.recent[1].note.crop, if s.notice is .Some(n) { n.text.clone() } else { "" })
+            s.settings.after = .Edit
+            s.notice = .None
+            delete_recent(mut s)
             c.go(.Read, 200)
         }
         .Read => {
@@ -269,6 +301,8 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             c.go(.Done, 700)
         }
         .Done => {
+            let back = if c.had_settings { try std.sys.Fs.write_atomic(settings_path(), c.settings_text) } else { try std.sys.Fs.remove(settings_path()) }
+            c.say("settings file put back", back is .Ok(_), settings_path())
             std.sys.Stdio.eprintln(if c.failed == 0 { "Everything passed." } else { "${c.failed} failed." })
             return false
         }

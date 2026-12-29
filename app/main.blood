@@ -1,7 +1,7 @@
 /// Kliq's program: opens the hidden overlays, listens for hotkeys and runs the window loop.
 namespace kliq
 
-pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } {
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Clock } {
     let args = std.os.args()
     // `--timing` reports how long the overlay takes; `--demo` never reads the real screen.
     // `--check DIR` tests the app on this computer; see `selfcheck.blood`.
@@ -30,7 +30,7 @@ priv fn check_of(args: Vec<str>) -> Vec<Check> {
 }
 
 /// `check` holds at most one self-check.
-priv fn run(timing: bool, at_login: bool, move check: Vec<Check>) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr, std.sys.Fs, std.sys.Stdio } {
+priv fn run(timing: bool, at_login: bool, move check: Vec<Check>) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     if !kliq_native.Desktop.start() {
         std.sys.Stdio.eprintln("Kliq is already running, or could not connect to the desktop")
         return
@@ -43,6 +43,10 @@ priv fn run(timing: bool, at_login: bool, move check: Vec<Check>) needs { ui.Win
         look: Look { dark: kliq_native.Desktop.is_dark() }
     }
     s.checking = !check.is_empty()
+    // A check has recent captures of its own, so the user's stay as they are.
+    s.recent_dir = if check.is_empty() { "${kliq_native.Desktop.config_dir()}/Recent" } else { "${check[0].dir}/Recent" }
+    load_recent(mut s)
+    if check.is_empty() { let _ = (try std.sys.Fs.remove_tree(drag_folder())).ok() }
     apply_hotkeys(mut s)
     if !kliq_native.Capture.allowed() {
         kliq_native.Capture.request()
@@ -73,7 +77,7 @@ priv fn run(timing: bool, at_login: bool, move check: Vec<Check>) needs { ui.Win
             if timing && job is .Start { pressed_ns, .. } { pressed = pressed_ns }
             run_job(mut s, mut r, move job)
         }
-        if s.quitting || r.quit_requested() { return }
+        if s.quitting || r.quit_requested() { break }
         // The toolkit puts every app in the Dock when it starts.
         kliq_native.Desktop.show_in_dock(s.in_dock())
         if sync_textures(mut s, mut r) || busy || !s.jobs.is_empty() {
@@ -82,4 +86,5 @@ priv fn run(timing: bool, at_login: bool, move check: Vec<Check>) needs { ui.Win
             r.wake_now()
         }
     }
+    finish(mut s)
 }

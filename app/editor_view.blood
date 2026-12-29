@@ -38,6 +38,7 @@ pub fn draw_editor(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
                 }
             }
             dock(e, look, mut v)
+            handle(e, look, mut v)
             if e.styling { styles(e, look, mut v) }
         }
     }
@@ -100,8 +101,11 @@ priv const DOCK_H: f32 = 44.0
 priv const DOCK_PAD: f32 = 6.0
 priv const DOCK_GAP: f32 = 2.0
 priv const DOCK_FLOAT: f32 = 14.0
-/// Ten tools and the style button, with the gaps between them.
-priv const DOCK_W: f32 = 11.0 * ICON + 10.0 * DOCK_GAP + DOCK_PAD * 2.0
+/// Eleven tools and the style button, with the gaps between them.
+priv const DOCK_W: f32 = 12.0 * ICON + 11.0 * DOCK_GAP + DOCK_PAD * 2.0
+/// The drag handle on its own palette, and the space before it.
+priv const HANDLE_W: f32 = ICON + DOCK_PAD * 2.0
+priv const HANDLE_GAP: f32 = 8.0
 
 /// A floating palette of `w` by `h` with its top left corner at `x`, `y` on the stage.
 @inline
@@ -123,10 +127,13 @@ priv fn palette(mut v: ui.View<EditMsg>, look: Look, key: str, x: f32, y: f32, w
     }
 }
 
+/// The tools and the drag handle are centred together.
+priv fn dock_x(e: Editor) -> f32 { (e.room.w - DOCK_W - HANDLE_GAP - HANDLE_W) / 2.0 }
+
 priv fn dock_y(e: Editor) -> f32 { e.room.h - DOCK_H - DOCK_FLOAT }
 
 priv fn dock(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
-    let x = (e.room.w - DOCK_W) / 2.0
+    let x = dock_x(e)
     palette(mut v, look, "dock", x, dock_y(e), DOCK_W, DOCK_H) { mut v =>
         for t in TOOLS {
             icon_button(mut v, look, t.letter(), t.title(), t.symbol(), if e.tool == t { .On } else { .Idle }, { mut c, st => paint_tool(mut c, st, t) }, .Tool { t })
@@ -137,19 +144,43 @@ priv fn dock(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
     for i in 0..TOOLS.len() {
         let t = TOOLS[i]
         if !e.styling && v.hover_within(tools.child(t.letter())) {
-            tip(mut v, x + DOCK_PAD + i.to_f32() * (ICON + DOCK_GAP) + ICON / 2.0, dock_y(e) - 34.0, t)
+            tip(mut v, x + DOCK_PAD + i.to_f32() * (ICON + DOCK_GAP) + ICON / 2.0, dock_y(e) - 34.0, e.room.w, t.title(), std.text.ascii_upper_str(t.letter()))
         }
     }
 }
 
-/// The tool's name and key, above its button.
-priv fn tip<M>(mut v: ui.View<M>, x: f32, y: f32, t: Tool) {
-    let w = t.title().len().to_f32() * 7.0 + 44.0
+/// Drags the finished picture into another app.
+priv fn handle(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
+    let x = dock_x(e) + DOCK_W + HANDLE_GAP
+    palette(mut v, look, "handle", x, dock_y(e), HANDLE_W, DOCK_H) { mut v =>
+        let style = v.style(ui.Style { radius: 8.0, hover_bg: .Some(look.fill()) })
+        v.stack("grip", ui.Box { style, w: .Fixed { pt: ICON }, h: .Fixed { pt: ICON } }) { mut v =>
+            icon(mut v, "photo", look.text(), { mut c, st => paint_picture(mut c, st) })
+        }
+        v.describe_label("Drag into another app")
+        v.on_input_masked(ui.InputMask.empty().with(.Down).with(.Move).with(.Up).with(.Cancel)) { move ev =>
+            let p = kliq_core.Pos.new(ev.x, ev.y)
+            match ev.kind {
+                .Down { button, .. } => if button is .Left { .Send(.Grip { p }) } else { .Take }
+                .Move => if e.grip is .Some(_) { .Send(.Pull { p }) } else { .Pass }
+                .Up { .. } | .Cancel => .Send(.LetGo)
+                _ => .Pass
+            }
+        }
+    }
+    let grip = ui.key("editor").child("window").child("room").child("handle").child("palette").child("grip")
+    if !e.styling && v.hover_within(grip) { tip(mut v, x + HANDLE_W / 2.0, dock_y(e) - 34.0, e.room.w, "Drag into another app", "") }
+}
+
+/// A name and its key in a window `room` wide, centred above `x`.
+priv fn tip<M>(mut v: ui.View<M>, x: f32, y: f32, room: f32, name: str, key: str) {
+    let w = name.len().to_f32() * 7.0 + (if key.is_empty() { 22.0 } else { 44.0 })
+    let left = kliq_core.max_f(kliq_core.min_f(x - w / 2.0, room - w - 6.0), 0.0)
     let style = capsule(mut v, 11.0)
-    v.stack("tip", ui.Box { pad: ui.Insets { left: kliq_core.max_f(x - w / 2.0, 0.0), top: y } }) { mut v =>
+    v.stack("tip", ui.Box { pad: ui.Insets { left, top: y } }) { mut v =>
         v.row("capsule", ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: 26.0 }, style, align: .Center, justify: .Center, gap: 7.0 }) { mut v =>
-            v.text("name", t.title(), text_style(mut v, 12.0, OVER.text()))
-            v.text("key", std.text.ascii_upper_str(t.letter()), text_style(mut v, 12.0, OVER.muted()))
+            v.text("name", name, text_style(mut v, 12.0, OVER.text()))
+            if !key.is_empty() { v.text("key", key, text_style(mut v, 12.0, OVER.muted())) }
         }
     }
 }
@@ -170,7 +201,7 @@ priv const STYLES_W: f32 = 9.0 * ICON + 10.0 * DOCK_GAP + DOCK_PAD * 2.0 + 1.0
 
 /// The colours and widths, above the button that opens them.
 priv fn styles(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
-    let right = (e.room.w + DOCK_W) / 2.0
+    let right = dock_x(e) + DOCK_W
     palette(mut v, look, "styles", right - STYLES_W, dock_y(e) - DOCK_H - 8.0, STYLES_W, DOCK_H) { mut v =>
         for i in 0..COLORS.len() { swatch(mut v, look, i, COLORS[i], e.color == COLORS[i]) }
         let line = v.style(ui.Style { bg: .Some(look.hairline()) })

@@ -1,0 +1,75 @@
+namespace kliq
+
+/// An app whose recent captures are in a folder of their own.
+priv fn app_in(dir: str) -> App {
+    let s = sample_app()
+    s.recent_dir = "${dir}/Kliq/Recent"
+    s
+}
+
+priv fn marked(n: u32) -> kliq_core.Document {
+    let d = kliq_core.Document.new(kliq_core.test_card(120, 80))
+    d.add(kliq_core.Mark { shape: .Step { at: kliq_core.Pos.new(9.0, 9.0), n, size: 12.0 } })
+    d
+}
+
+test "a capture comes back after a restart with its pixels, crop and marks" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("kliq")?
+        defer t.close_quiet()
+        let s = app_in(t.path())
+        let kept = keep_capture(mut s, marked(1), 2.0)
+        assert kept > 0 && s.recent.len() == 1
+        assert std.sys.Fs.lstat(s.recent_dir)?.mode & 0o777 == 0o700
+        let changed = marked(1)
+        changed.crop_to(kliq_core.PxRect { x: 10, y: 10, w: 60, h: 40 })
+        changed.add(kliq_core.Mark { shape: .Pixelate { at: kliq_core.PxRect { x: 12, y: 12, w: 20, h: 20 } } })
+        assert note_changes(mut s, kept, changed) && !note_changes(mut s, kept, changed)
+
+        let again = app_in(t.path())
+        load_recent(mut again)
+        assert again.recent.len() == 1 && again.recent[0].note == s.recent[0].note && again.recent[0].small == s.recent[0].small
+        assert reopen(mut again, 0)
+        let e = again.editors[0]
+        assert e.kept == kept && e.scale == 2.0 && e.doc.image == kliq_core.test_card(120, 80)
+        assert e.doc.crop == changed.crop && e.doc.marks == changed.marks && !e.doc.can_undo()
+    }
+}
+
+test "only the newest twenty stay, and Off keeps none" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("kliq")?
+        defer t.close_quiet()
+        let s = app_in(t.path())
+        let first = keep_capture(mut s, marked(1), 1.0)
+        for n in 2..23u32 { let _ = keep_capture(mut s, marked(n), 1.0) }
+        assert s.recent.len() == 20 && std.sys.Fs.list(s.recent_dir)?.len() == 60
+        assert s.recent[0].note.taken_ms > s.recent[1].note.taken_ms && s.recent[19].note.taken_ms > first
+        assert !drop_old(mut s)
+        s.settings.keep = .Off
+        assert drop_old(mut s) && s.recent.is_empty() && std.sys.Fs.list(s.recent_dir)?.is_empty()
+        assert keep_capture(mut s, marked(1), 1.0) == 0 && std.sys.Fs.list(s.recent_dir)?.is_empty()
+    }
+}
+
+test "damaged and old captures are removed at start, and other files are left alone" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("kliq")?
+        defer t.close_quiet()
+        let s = app_in(t.path())
+        let good = keep_capture(mut s, marked(1), 1.0)
+        let broken = keep_capture(mut s, marked(2), 1.0)
+        std.sys.write_text("${s.recent_dir}/${broken}.json", "{ not json")?
+        std.sys.write_text("${s.recent_dir}/12345.qoi", "x")?
+        std.sys.write_text("${s.recent_dir}/notes.txt", "mine")?
+        let again = app_in(t.path())
+        load_recent(mut again)
+        assert again.recent.len() == 1 && again.recent[0].note.taken_ms == good
+        assert std.sys.Fs.list(s.recent_dir)?.len() == 4
+        // A picture that went missing or broke while Kliq ran is dropped when it is asked for.
+        std.sys.write_text("${s.recent_dir}/${good}.qoi", "x")?
+        assert !reopen(mut again, 0) && again.recent.is_empty() && again.editors.is_empty()
+        delete_recent(mut again)
+        assert std.sys.Fs.list(s.recent_dir)?.len() == 1
+    }
+}

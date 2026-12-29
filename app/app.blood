@@ -27,6 +27,7 @@ pub enum Msg {
     Scroll { m: ScrollMsg }
     ScrollTick
     NoticeOver
+    Tidy
 }
 
 /// Something only the operating system can do; `jobs.blood` runs them after each turn.
@@ -36,6 +37,18 @@ pub enum Job {
     Take { picked: Picked }
     Output { id: u32, what: Output }
     CopyPin { id: u32 }
+    /// The drag handle was clicked instead of dragged.
+    ExplainDrag
+    /// Adds the capture in this editor to the recent ones.
+    Keep { id: u32 }
+    /// Writes down what closed editors leave behind.
+    Leave
+    /// Copies or saves new captures without opening an editor.
+    Deliver
+    Reopen { index: u64 }
+    DeleteRecent
+    /// Drops recent captures whose time is over.
+    Tidy
     WatchScroll
     FinishScroll
     TextReady
@@ -58,12 +71,24 @@ pub struct Notice {
     pub display: kliq_native.Display
 }
 
+/// A capture that is copied or saved without an editor.
+pub struct Arrival {
+    pub image: kliq_core.Raster
+    pub display: kliq_native.Display
+}
+
 pub struct App {
     pub displays: Vec<kliq_native.Display>
     pub settings: kliq_core.Settings
     pub overlay: Overlay = Overlay.closed()
     pub editors: Vec<Editor> = []
     pub pins: Vec<Pin> = []
+    /// Closed editors whose marks still have to be written down.
+    pub leaving: Vec<Editor> = []
+    pub arrivals: Vec<Arrival> = []
+    /// Newest first, and the folder they are in.
+    pub recent: Vec<Recent> = []
+    pub recent_dir: str = ""
     /// At most one scrolling capture runs.
     pub scrolling: Vec<Scrolling> = []
     pub panel: Panel = Panel {}
@@ -87,6 +112,15 @@ pub fn App.has_room(s: App) -> bool { s.displays.len() + s.editors.len() + s.pin
 
 /// Kliq is in the Dock only while it has an ordinary window; pins and the overlay don't count.
 pub fn App.in_dock(s: App) -> bool { s.panel.open || !s.editors.is_empty() }
+
+/// Closes the editor at `at`.
+pub fn App.leave(mut s: App, at: u64) {
+    let gone = (try s.editors.remove(at)).ok()
+    if move gone is .Some(e) {
+        s.leaving.push(move e)
+        s.jobs.push(.Leave)
+    }
+}
 
 pub fn App.new_id(mut s: App) -> u32 {
     let id = s.next_id
@@ -185,6 +219,7 @@ pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
         sh.at("notice", n.until_ns, .NoticeOver)
     }
     if s.checking { sh.every("check", std.time.millis(20), .Wake) }
+    if !s.recent.is_empty() { sh.every("recent", std.time.seconds(1800), .Tidy) }
     // Windows has no descriptor to wait on, so events are fetched on a timer there.
     if s.wake_fd is .Some(fd) { sh.fd(fd, .Wake) } else { sh.every("events", std.time.millis(20), .Wake) }
 }
@@ -247,6 +282,7 @@ pub fn update(mut s: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         }
         .ScrollTick => s.jobs.push(.WatchScroll)
         .NoticeOver => s.notice = .None
+        .Tidy => s.jobs.push(.Tidy)
     }
 }
 
@@ -254,10 +290,12 @@ priv fn update_editor(mut s: App, id: u32, move m: EditMsg, mut cmds: ui.Cmds<Ms
     for i in 0..s.editors.len() {
         if s.editors[i].id != id { continue }
         if m is .Do { what } { s.jobs.push(.Output { id, what }) }
+        if m is .Pull { p } && s.editors[i].pulls(p) { s.jobs.push(.Output { id, what: .Drag }) }
+        if m is .LetGo && s.editors[i].grip is .Some(_) { s.jobs.push(.ExplainDrag) }
         let was_typing = s.editors[i].entry.open
         s.editors[i].update(move m)
         if s.editors[i].entry.open && !was_typing { cmds.focus(entry_id()) }
-        if s.editors[i].closing { let _ = (try s.editors.remove(i)).ok() }
+        if s.editors[i].closing { s.leave(i) }
         return
     }
 }
@@ -316,9 +354,19 @@ priv fn update_panel(mut s: App, m: PanelMsg, mut cmds: ui.Cmds<Msg>) {
             s.settings.close_on_copy = on
             s.jobs.push(.SaveSettings)
         }
+        .PickAfter { a } => {
+            s.settings.after = a
+            s.jobs.push(.SaveSettings)
+        }
+        .PickKeep { k } => {
+            s.settings.keep = k
+            s.jobs.push(.SaveSettings)
+        }
         .OpenPermission => s.jobs.push(.OpenPermission)
         .Close => {
             s.panel.open = false
+            // Only now, so a wrong click on a shorter time deletes nothing.
+            s.jobs.push(.Tidy)
             if s.panel.recording is .Some(_) {
                 s.panel.recording = .None
                 s.jobs.push(.ResumeHotkeys)
