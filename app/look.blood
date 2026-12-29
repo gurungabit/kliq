@@ -164,6 +164,17 @@ pub fn paint_save(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
     path(mut c, st, [(8.0, 17.0), (8.0, 22.5), (22.0, 22.5), (22.0, 17.0)])
 }
 
+/// A cross.
+pub fn paint_cross(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    path(mut c, st, [(10.0, 10.0), (20.0, 20.0)])
+    path(mut c, st, [(20.0, 10.0), (10.0, 20.0)])
+}
+
+/// A pencil, pointing down to the left.
+pub fn paint_pencil(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    path(mut c, st, [(8.5, 21.5), (9.5, 17.5), (18.5, 8.5), (21.5, 11.5), (12.5, 20.5), (8.5, 21.5)])
+}
+
 /// A framed landscape.
 pub fn paint_picture(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
     path(mut c, st, [(7.0, 8.5), (23.0, 8.5), (23.0, 21.5), (7.0, 21.5), (7.0, 8.5)])

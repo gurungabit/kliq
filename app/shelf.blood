@@ -1,0 +1,206 @@
+/// The preview: a new capture waits in the corner of the screen, to be copied, saved, edited or
+/// dragged from there.
+namespace kliq
+
+pub struct Card {
+    pub id: u32
+    pub image: kliq_core.Raster
+    pub display: kliq_native.Display
+    /// The small picture on it, in pixels and as a texture.
+    pub small: kliq_core.Raster
+    pub texture: ui.ImageId = ui.ImageId.none()
+    /// When it goes by itself; 0 stays.
+    pub until_ns: u64 = 0
+    pub over: bool = false
+    pub grip: Option<kliq_core.Pos> = .None
+    /// Its moment among the recent captures; 0 when it is not one of them.
+    pub kept: u64 = 0
+}
+
+@derive(Copy)
+pub enum CardMsg {
+    Copy
+    Save
+    Edit
+    Close
+    Over
+    Leave
+    Grip { p: kliq_core.Pos }
+    Pull { p: kliq_core.Pos }
+    LetGo
+}
+
+/// What happened to which card.
+@derive(Copy)
+pub struct CardEvent {
+    pub id: u32
+    pub m: CardMsg
+}
+
+/// The most cards at once; an older one makes room.
+pub const MOST_CARDS: u64 = 3
+
+/// A card stays this long, and this long after the pointer left it.
+pub const CARD_NS: u64 = 10_000_000_000
+pub const CARD_AFTER_NS: u64 = 4_000_000_000
+
+pub const SHELF_TITLE: str = "Kliq preview"
+
+priv const SHELF_W: f32 = 216.0
+priv const SHELF_GAP: f32 = 10.0
+/// Space around the cards in their window, for the shadow.
+priv const SHELF_PAD: f32 = 18.0
+
+/// How tall a card for `image` is: its own proportions within limits. More of a tall picture
+/// than its top would be unreadable anyway. Whole points, so the window has whole pixels.
+priv fn card_height(w: u64, h: u64) -> f32 { kliq_core.clamp_f(SHELF_W * h.to_f32() / kliq_core.max_f(w.to_f32(), 1.0), 96.0, 156.0).to_u64().to_f32() }
+
+pub fn Card.height(c: Card) -> f32 { card_height(c.image.w, c.image.h) }
+
+pub fn Card.new(id: u32, move image: kliq_core.Raster, d: kliq_native.Display) -> Card {
+    let w = (SHELF_W * d.scale).to_u64()
+    let h = (card_height(image.w, image.h) * d.scale).to_u64()
+    let small = image.thumbnail(image.bounds(), w, h)
+    // The card rounds its corners itself.
+    let i: u64 = 3
+    while i < small.rgba.len() {
+        small.rgba[i] = 255
+        i += 4
+    }
+    Card { id, image: move image, display: d, small: move small }
+}
+
+pub fn shelf_size(cards: Vec<Card>) -> ui.Size {
+    let h = SHELF_PAD * 2.0
+    for i in 0..cards.len() { h += cards[i].height() + (if i > 0 { SHELF_GAP } else { 0.0 }) }
+    ui.Size { w: SHELF_W + SHELF_PAD * 2.0, h }
+}
+
+/// The bottom right corner of the display.
+pub fn shelf_at(size: ui.Size, d: kliq_native.Display) -> kliq_core.Pos {
+    kliq_core.Pos.new(kliq_core.max_f(d.w - size.w - 6.0, 0.0), kliq_core.max_f(d.h - size.h - 6.0, 0.0))
+}
+
+/// Newest at the bottom, nearest the corner.
+pub fn draw_shelf(cards: Vec<Card>, mut v: ui.View<CardEvent>) {
+    v.col("shelf", ui.Box { h: .Fill, gap: SHELF_GAP, pad: ui.Insets.xy(SHELF_PAD, SHELF_PAD) }) { mut v =>
+        for c in cards {
+            let id = c.id
+            v.scope("card ${id}", { move m => CardEvent { id, m } }) { mut v => draw_card(c, mut v) }
+        }
+    }
+}
+
+priv fn draw_card(c: Card, mut v: ui.View<CardMsg>) {
+    let size = ui.Size { w: SHELF_W, h: c.height() }
+    let fixed = ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h } }
+    let back = v.style(ui.Style { bg: .Some(ui.Color.srgb(28, 28, 30, 1.0)), radius: 12.0, clip_children: true, shadow_blur: 16.0, shadow_dy: 4.0, shadow_alpha: 0.35 })
+    v.stack("card", ui.Box { style: back, ..fixed }) { mut v =>
+        if !c.texture.is_none() { v.image("picture", size, c.texture) }
+        if c.over {
+            let shade = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.6)) })
+            v.rect("shade", ui.Box { style: shade, ..fixed })
+            v.row("actions", ui.Box { align: .Center, justify: .Center, gap: 8.0, ..fixed }) { mut v =>
+                pill(mut v, "copy", "Copy", .Copy)
+                pill(mut v, "save", "Save", .Save)
+            }
+            v.row("corners", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: ICON + 12.0 }, align: .Center, pad: ui.Insets.xy(6.0, 0.0) }) { mut v =>
+                corner(mut v, "close", "Close", "xmark", { mut p, st => paint_cross(mut p, st) }, .Close)
+                v.space()
+                corner(mut v, "edit", "Edit", "pencil", { mut p, st => paint_pencil(mut p, st) }, .Edit)
+            }
+        }
+        let edge = v.style(ui.Style { border_w: 0.5, border: .Some(ui.Color.srgb(255, 255, 255, 0.28)), radius: 12.0 })
+        v.rect("edge", ui.Box { style: edge, ..fixed })
+    }
+    v.describe_label("New capture. Click to edit it, or drag it into another app.")
+    v.on_input_masked(ui.InputMask.empty().with(.Down).with(.Move).with(.Up).with(.Cancel).with(.Leave)) { move ev =>
+        let p = kliq_core.Pos.new(ev.x, ev.y)
+        match ev.kind {
+            .Down { button, .. } => if button is .Left { .Send(.Grip { p }) } else { .Take }
+            .Move => if c.grip is .Some(_) { .Send(.Pull { p }) } else if c.over { .Pass } else { .Send(.Over) }
+            .Up { .. } => .Send(.LetGo)
+            .Leave | .Cancel => .Send(.Leave)
+            _ => .Pass
+        }
+    }
+}
+
+/// A round button that reads on any picture.
+priv fn corner(mut v: ui.View<CardMsg>, key: str, label: str, symbol: str, paint: |mut ui.canvas.Ctx, ui.canvas.StrokeStyle| -> (), m: CardMsg) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.55)), hover_bg: .Some(ui.Color.srgb(0, 0, 0, 0.9)), radius: ICON / 2.0 })
+    v.stack(key, ui.Box { style, w: .Fixed { pt: ICON }, h: .Fixed { pt: ICON } }) { mut v => icon(mut v, symbol, OVER.text(), paint) }
+    v.describe_label(label)
+    v.on_click(m)
+}
+
+/// A light button that reads on any picture.
+priv fn pill(mut v: ui.View<CardMsg>, key: str, label: str, m: CardMsg) {
+    let style = v.style(ui.Style {
+        font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM, align: .Center }
+        color: .Some(ui.Color.srgb(29, 29, 31, 1.0))
+        bg: .Some(ui.Color.srgb(255, 255, 255, 0.92))
+        hover_bg: .Some(ui.Color.srgb(255, 255, 255, 1.0))
+        corners: .Capsule
+        pad: ui.Insets.xy(14.0, 4.0)
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 28.0 }, style, m)
+}
+
+/// Adds a capture to the shelf.
+pub fn App.shelve(mut s: App, move image: kliq_core.Raster, d: kliq_native.Display) {
+    let id = s.new_id()
+    if s.shelf.len() >= MOST_CARDS { s.unshelve(s.shelf[0].id) }
+    s.shelf.push(Card.new(id, move image, d))
+    // Next turn, when the card is already on the screen.
+    s.jobs.push(.KeepCard { id })
+}
+
+/// Whether the cards are on the screen: not under the overlay, and not while they would end up in
+/// a scrolling capture or a recording.
+pub fn App.shelf_shown(s: App) -> bool {
+    if s.shelf.is_empty() || s.overlay.is_open() || s.waiting is .Some(_) { return false }
+    !is_linux() || (s.scrolling.is_empty() && s.recording.is_empty())
+}
+
+pub fn App.card(s: App, id: u32) -> Option<u64> {
+    for i in 0..s.shelf.len() { if s.shelf[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn App.unshelve(mut s: App, id: u32) {
+    let .Some(i) = s.card(id) else { return }
+    s.unused.push((.Shelf, s.shelf[i].texture))
+    let _ = (try s.shelf.remove(i)).ok()
+}
+
+pub fn update_card(mut s: App, id: u32, m: CardMsg) {
+    let .Some(i) = s.card(id) else { return }
+    match m {
+        .Close => s.unshelve(id)
+        .Over => {
+            s.shelf[i].over = true
+            s.shelf[i].until_ns = 0
+        }
+        .Leave => {
+            s.shelf[i].over = false
+            s.shelf[i].grip = .None
+            s.jobs.push(.TimeCard { id, for_ns: CARD_AFTER_NS })
+        }
+        .Grip { p } => s.shelf[i].grip = .Some(p)
+        .Pull { p } => {
+            if s.shelf[i].grip is .Some(from) && from.dist(p) >= MIN_DRAG {
+                s.shelf[i].grip = .None
+                s.jobs.push(.CardOutput { id, m: .Pull { p } })
+            }
+        }
+        // A click that didn't become a drag.
+        .LetGo => {
+            if s.shelf[i].grip is .Some(_) {
+                s.shelf[i].grip = .None
+                s.jobs.push(.CardOutput { id, m: .Edit })
+            }
+        }
+        .Copy | .Save | .Edit => s.jobs.push(.CardOutput { id, m })
+    }
+}

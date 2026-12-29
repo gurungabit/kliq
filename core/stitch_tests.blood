@@ -241,3 +241,70 @@ test "after losing the place, any part of the picture will do to go on" {
     assert s.push(view(src, 1300, 300)) == .Added { rows: 100 }
     assert s.picture == view(src, 550, 1050)
 }
+
+/// The page between a sidebar that never moves, 120 wide, and one 90 wide in which a dot blinks.
+priv fn between(src: Raster, y: u64, h: u64, dot: bool) -> Raster {
+    let f = Raster.filled(620, h, 0xf4f4f6ff)
+    for r in 0..h {
+        for x in 0..90 { if (r / 14) % 3 != 2 && ((x * 13 + (r / 14) * 29 + r * 7) % 9) < 4 { f.set(x + 8, r, 0x334455ff) } }
+        for x in 0..60 { if (r / 18) % 2 == 0 && ((x * 7 + (r / 18) * 31 + r * 5) % 11) < 5 { f.set(x + 540, r, 0x883322ff) } }
+        for x in 0..400 { f.set(x + 120, r, src.at(x, y + r)) }
+    }
+    if dot { f.fill_rect(PxRect { x: 604, y: 40, w: 8, h: 8 }, 0x22cc44ff) }
+    f
+}
+
+test "sidebars that stand still are left out" {
+    let src = page(400, 1600)
+    let s = Stitcher.new(between(src, 0, 300, false))
+    let y: u64 = 0
+    for step in [2u64, 6, 14, 40, 70, 110, 90, 60, 8, 120, 50] {
+        y += step
+        assert s.push(between(src, y, 300, y % 4 == 0)) == .Added { rows: step }
+    }
+    assert s.push(between(src, y, 300, true)) is .Still
+    assert s.push(between(src, y - 200, 300, true)) is .Still
+    let done = s.finish()
+    assert done.h == y + 300 && done.w >= 400 && done.w < 480
+    // The page is in there, whole, with a little of the blank space beside it.
+    let from = for x in 0..done.w - 399 { if done.crop(PxRect { x, y: 0, w: 400, h: 60 }) == src.crop(PxRect { x: 0, y: 0, w: 400, h: 60 }) { break x } } else { 9999 }
+    assert from < 60
+    assert done.crop(PxRect { x: from, y: 0, w: 400, h: done.h }) == view(src, 0, y + 300)
+}
+
+test "a page without sidebars keeps its full width" {
+    let src = page(400, 1200)
+    let s = Stitcher.new(chat(src, 0, true))
+    for y in [40u64, 90, 150, 260, 300] { assert s.push(chat(src, y, true)) is .Added { .. } }
+    assert s.finish() == s.picture
+}
+
+test "a video that was in view as a whole comes from one moment" {
+    let src = page(400, 1400)
+    let s = Stitcher.new(feed(src, 0, 500, 160, 0, true))
+    let y: u64 = 0
+    for time in 1..12u64 {
+        y += 45
+        assert s.push(feed(src, y, 500, 160, time, true)) == .Added { rows: 45 }
+    }
+    let video = PxRect { x: 0, y: 300, w: 400, h: 160 }
+    let shown = s.picture.crop(video)
+    let moments: u64 = 0
+    for time in 0..12u64 {
+        // The same frames again: rows of the video that were in view then.
+        let f = feed(src, 45 * time, 500, 160, time, true)
+        if 45 * time <= 300 && f.crop(PxRect { x: 0, y: 300 - 45 * time, w: 400, h: 160 }) == shown { moments += 1 }
+    }
+    assert moments == 1
+}
+
+test "a glance is small and follows the place on the screen" {
+    let src = page(400, 1400)
+    let s = Stitcher.new(view(src, 0, 300))
+    assert s.glance(100, 200).h == 75
+    for y in [100u64, 200, 300, 400, 500, 600, 700, 800, 900] { assert s.push(view(src, y, 300)) is .Added { .. } }
+    let g = s.glance(100, 200)
+    assert g.w == 100 && g.h == 200
+    assert s.push(view(src, 500, 300)) is .Still
+    assert s.glance(100, 200) != g
+}

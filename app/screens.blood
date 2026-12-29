@@ -55,11 +55,15 @@ priv fn sample_editor(size: ui.Size) -> Editor {
     e
 }
 
-/// A scrolling capture, scrolled down by `dy` points.
-priv fn tall_editor(size: ui.Size, dy: f32) -> Editor {
+priv fn tall_page() -> kliq_core.Raster {
     let page = kliq_core.Raster.filled(1700, 5200, 0xfbfbfdff)
     for i in 0..110u64 { page.fill_rect(box(80, 60 + i * 46, 500 + (i * 397) % 1000, 18), if i % 9 == 0 { 0x5e5ce6ff } else { 0x55555cff }) }
-    let e = Editor.new(1, move page, DEMO)
+    page
+}
+
+/// A scrolling capture, scrolled down by `dy` points.
+priv fn tall_editor(size: ui.Size, dy: f32) -> Editor {
+    let e = Editor.new(1, tall_page(), DEMO)
     e.update(.Room { size: stage_of(size) })
     e.update(.Wheel { p: at(400.0, 300.0), dx: 0.0, dy, zoom: false })
     e
@@ -74,6 +78,17 @@ priv fn upload_all(mut s: App, mut win: ui.Window) needs { ui.WindowHost } {
     for i in 0..s.editors.len() {
         let base = s.editors[i].doc.base()
         s.editors[i].tiles = [Tile { at: base.bounds(), id: win.upload_image(base.rgba, base.w, base.h) }]
+    }
+    for i in 0..s.shelf.len() {
+        let id = win.upload_image(s.shelf[i].small.rgba, s.shelf[i].small.w, s.shelf[i].small.h)
+        s.shelf[i].texture = id
+    }
+    if !s.scrolling.is_empty() {
+        let room = strip_room(points_of(s.scrolling[0].at, s.scrolling[0].display))
+        let small = s.scrolling[0].stitcher.glance((room.w * 2.0).to_u64(), (room.h * 2.0).to_u64())
+        let id = win.upload_image(small.rgba, small.w, small.h)
+        s.scrolling[0].glance = id
+        s.scrolling[0].glance_size = ui.Size { w: small.w.to_f32() / 2.0, h: small.h.to_f32() / 2.0 }
     }
     for i in 0..s.pins.len() {
         let id = win.upload_image(s.pins[i].image.rgba, s.pins[i].image.w, s.pins[i].image.h)
@@ -172,6 +187,10 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
     save(dir, "settings-permission", mut s, .Settings, settings_size(s.panel))
     s.scrolling.push(Scrolling { display: DEMO, at: box(200, 200, 900, 700), stitcher: kliq_core.Stitcher.new(sample_page(900, 700)) })
     save(dir, "scrolling", mut s, .Banner, BANNER)
+    let area = points_of(s.scrolling[0].at, DEMO)
+    save(dir, "strip-start", mut s, .Strip, strip_size(area))
+    s.scrolling[0].stitcher = kliq_core.Stitcher.new(tall_page())
+    save(dir, "strip", mut s, .Strip, strip_size(area))
     s.scrolling[0].lost = true
     save(dir, "scrolling-lost", mut s, .Banner, BANNER)
     s.scrolling.clear()
@@ -189,6 +208,12 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
     save(dir, "record-saved", mut s, .Card, CARD)
     s.saved = .Some(Saved { path: "", seconds: 7540, bytes: 2_400_000_000, ended: "the disk is almost full", display: DEMO, until_ns: 0 })
     save(dir, "record-ended", mut s, .Card, CARD)
+    s.shelf = [Card.new(1, sample_page(1800, 1040), DEMO)]
+    save(dir, "shelf", mut s, .Shelf, shelf_size(s.shelf))
+    s.shelf.push(Card.new(2, tall_page(), DEMO))
+    s.shelf.push(Card.new(3, sample_page(900, 160), DEMO))
+    s.shelf[1].over = true
+    save(dir, "shelf-over", mut s, .Shelf, shelf_size(s.shelf))
     s.pins.push(Pin.new(1, sample_page(900, 520), DEMO))
     save(dir, "pin", mut s, .Pin { id: 1 }, s.pins[0].size())
     s.notice = .Some(Notice { text: "Text copied", until_ns: 0, display: DEMO })

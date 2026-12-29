@@ -22,6 +22,11 @@ pub struct Stitcher {
     priv at: u64
     /// What each row of the picture looks like.
     priv known: Vec<u16>
+    /// The brightness of every fourth row of the last frame that fitted.
+    priv grid: Vec<u8>
+    /// For each column of pixels, in how many moves it moved along or stood still.
+    priv moves: Vec<u32>
+    priv stands: Vec<u32>
 }
 
 /// A row is described by the mean brightness of this many blocks along it. Systems dither what
@@ -55,8 +60,97 @@ priv const STAYED: u64 = 4
 pub fn Stitcher.new(move first: Raster) -> Stitcher {
     let rows = describe(first)
     let (w, h) = (first.w, first.h)
-    Stitcher { picture: move first, w, h, known: rows.clone(), rows: move rows, at: 0 }
+    let grid = sparse(first)
+    Stitcher { picture: move first, w, h, known: rows.clone(), rows: move rows, at: 0, grid: move grid, moves: Vec.filled(w, 0u32), stands: Vec.filled(w, 0u32) }
 }
+
+/// Every `SPARSE`th row is enough to tell which columns move.
+priv const SPARSE: u64 = 4
+
+priv fn sparse(r: Raster) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity((r.h / SPARSE + 1) * r.w)
+    let y: u64 = 0
+    while y < r.h {
+        for x in 0..r.w {
+            let i = (y * r.w + x) * PX
+            out.push(((r.rgba[i].to_u32() + r.rgba[i + 1].to_u32() * 2 + r.rgba[i + 2].to_u32()) / 4).to_u8())
+        }
+        y += SPARSE
+    }
+    out
+}
+
+/// What one column did between two frames.
+@derive(Copy, Eq)
+priv enum Column { Blank, Stood, Moved }
+
+priv const VISIBLE: u32 = 12
+
+priv fn far_apart(a: u8, b: u8) -> bool { (if a > b { a - b } else { b - a }).to_u32() > VISIBLE }
+
+/// Columns with something in them that didn't change belong to a sidebar, if the rest moved.
+priv fn columns(a: Vec<u8>, b: Vec<u8>, w: u64, top: u64, end: u64) -> Vec<Column> {
+    let content: Vec<u32> = Vec.filled(w, 0u32)
+    let changed: Vec<u32> = Vec.filled(w, 0u32)
+    let from = (top + SPARSE - 1) / SPARSE
+    for r in from + 1..std.num.max((end + SPARSE - 1) / SPARSE, from + 1) {
+        for x in 0..w {
+            let v = b[r * w + x]
+            if far_apart(v, b[(r - 1) * w + x]) { content[x] += 1 }
+            if far_apart(v, a[r * w + x]) { changed[x] += 1 }
+        }
+    }
+    let out: Vec<Column> = Vec.with_capacity(w)
+    for x in 0..w {
+        out.push(if content[x] >= 3 && changed[x] * 4 <= content[x] { .Stood } else if changed[x] >= 3 { .Moved } else { .Blank })
+    }
+    out
+}
+
+/// Columns `from` to `to` scroll; what stands still is beside them.
+@derive(Copy, Eq, Show)
+priv struct Band { from: u64, to: u64 }
+
+/// Columns this close together count as one group.
+priv const GROUP: u64 = 24
+
+/// The band between the outermost groups of columns that moved, as wide as the still columns
+/// beside it allow. Without anything still at a side it reaches the edge.
+priv fn band_of(c: Vec<Column>) -> Band {
+    let w = c.len()
+    let whole = Band { from: 0, to: w }
+    if w < GROUP * 4 { return whole }
+    let first = w
+    let last: u64 = 0
+    let count: u64 = 0
+    for x in 0..w {
+        if c[x] is .Moved { count += 1 }
+        if x >= GROUP && c[x - GROUP] is .Moved { count -= 1 }
+        if x + 1 >= GROUP && count * 3 >= GROUP {
+            first = std.num.min(first, x + 1 - GROUP)
+            last = x + 1
+        }
+    }
+    if first >= last { return whole }
+    let (from, to) = (0u64, w)
+    let left: u64 = 0
+    for x in 0..first { if c[x] is .Stood { left += 1; from = x + 1 } }
+    let right: u64 = 0
+    let x = w
+    while x > last {
+        x -= 1
+        if c[x] is .Stood { right += 1; to = x }
+    }
+    // The faint edge of a sidebar's letters is too light to count as still, so a bit more goes.
+    from = if left < MIN_SIDE { 0 } else { from + std.num.min((first - from) / 2, FRINGE) }
+    to = if right < MIN_SIDE { w } else { to - std.num.min((to - last) / 2, FRINGE) }
+    if to - from < std.num.max(w / 8, GROUP * 4) { whole } else { Band { from, to } }
+}
+
+priv const FRINGE: u64 = 12
+
+/// Fewer still columns than this are an accident and not a sidebar.
+priv const MIN_SIDE: u64 = 10
 
 /// `BLOCKS` means for every row of `r`.
 priv fn describe(r: Raster) -> Vec<u16> {
@@ -76,11 +170,25 @@ priv fn describe(r: Raster) -> Vec<u16> {
     out
 }
 
+/// The blocks that are compared.
+@derive(Copy, Eq)
+priv struct Span { from: u64, to: u64 }
+
+priv const ALL: Span = Span { from: 0, to: COMPARED }
+
+/// The blocks that lie inside `b` in a picture `w` wide. Beside a sidebar the last one is left
+/// out as well, for the scroll bar of the part that moves.
+priv fn Band.span(b: Band, w: u64) -> Span {
+    let from = (b.from * BLOCKS + w - 1) / w
+    let to = if b.to == w { COMPARED } else { (b.to * BLOCKS / w).saturating_sub(1) }
+    if to < from + 4 { ALL } else { Span { from, to } }
+}
+
 /// The largest difference between row `i` of `a` and row `j` of `b`; once it is past the
 /// tolerance, how far past doesn't matter.
-priv fn apart(a: Vec<u16>, i: u64, b: Vec<u16>, j: u64) -> u32 {
+priv fn apart(a: Vec<u16>, i: u64, b: Vec<u16>, j: u64, over: Span) -> u32 {
     let most: u32 = 0
-    for k in 0..COMPARED {
+    for k in over.from..over.to {
         let p = a[i * BLOCKS + k].to_u32()
         let q = b[j * BLOCKS + k].to_u32()
         let d = if p > q { p - q } else { q - p }
@@ -93,23 +201,23 @@ priv fn apart(a: Vec<u16>, i: u64, b: Vec<u16>, j: u64) -> u32 {
 }
 
 /// Rows that stay put at the top, such as a sticky header.
-priv fn still_top(a: Vec<u16>, b: Vec<u16>, h: u64) -> u64 {
+priv fn still_top(a: Vec<u16>, b: Vec<u16>, h: u64, over: Span) -> u64 {
     let n: u64 = 0
-    while n < h && apart(a, n, b, n) <= TOLERANCE { n += 1 }
+    while n < h && apart(a, n, b, n, over) <= TOLERANCE { n += 1 }
     n
 }
 
-priv fn still_bottom(a: Vec<u16>, b: Vec<u16>, h: u64) -> u64 {
+priv fn still_bottom(a: Vec<u16>, b: Vec<u16>, h: u64, over: Span) -> u64 {
     let n: u64 = 0
-    while n < h && apart(a, h - 1 - n, b, h - 1 - n) <= TOLERANCE { n += 1 }
+    while n < h && apart(a, h - 1 - n, b, h - 1 - n, over) <= TOLERANCE { n += 1 }
     n
 }
 
 /// Rows unlike the one above them. The others say nothing about position: blank space matches
 /// anywhere.
-priv fn telling(rows: Vec<u16>, h: u64) -> Vec<bool> {
+priv fn telling(rows: Vec<u16>, h: u64, over: Span) -> Vec<bool> {
     let out: Vec<bool> = Vec.with_capacity(h)
-    for y in 0..h { out.push(y > 0 && apart(rows, y, rows, y - 1) > TOLERANCE) }
+    for y in 0..h { out.push(y > 0 && apart(rows, y, rows, y - 1, over) > TOLERANCE) }
     out
 }
 
@@ -119,6 +227,7 @@ priv struct Pair {
     b: Vec<u16>
     a_tells: Vec<bool>
     b_tells: Vec<bool>
+    over: Span
 }
 
 /// Whether the view stayed where it was: nearly every telling row is the same.
@@ -127,7 +236,7 @@ priv fn stayed(p: Pair) -> bool {
     let other: u64 = 0
     for y in 0..p.a_tells.len() {
         if !p.a_tells[y] && !p.b_tells[y] { continue }
-        if apart(p.a, y, p.b, y) <= TOLERANCE { same += 1 } else { other += 1 }
+        if apart(p.a, y, p.b, y, p.over) <= TOLERANCE { same += 1 } else { other += 1 }
     }
     same >= MIN_EVIDENCE && same >= other * STAYED
 }
@@ -148,7 +257,7 @@ priv fn agreeing(p: Pair, i: u64, j: u64, n: u64, least: i64) -> Option<Stretch>
         if now + (n - y).to_i64() * full <= best && best_same == 0 { return .None }
         if !p.a_tells[i + y] && !p.b_tells[j + y] { continue }
         tells += 1
-        let e = apart(p.a, i + y, p.b, j + y)
+        let e = apart(p.a, i + y, p.b, j + y, p.over)
         if e <= TOLERANCE {
             if now == 0 { from = y }
             now += full - e.to_i64()
@@ -210,12 +319,12 @@ priv fn unlike(p: Pair, i: u64, j: u64, n: u64) -> u64 {
     let seen: u64 = 0
     let y: u64 = 0
     while y < n {
-        for k in 0..COMPARED {
+        for k in p.over.from..p.over.to {
             let u = p.a[(i + y) * BLOCKS + k]
             let v = p.b[(j + y) * BLOCKS + k]
             sum += (if u > v { u - v } else { v - u }).to_u64()
         }
-        seen += COMPARED
+        seen += p.over.to - p.over.from
         y += step
     }
     sum / std.num.max(seen, 1)
@@ -251,13 +360,13 @@ priv fn closest(p: Pair, top: u64, end: u64) -> Option<Move> {
 
 /// Finds a frame whose rows `from` to `end` are not fixed parts of the page in the picture so far,
 /// within two views of the last place. Only a clear winner counts, since feeds repeat themselves.
-priv fn Stitcher.find(s: Stitcher, rows: Vec<u16>, tells: Vec<bool>, from: u64, end: u64) -> Option<Move> {
+priv fn Stitcher.find(s: Stitcher, rows: Vec<u16>, tells: Vec<bool>, over: Span, from: u64, end: u64) -> Option<Move> {
     let lo = s.at.saturating_sub(s.h * 2)
     let hi = std.num.min(s.at + s.h * 3, s.picture.h)
     let part: Vec<u16> = Vec.with_capacity((hi - lo) * BLOCKS)
     for i in lo * BLOCKS..hi * BLOCKS { part.push(s.known[i]) }
-    let part_tells = telling(part, hi - lo)
-    let p = Pair { a: move part, b: rows.clone(), a_tells: move part_tells, b_tells: tells.clone() }
+    let part_tells = telling(part, hi - lo, over)
+    let p = Pair { a: move part, b: rows.clone(), a_tells: move part_tells, b_tells: tells.clone(), over }
     let room = end - from
     let best: i64 = 0
     let rival: i64 = 0
@@ -293,27 +402,131 @@ priv fn framed_by_still(p: Pair, top: u64, end: u64) -> bool {
     tells >= SOLID && (h - (end - top)) * 4 >= h
 }
 
+/// Where a frame goes, and the pair of frames that showed it.
+priv struct Fit {
+    moved: Move
+    pair: Pair
+    top: u64
+    end: u64
+}
+
+/// Compares a frame with the last one that fitted in the blocks `over`.
+priv fn Stitcher.fit(s: Stitcher, rows: Vec<u16>, over: Span) -> Result<Fit, bool> {
+    let top = still_top(s.rows, rows, s.h, over)
+    if top == s.h { return .Err(true) }
+    let end = s.h - still_bottom(s.rows, rows, s.h, over)
+    let (a_tells, b_tells) = (telling(s.rows, s.h, over), telling(rows, s.h, over))
+    let pair = Pair { a: s.rows.clone(), b: rows.clone(), a_tells: move a_tells, b_tells: move b_tells, over }
+    let found = movement(pair, top, end)
+    if found is .None { found = closest(pair, top, end) }
+    if found is .None { found = s.find(pair.b, pair.b_tells, over, top, end) }
+    // The last frame stays the one to compare with, in case the view did move.
+    let .Some(moved) = found else { return .Err(framed_by_still(pair, top, end)) }
+    .Ok(Fit { moved, pair: move pair, top, end })
+}
+
 pub fn Stitcher.push(mut s: Stitcher, move frame: Raster) -> Joined {
     if frame.w != s.w || frame.h != s.h { return .Lost }
     let rows = describe(frame)
-    let top = still_top(s.rows, rows, s.h)
+    let top = still_top(s.rows, rows, s.h, ALL)
     if top == s.h { return .Still }
-    let end = s.h - still_bottom(s.rows, rows, s.h)
-    let (a_tells, b_tells) = (telling(s.rows, s.h), telling(rows, s.h))
-    let p = Pair { a: s.rows.clone(), b: move rows, a_tells: move a_tells, b_tells: move b_tells }
-    let found = movement(p, top, end)
-    if found is .None { found = closest(p, top, end) }
-    if found is .None { found = s.find(p.b, p.b_tells, top, end) }
-    // The last frame stays the one to compare with, in case the view did move.
-    let .Some(moved) = found else { return if framed_by_still(p, top, end) { .Still } else { .Lost } }
-    let before = s.picture.h
-    match moved {
-        .Down { by, cut } => s.add_below(frame, p.b, by, cut)
-        .Up { by, cut } => s.add_above(frame, p.b, by, cut)
+    let grid = sparse(frame)
+    let seen = columns(s.grid, grid, s.w, top, s.h - still_bottom(s.rows, rows, s.h, ALL))
+    let over = band_of(seen).span(s.w)
+    let fitted = s.fit(rows, over)
+    // Columns that only looked still leave too little to go by.
+    if fitted is .Err(still) && !still && over != ALL { fitted = s.fit(rows, ALL) }
+    let f = match move fitted {
+        .Ok(f) => move f
+        .Err(still) => return if still { .Still } else { .Lost }
     }
-    s.rows = move p.b
+    let before = s.picture.h
+    let by = match f.moved {
+        .Down { by, cut } => {
+            s.add_below(frame, rows, by, cut)
+            by
+        }
+        .Up { by, cut } => {
+            s.add_above(frame, rows, by, cut)
+            by
+        }
+    }
+    s.replace_changed(frame, rows, f)
+    if by > 0 {
+        for x in 0..s.w {
+            if seen[x] is .Moved { s.moves[x] += 1 }
+            if seen[x] is .Stood { s.stands[x] += 1 }
+        }
+    }
+    s.rows = move rows
+    s.grid = move grid
     let added = s.picture.h - before
     if added == 0 { .Still } else { .Added { rows: added } }
+}
+
+/// Fewest rows of something that changes by itself, such as a video, and the rows with text that
+/// must follow the page above and below it.
+priv const MIN_CHANGED: u64 = 64
+priv const EDGE: u64 = 6
+
+/// Takes a playing video whole from this frame when all of it is in view. Put together from
+/// strips, it would show several moments at once.
+priv fn Stitcher.replace_changed(mut s: Stitcher, frame: Raster, rows: Vec<u16>, f: Fit) {
+    let p = f.pair
+    // Rows `j` onwards of this frame were rows `i` onwards of the last one.
+    let (by, i, j) = match f.moved {
+        .Down { by, .. } => (by, f.top + by, f.top)
+        .Up { by, .. } => (by, f.top, f.top + by)
+    }
+    if by >= f.end - f.top { return }
+    let n = f.end - f.top - by
+    // The changed stretch so far, how much of it changed, and how much of that merely stayed put
+    // on the screen, like a button that floats over the page.
+    let (from, to, changed, floats) = (0u64, 0u64, 0u64, 0u64)
+    let follows: u64 = 0
+    let open = false
+    for y in 0..n {
+        let tells = p.a_tells[i + y] || p.b_tells[j + y]
+        if apart(p.a, i + y, p.b, j + y, p.over) <= TOLERANCE {
+            if !tells { continue }
+            follows += 1
+            if open && follows >= EDGE {
+                if to - from >= MIN_CHANGED && changed * 4 >= to - from && floats * 8 <= changed { s.paste(frame, rows, j + from, j + to) }
+                open = false
+            }
+            continue
+        }
+        if !open && follows >= EDGE {
+            open = true
+            from = y
+            changed = 0
+            floats = 0
+        }
+        follows = 0
+        if open {
+            to = y + 1
+            changed += 1
+            if floating(p, i + y, j + y) { floats += 1 }
+        }
+    }
+}
+
+/// Whether every block in which the two rows differ is one that stayed put on the screen.
+priv fn floating(p: Pair, i: u64, j: u64) -> bool {
+    for k in p.over.from..p.over.to {
+        if near(p.a[i * BLOCKS + k], p.b[j * BLOCKS + k]) { continue }
+        if !near(p.a[j * BLOCKS + k], p.b[j * BLOCKS + k]) && !near(p.a[i * BLOCKS + k], p.b[i * BLOCKS + k]) { return false }
+    }
+    true
+}
+
+priv fn near(a: u16, b: u16) -> bool { (if a > b { a - b } else { b - a }).to_u32() <= TOLERANCE }
+
+/// Puts the frame's rows `from` to `to` where they belong in the picture.
+priv fn Stitcher.paste(mut s: Stitcher, frame: Raster, rows: Vec<u16>, from: u64, to: u64) {
+    let stride = s.w * PX
+    for i in 0..(to - from) * stride { s.picture.rgba[(s.at + from) * stride + i] = frame.rgba[from * stride + i] }
+    for i in 0..(to - from) * BLOCKS { s.known[(s.at + from) * BLOCKS + i] = rows[from * BLOCKS + i] }
 }
 
 /// Takes the picture from the frame's row `cut` on from the frame. The cut runs through the middle
@@ -352,5 +565,45 @@ priv fn Stitcher.add_above(mut s: Stitcher, frame: Raster, rows: Vec<u16>, by: u
     s.at = 0
 }
 
-/// The whole picture.
-pub fn Stitcher.finish(s: Stitcher) -> Raster { s.picture.crop(s.picture.bounds()) }
+/// The columns that scrolled in all moves so far, without the sidebars beside them.
+priv fn Stitcher.band(s: Stitcher) -> Band {
+    let c: Vec<Column> = Vec.with_capacity(s.w)
+    for x in 0..s.w {
+        // One wrong look must not cut anything off.
+        c.push(if s.moves[x] * 4 > s.stands[x] { .Moved } else if s.stands[x] >= 3 { .Stood } else { .Blank })
+    }
+    band_of(c)
+}
+
+/// The whole picture, without sidebars that stood still while the page moved.
+pub fn Stitcher.finish(s: Stitcher) -> Raster {
+    let b = s.band()
+    s.picture.crop(PxRect { x: b.from, y: 0, w: b.to - b.from, h: s.picture.h })
+}
+
+/// A small copy `w` pixels wide and at most `h` tall: all of the picture, or as much as fits
+/// around the place that is on the screen now.
+pub fn Stitcher.glance(s: Stitcher, w: u64, h: u64) -> Raster {
+    let b = s.band()
+    let wide = b.to - b.from
+    let rows = std.num.min(h * wide / w, s.picture.h)
+    let middle = s.at + s.h / 2
+    let from = std.num.min(middle.saturating_sub(rows / 2), s.picture.h - rows)
+    let tall = std.num.max(std.num.min(rows * w / wide, h), 1)
+    let out: Vec<u8> = Vec.with_capacity(w * tall * PX)
+    for y in 0..tall {
+        for x in 0..w {
+            // Nine points of the pixels under this one.
+            let sum: [u32; 3] = [0, 0, 0]
+            for q in 0..9u64 {
+                let px = b.from + (x * 6 + q % 3 * 2 + 1) * wide / (w * 6)
+                let py = from + (y * 6 + q / 3 * 2 + 1) * rows / (tall * 6)
+                let i = (py * s.w + px) * PX
+                for c in 0..3u64 { sum[c] += s.picture.rgba[i + c].to_u32() }
+            }
+            for c in 0..3u64 { out.push((sum[c] / 9).to_u8()) }
+            out.push(255u8)
+        }
+    }
+    Raster { w, h: tall, rgba: move out }
+}

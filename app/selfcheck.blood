@@ -5,7 +5,7 @@
 namespace kliq
 
 @derive(Copy, Eq, Show)
-priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Read, Reading, Scroll, Scrolling, Record, Recording, Recorded, Done }
+priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Shelf, Shelved, Read, Reading, Scroll, Scrolling, Record, Recording, Recorded, Done }
 
 pub struct Check {
     pub dir: str
@@ -105,6 +105,26 @@ priv fn Check.own_window(mut c: Check, s: App, name: str, want: ui.Size) -> kliq
         }
     }
     c.say(name, false, "not found")
+    kliq_core.Raster.empty()
+}
+
+/// Whether the card in the corner is in a picture of the whole screen.
+priv fn card_showing(s: App) -> bool needs { kliq_native.Capture } {
+    let d = s.shelf[0].display
+    let size = shelf_size(s.shelf)
+    let p = shelf_at(size, d).moved(size.w / 2.0, size.h / 2.0)
+    let part = on_screen(d, kliq_core.Area { x: p.x - 10.0, y: p.y - 10.0, w: 20.0, h: 20.0 })
+    if part.is_empty() { return false }
+    let (_, most) = difference(part, kliq_core.Raster.filled(part.w, part.h, 0x336699ff))
+    most <= 12
+}
+
+/// Part of the screen with Kliq's own windows, but without the cards in the corner.
+priv fn on_screen(d: kliq_native.Display, a: kliq_core.Area) -> kliq_core.Raster needs { kliq_native.Capture } {
+    let shots = try kliq_native.Capture.freeze()
+    if move shots is .Ok(all) {
+        for shot in all { if shot.display.id == d.id { return shot.image.crop(kliq_core.to_pixels(a, d.scale, shot.image.w, shot.image.h)) } }
+    }
     kliq_core.Raster.empty()
 }
 
@@ -256,6 +276,26 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             s.settings.after = .Edit
             s.notice = .None
             delete_recent(mut s)
+            s.shelve(kliq_core.Raster.filled(800, 500, 0x336699ff), s.displays[0])
+            c.go(.Shelf, 700)
+        }
+        .Shelf => {
+            c.say("preview card", s.shelf.len() == 1 && s.shelf[0].kept != 0 && s.shelf[0].until_ns > now && !s.shelf[0].texture.is_none(), "${s.shelf.len()} in the corner")
+            if is_mac() && !s.shelf.is_empty() {
+                let hidden = card_showing(s)
+                // Again without that, to know the card really was there.
+                kliq_native.Capture.leave_out("no such window")
+                let seen = card_showing(s)
+                kliq_native.Capture.leave_out(SHELF_TITLE)
+                c.say("card left out of captures", !hidden && seen, "in the picture: ${hidden}, on the screen: ${seen}")
+            }
+            if !s.shelf.is_empty() { s.jobs.push(.CardOutput { id: s.shelf[0].id, m: .Save }) }
+            c.go(.Shelved, 500)
+        }
+        .Shelved => {
+            c.say("save from the card", s.shelf.is_empty() && s.notice is .Some(n) && n.text.starts_with("Saved"), if s.notice is .Some(n) { n.text.clone() } else { "no message" })
+            s.notice = .None
+            delete_recent(mut s)
             c.go(.Read, 200)
         }
         .Read => {
@@ -304,7 +344,14 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             let rows = s.scrolling[0].stitcher.picture.h
             let lost = s.scrolling[0].lost
             c.say("scrolling", rows > s.scrolling[0].at.h && !lost, "${s.scrolling[0].at.h} rows grew to ${rows}${if lost { ", place lost" } else { "" }}")
-            let picture = s.scrolling[0].stitcher.picture.crop(s.scrolling[0].stitcher.picture.bounds())
+            let picture = s.scrolling[0].stitcher.finish()
+            let d = s.scrolling[0].display
+            let area = points_of(s.scrolling[0].at, d)
+            if strip_at(area, d, !is_linux()) is .Some(p) {
+                c.say("live preview", !s.scrolling[0].glance.is_none(), "beside the area")
+                let strip = on_screen(d, kliq_core.Area { x: p.x, y: p.y, w: strip_size(area).w, h: strip_size(area).h })
+                write_screen(c.dir, "live preview", .Some(move strip))
+            }
             s.scrolling.clear()
             s.editors.push(Editor.new(s.new_id(), move picture, s.displays[0]))
             s.jobs.push(.Output { id: s.editors[0].id, what: .Save })

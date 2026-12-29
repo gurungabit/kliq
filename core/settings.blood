@@ -76,16 +76,17 @@ pub fn Format.of_path(path: str, fallback: Format) -> Format {
 
 /// What happens to a capture as soon as it is taken.
 @derive(Copy, Eq, Show)
-pub enum After { Edit, Copy, Save, Both }
+pub enum After { Preview, Edit, Copy, Save, Both }
 
-pub const AFTERS: [After; 4] = [.Edit, .Copy, .Save, .Both]
+pub const AFTERS: [After; 5] = [.Preview, .Edit, .Copy, .Save, .Both]
 
 pub fn After.index(a: After) -> u64 {
     match a {
-        .Edit => 0
-        .Copy => 1
-        .Save => 2
-        .Both => 3
+        .Preview => 0
+        .Edit => 1
+        .Copy => 2
+        .Save => 3
+        .Both => 4
     }
 }
 
@@ -95,6 +96,7 @@ pub fn After.saves(a: After) -> bool { a is .Save || a is .Both }
 
 priv fn After.key(a: After) -> str {
     match a {
+        .Preview => "preview"
         .Edit => "edit"
         .Copy => "copy"
         .Save => "save"
@@ -158,7 +160,7 @@ pub struct Settings {
     pub format: Format = .Png
     /// Copying from the editor also closes it.
     pub close_on_copy: bool = false
-    pub after: After = .Edit
+    pub after: After = .Preview
     pub keep: Keep = .Week
     /// Recordings include what the computer plays.
     pub record_sound: bool = false

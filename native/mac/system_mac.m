@@ -324,10 +324,17 @@ uint32_t kliq_window_overlay(const uint8_t *title, size_t len) {
 }
 @end
 
+// The window a drag starts from: the one under the pointer, as a card never becomes the key window.
+static NSWindow *pressed_window(void) {
+    NSInteger n = [NSWindow windowNumberAtPoint:NSEvent.mouseLocation belowWindowWithWindowNumber:0];
+    NSWindow *w = [NSApp windowWithWindowNumber:n];
+    return w ? w : NSApp.keyWindow;
+}
+
 uint32_t kliq_drag_file(const uint8_t *path, size_t len) {
     @autoreleasepool {
         static KliqDrag *source;
-        NSWindow *w = NSApp.keyWindow;
+        NSWindow *w = pressed_window();
         NSURL *url = [NSURL fileURLWithPath:kliq_mac_text(path, len)];
         NSImage *picture = [[NSImage alloc] initWithContentsOfURL:url];
         if (!w.contentView || !picture || (NSEvent.pressedMouseButtons & 1u) == 0) return 0;

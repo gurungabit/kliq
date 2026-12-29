@@ -1,0 +1,147 @@
+namespace kliq
+
+priv fn shelved(n: u64) -> App {
+    let s = sample_app()
+    for _ in 0..n { s.shelve(kliq_core.Raster.filled(400, 300, 0x336699ff), DEMO_AT) }
+    s.jobs.clear()
+    s
+}
+
+priv const DEMO_AT: kliq_native.Display = kliq_native.Display { id: 1, flags: 3, w: 1280.0, h: 800.0, scale: 2.0, px_w: 2560, px_h: 1600 }
+
+priv fn p(x: f32, y: f32) -> kliq_core.Pos { kliq_core.Pos.new(x, y) }
+
+test "the shelf holds three cards and the oldest makes room" {
+    let s = shelved(4)
+    assert s.shelf.len() == 3
+    assert s.card(s.shelf[0].id) == .Some(0)
+    assert s.shelf[0].id < s.shelf[1].id && s.shelf[1].id < s.shelf[2].id
+    // The textures of cards that went are given back.
+    assert s.unused.len() == 1
+}
+
+test "a card stays while the pointer is on it" {
+    let s = shelved(1)
+    let id = s.shelf[0].id
+    s.shelf[0].until_ns = 5
+    update_card(mut s, id, .Over)
+    assert s.shelf[0].until_ns == 0 && s.shelf[0].over
+    update_card(mut s, id, .Leave)
+    assert !s.shelf[0].over
+    assert s.jobs.len() == 1 && s.jobs[0] is .TimeCard { for_ns: CARD_AFTER_NS, .. }
+}
+
+test "a click opens a card and a drag takes it along once" {
+    let s = shelved(1)
+    let id = s.shelf[0].id
+    update_card(mut s, id, .Grip { p: p(50.0, 50.0) })
+    update_card(mut s, id, .Pull { p: p(51.0, 50.0) })
+    assert s.jobs.is_empty()
+    update_card(mut s, id, .LetGo)
+    assert s.jobs.len() == 1 && s.jobs[0] is .CardOutput { m: .Edit, .. }
+    s.jobs.clear()
+    update_card(mut s, id, .Grip { p: p(50.0, 50.0) })
+    update_card(mut s, id, .Pull { p: p(70.0, 50.0) })
+    update_card(mut s, id, .Pull { p: p(90.0, 50.0) })
+    update_card(mut s, id, .LetGo)
+    assert s.jobs.len() == 1 && s.jobs[0] is .CardOutput { m: .Pull { .. }, .. }
+}
+
+test "messages for a card that went do nothing" {
+    let s = shelved(1)
+    let id = s.shelf[0].id
+    update_card(mut s, id, .Close)
+    assert s.shelf.is_empty()
+    for m in [CardMsg.Close, CardMsg.Over, CardMsg.Leave, CardMsg.LetGo, CardMsg.Copy] { update_card(mut s, id, m) }
+    assert s.jobs.is_empty()
+}
+
+test "the cards are off the screen while something else has to be captured" {
+    let s = shelved(1)
+    assert s.shelf_shown()
+    s.waiting = .Some((.Area, 9))
+    assert !s.shelf_shown()
+    s.waiting = .None
+    s.shelf.clear()
+    assert !s.shelf_shown()
+}
+
+test "any shape of picture makes a card of a sensible size inside the display" {
+    for (w, h) in [(1u64, 1u64), (4000, 3), (3, 4000), (2560, 1600)] {
+        let c = Card.new(1, kliq_core.Raster.filled(w, h, 0x336699ff), DEMO_AT)
+        assert c.height() >= 96.0 && c.height() <= 156.0
+        assert c.small.w == 432
+        let size = shelf_size([move c])
+        let at = shelf_at(size, DEMO_AT)
+        assert at.x >= 0.0 && at.y >= 0.0 && at.x + size.w <= DEMO_AT.w && at.y + size.h <= DEMO_AT.h
+    }
+}
+
+test "the live preview goes beside the area, and over it only when captures leave it out" {
+    let area = kliq_core.Area { x: 300.0, y: 100.0, w: 500.0, h: 500.0 }
+    let right = strip_at(area, DEMO_AT, false) ?? p(0.0, 0.0)
+    assert right.x >= area.right()
+    let left = strip_at(area.moved(400.0, 0.0), DEMO_AT, false) ?? p(0.0, 0.0)
+    assert left.x > 0.0 && left.x + STRIP_W <= 700.0
+    for y in [0.0f32, 332.0] {
+        let wide = kliq_core.Area { x: 0.0, y, w: 1280.0, h: 800.0 - y }
+        assert strip_at(wide, DEMO_AT, false) is .None
+        let over = strip_at(wide, DEMO_AT, true) ?? p(9999.0, 0.0)
+        assert over.x + STRIP_W <= 1280.0 && over.y + strip_size(wide).h <= 800.0
+    }
+}
+
+/// Moves, presses or releases the pointer over the shelf, as the window would.
+priv fn point(mut scene: ui.Scene<Msg>, mut s: App, ev: ui.Input) {
+    scene.input_with(mut s, ev, { s, mut v => draw(.Shelf, s, mut v) }, { mut s, move m, move c =>
+        update(mut s, move m, mut c)
+        c
+    })
+}
+
+@target(os: "macos")
+test "the buttons of a card stay under the pointer and do what they say" {
+    provide { ui.WindowHost } {
+        let s = shelved(2)
+        let id = s.shelf[1].id
+        let size = shelf_size(s.shelf)
+        let win = ui.Window.open(size.w, size.h, "", .Dark, .Headless { scale: .Retina2x })
+        defer win.close()
+        let scene = ui.Scene.open<Msg>(256, size.w, size.h)
+        scene.prefer(.Instant)
+        let _ = scene.step_host_with((), mut win, { _s, mut v => draw(.Shelf, s, mut v) })
+        // The middle of the lower card.
+        let x = size.w / 2.0
+        let y = size.h - 18.0 - s.shelf[1].height() / 2.0
+        point(mut scene, mut s, .Move { x, y: y - 40.0 })
+        let _ = scene.step_host_with((), mut win, { _s, mut v => draw(.Shelf, s, mut v) })
+        assert s.shelf[1].over && !s.shelf[0].over
+        point(mut scene, mut s, .Move { x: x - 38.0, y })
+        let _ = scene.step_host_with((), mut win, { _s, mut v => draw(.Shelf, s, mut v) })
+        assert s.shelf[1].over
+        assert s.jobs.is_empty()
+        point(mut scene, mut s, .Down { x: x - 38.0, y })
+        point(mut scene, mut s, .Up { x: x - 38.0, y })
+        assert s.jobs.len() == 1 && s.jobs[0] is .CardOutput { m: .Copy, .. }
+        s.jobs.clear()
+        let _ = scene.step_host_with((), mut win, { _s, mut v => draw(.Shelf, s, mut v) })
+        // A click beside the buttons opens it.
+        point(mut scene, mut s, .Move { x, y: y + 40.0 })
+        point(mut scene, mut s, .Down { x, y: y + 40.0 })
+        let _ = scene.step_host_with((), mut win, { _s, mut v => draw(.Shelf, s, mut v) })
+        point(mut scene, mut s, .Up { x, y: y + 40.0 })
+        assert s.jobs.len() == 1 && s.jobs[0] is .CardOutput { m: .Edit, .. }
+        s.jobs.clear()
+        // Up to the other card.
+        let _ = scene.step_host_with((), mut win, { _s, mut v => draw(.Shelf, s, mut v) })
+        point(mut scene, mut s, .Move { x, y: 60.0 })
+        assert !s.shelf[1].over && s.shelf[0].over
+        assert s.jobs.len() == 1 && s.jobs[0] is .TimeCard { .. }
+        // The cross in the corner.
+        let _ = scene.step_host_with((), mut win, { _s, mut v => draw(.Shelf, s, mut v) })
+        point(mut scene, mut s, .Move { x: 18.0 + 21.0, y: 18.0 + 21.0 })
+        point(mut scene, mut s, .Down { x: 18.0 + 21.0, y: 18.0 + 21.0 })
+        point(mut scene, mut s, .Up { x: 18.0 + 21.0, y: 18.0 + 21.0 })
+        assert s.shelf.len() == 1 && s.shelf[0].id == id
+    }
+}

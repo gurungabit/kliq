@@ -19,7 +19,9 @@ Kliq lives in the menu bar or system tray. The shortcuts can be changed in Setti
 | ⌥⌘R | Record the screen; the same keys start and stop |
 | ⇧⌘9 | Measure distances and pick a color |
 
-Escape cancels. A capture opens in the editor, where you mark it up, then copy, save or pin it. To put it into another app, drag the picture button next to the tools. Settings can also have Kliq copy or save each capture straight away, without the editor.
+Escape cancels. A new capture waits on a small card in the corner of the screen for 10 seconds. Point at it to copy or save it, drag it into another app, or click it to open the editor, where you mark it up, then copy, save or pin it. In the editor, drag the picture button next to the tools to put it into another app. Under "After capture", Settings can also open the editor straight away, or copy or save without asking.
+
+**Scrolling capture:** pick an area or click a window, scroll, then press Done. A small preview beside it shows the picture grow. Sidebars that stand still are left out of the picture. A video taller than the area can show a seam.
 
 **Recent captures** in the menu holds the last 20 for a week and opens them with their marks still editable. They stay on this computer, in a folder only you can read, and include the original pixels under anything you blurred or cut off. Settings changes how long they stay or turns them off; turning them off deletes them.
 

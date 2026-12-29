@@ -87,7 +87,7 @@ pub fn draw_settings(p: Panel, s: kliq_core.Settings, look: Look, mut v: ui.View
         v.spacer("space", .Fill, .Fixed { pt: 4.0 })
         card(mut v, look, "saving") { mut v =>
             line(mut v, look, "after", "After capture") { mut v =>
-                segments(mut v, look, ["Edit", "Copy", "Save", "Copy and save"], s.after.index(), { i => .PickAfter { a: kliq_core.AFTERS[i] } })
+                segments(mut v, look, ["Preview", "Edit", "Copy", "Save", "Both"], s.after.index(), { i => .PickAfter { a: kliq_core.AFTERS[i] } })
             }
             divider(mut v, look, 2)
             line(mut v, look, "folder", "Save to") { mut v =>

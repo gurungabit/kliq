@@ -282,6 +282,8 @@ static uint8_t root_depth(void) {
 }
 
 // The compositor, which blends windows, owns this name.
+void kliq_leave_out(const uint8_t *title, size_t len) { (void)title; (void)len; }
+
 uint32_t kliq_see_through(void) {
     xcb_connection_t *x = kliq_linux_x();
     if (!x || kliq_linux_wayland()) return 1;

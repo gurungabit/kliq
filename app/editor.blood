@@ -332,7 +332,7 @@ priv fn Editor.extend_pen(mut e: Editor, p: kliq_core.Pos) {
 }
 
 /// Smallest drag, in stage points, that draws something.
-priv const MIN_DRAG: f32 = 3.0
+pub const MIN_DRAG: f32 = 3.0
 
 priv fn Editor.release(mut e: Editor, stage: kliq_core.Pos) {
     e.point(stage)

@@ -8,20 +8,20 @@ A fast screenshot and screen recording app like Shottr, for macOS, Windows and L
 |---|---|
 | macOS | All of version 1 is built. Checked on one Mac with one display; see [Measured](#measured) |
 | Windows | Written. Kliq's C code type-checks for x86-64 and ARM64 (text recognition only against stand-in headers), and Blood compiles the app for it. **Never run** |
-| Linux | Runs in a Debian 13 container on ARM64: X11 on a virtual screen, drawn in software. The self-check, both test suites and recording by mouse and keyboard pass; see [Measured](#measured). **Not run** on a real Linux computer, on Wayland, or on x86-64, where it only compiles and links |
+| Linux | Runs in a Debian 13 container on ARM64: X11 on a virtual screen, drawn in software. The self-check, both test suites and recording by mouse and keyboard passed; see [Measured](#measured). The preview card, the live preview and sidebar removal came later and have not run there. **Not run** on a real Linux computer, on Wayland, or on x86-64, where it only compiles and links |
 
 Work is on the local branch `v1`; nothing is pushed or published. README.md has the build steps and the self-check for each platform.
 
 **Next:**
 1. Build and run the self-check on a Windows PC, then fix what it finds. The same on a real Linux desktop, on Wayland above all.
-2. On the Mac, try by hand what a program couldn't press here: shortcuts, Escape, menus, dialogs, dragging a picture into another app, a second display, and starting and stopping a recording. Not tried yet: a recording of several hours, a disk that really fills up, and closing the lid in the middle.
+2. On the Mac, try by hand what a program couldn't press here: shortcuts, Escape, menus, dialogs, dragging a picture into another app from the editor and from the card, a second display, and starting and stopping a recording. Not tried yet: a recording of several hours, a disk that really fills up, and closing the lid in the middle.
 3. Release work, under milestone 7.
 
 ## How it works for the user
 
 1. Kliq sits in the menu bar or system tray.
 2. A hotkey freezes the screen. You drag an area, click a window, or take the whole display.
-3. The capture opens in a small editor. Mark it up, then copy, save or pin it.
+3. The capture waits on a small card in the corner: copy it, save it, drag it into another app, or click it to mark it up in the editor.
 4. A recording starts from a small bar and ends from there, the menu bar or the same hotkey.
 
 ## Version 1
@@ -30,14 +30,15 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 |---|---|
 | Capture | Area, last area again, window, full display; multiple displays and mixed scaling |
 | Recent captures | The last 20 in the menu, reopened with their marks editable |
-| Scrolling capture | You scroll, Kliq stitches the frames into one image |
+| Scrolling capture | You scroll, Kliq stitches the frames into one image, leaves out sidebars and shows how it grows |
+| Preview card | Up to three new captures in the corner, for 10 seconds each |
 | Screen recording | Area, window or display to MP4, with the computer's sound if wanted; made for hours, with a reminder that it still runs |
 | Annotate | Arrow, box, line, text, numbered steps, freehand, highlight, pixelate, blur, crop, undo/redo |
 | OCR and QR | Select an area, text goes to the clipboard |
 | Pin | Screenshot floats above other windows |
 | Ruler | Arrow keys measure the gap between edges under the pointer |
 | Color picker | Magnifier; copy the color as hex |
-| Output | Copy, save to a chosen folder, PNG or JPEG, drag into another app; copy or save without the editor |
+| Output | Copy, save to a chosen folder, PNG or JPEG, drag into another app; from the card, the editor, or straight away |
 | Settings | Hotkeys, what happens after a capture, save folder, format, how long recent captures stay, launch at login |
 
 **Not in version 1:** the microphone, trimming or GIFs of recordings, cloud upload, accounts, gradient backgrounds, object removal, automatic scrolling, mobile.
@@ -90,6 +91,8 @@ Decisions:
 
 **Look.** Minimal, in the manner of Apple's own apps: tools float over the picture, colors and widths sit behind one dot, windows follow the system's light or dark look, and everything drawn over a screenshot stays dark. macOS uses SF Symbols; elsewhere Kliq draws its icons.
 
+**After a capture.** The default is the preview card. It takes no focus, goes after 10 seconds, or 4 seconds after the pointer leaves it, and never on its own when recent captures are off, because the picture would be lost. macOS leaves the card out of later captures by its window. Windows and Linux can't, so there the cards are closed 80 ms before a capture; Linux also hides them while scrolling or recording. A setting saved by an earlier version stays as it was.
+
 **Capture**
 - macOS delivers captures in the display's own colors and Kliq converts them to sRGB. Asking macOS for sRGB dithered and darkened plain greys.
 - Shortcuts are ⇧⌘ (Ctrl+Shift elsewhere) with 2, 0, 6, 1, 7, 8, 9, because macOS keeps 3, 4 and 5. A shortcut added by an update stays empty when the user already gave its keys to something else.
@@ -99,6 +102,9 @@ Decisions:
 - Frames are joined in the middle of the longest stretch two of them agree on, never at the edge: chats fade out at the bottom and float buttons there, and joining at the edge left a copy of both at every join. Scrolling up adds at the top. The right-most 4% of the area is not compared, since a scroll bar moves against the page.
 - Feeds play videos, which change most of the rows. A solid block of matching text is enough to follow the page; with only a video in view the closest shift is taken if it is a clear winner; and a lost frame is looked for in the picture within two views of the last place, so the user can go on from any part already captured.
 - The editor opens a picture much taller than the window at full width from its top, and scrolls only as far as the picture's edges. Blood limits a scale anchor to 0–1, so a picture's negative offset comes from a row aligned to its end.
+- Sidebars: every column of the area counts how often it stood still and how often it moved with the page. Still columns on either side of the moving ones are not compared, so a whole window can be picked, and are cut off the finished picture. With no still columns the picture keeps its full width.
+- A video that is fully in view at some moment is taken from that one frame. One taller than the area can't be, and may show a seam.
+- The live preview sits beside the area, and inside its right edge when there is no room and the system leaves Kliq's windows out of captures. On Linux it is left out then.
 - The ruler shows both gaps live, arrow keys move by one pixel, and a click copies the color.
 
 **Editor**
@@ -144,14 +150,15 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | Copied pixels, greys | 0 of 123,872 differ from the original |
 | Copied pixels, colors | Off by at most 8 of 255 |
 | Off-screen export at 3456 × 2234 | Every pixel exact |
-| Scrolling capture | 600 rows grew to about 2,090; every row matched the real page. A chat-like page with a fade, a floating button and a fixed box, scrolled both ways at up to 2,850 points a second: 720 rows grew to 9,698, no place lost, no marks at the joins; 30 ms between frames. A feed page with four playing videos, one taller than the area, down and up again: the whole page, each post once; the place was lost for up to a second where only a wild video was in view, and found again |
+| Scrolling capture | 600 rows grew to about 2,090; every row matched the real page. A chat-like page with a fade, a floating button and a fixed box, scrolled both ways at up to 2,850 points a second: 720 rows grew to 9,698, no place lost, no marks at the joins; 30 ms between frames. A feed page with four playing videos, one taller than the area, down and up again: the whole page, each post once; the place was lost for up to a second where only a wild video was in view, and found again. The same kind of page between two fixed sidebars: 720 rows grew to 4,792 in 5 seconds, both sidebars gone, each post once, the video from one frame. 36 ms of work per 3000 × 1800 frame with sidebars, 17 ms without |
+| Preview card | On the screen after a capture, and not in the next capture |
 | Writing a recent capture | 26 ms for a full-screen photo of 3456 × 2234, about 9.5 MB |
 | Recording for 10 min 40 s, a moving and then still window of 1400 × 1000 with sound | The reminder came at 600 s; sound and picture end within 0.1 s of each other; 190 MB; memory level at 105 to 110 MB; 15% of one core |
 | Kliq killed while recording | The file plays; at most the last 4 seconds or so are missing |
 | Quitting, or closing the recorded window | The recording is complete |
 | Colors in a recording | Off by at most 3 of 255 in 24 flat patches |
 | Kliq's bar, reminder and menu bar timer in a recording of the whole display | Not there |
-| Tests | 90 pass (48 in `core`, 42 in `app`); `blood check` and `blood lint` are clean. On Linux 85 pass, and 5 that draw are for macOS only |
+| Tests | 114 pass (61 in `core`, 53 in `app`); `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
 | Disk image | 2.3 MB |
 
 - One later run opened its first overlay in 119 ms, with a video playing and right after a new build; the middle was 47 ms.

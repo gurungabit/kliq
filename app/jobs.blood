@@ -11,6 +11,9 @@ priv const MENU_RECENT: u32 = 100
 
 priv const NOTICE_NS: u64 = 1_900_000_000
 
+/// Time for a window to be gone from the screen.
+priv const CLEAR_NS: u64 = 80_000_000
+
 pub fn queue_event(mut s: App, e: kliq_native.Event) {
     match e {
         .Hotkey { id, pressed_ns } => start_action(mut s, id, pressed_ns)
@@ -82,6 +85,16 @@ pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs 
             show_menu(mut s)
         }
         .WatchScroll => watch_scroll(mut s)
+        .KeepCard { id } => {
+            let .Some(i) = s.card(id) else { return }
+            kliq_native.Capture.leave_out(SHELF_TITLE)
+            let kept = keep_or_tell(mut s, kliq_core.Document.new(s.shelf[i].image.crop(s.shelf[i].image.bounds())), s.shelf[i].display.scale)
+            s.shelf[i].kept = kept
+            show_menu(mut s)
+            time_card(mut s, i, CARD_NS)
+        }
+        .TimeCard { id, for_ns } => if s.card(id) is .Some(i) { time_card(mut s, i, for_ns) }
+        .CardOutput { id, m } => card_output(mut s, id, m)
         .StartRecording => start_recording(mut s)
         .StopRecording => stop_recording(mut s, "")
         .WatchRecording => watch_recording(mut s)
@@ -282,6 +295,12 @@ priv fn start(mut s: App, mut r: ui.app.Runner<Win, Msg>, a: kliq_core.Action) n
         return
     }
     if !s.scrolling.is_empty() { return }
+    // macOS leaves the cards out of a capture; elsewhere they have to be off the screen first.
+    if !is_mac() && !s.shelf.is_empty() && s.waiting is .None {
+        s.waiting = .Some((a, ui.WindowHost.now_ns() + CLEAR_NS))
+        return
+    }
+    defer s.waiting = .None
     if a is .Scroll && !s.recording.is_empty() {
         tell(mut s, "Stop the recording first")
         return
@@ -385,6 +404,8 @@ priv fn edit(mut s: App, move image: kliq_core.Raster, d: kliq_native.Display) n
 priv fn arrive(mut s: App, move image: kliq_core.Raster, d: kliq_native.Display) needs { kliq_native.Desktop } {
     if s.settings.after is .Edit {
         edit(mut s, move image, d)
+    } else if s.settings.after is .Preview {
+        s.shelve(move image, d)
     } else {
         // Next turn, when the overlay is gone: writing a large picture takes a moment.
         s.arrivals.push(Arrival { image: move image, display: d })
@@ -487,6 +508,56 @@ priv fn watch_scroll(mut s: App) needs { kliq_native.Capture } {
     if move frame is .Ok(f) { s.scrolling[0].push(move f) }
 }
 
+/// Starts the time after which a card goes. Without recent captures it would be lost, so it stays.
+priv fn time_card(mut s: App, i: u64, for_ns: u64) needs { ui.WindowHost } {
+    if s.shelf[i].kept != 0 && !s.shelf[i].over { s.shelf[i].until_ns = ui.WindowHost.now_ns() + for_ns }
+}
+
+priv fn card_output(mut s: App, id: u32, m: CardMsg) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, std.sys.Fs } {
+    let .Some(i) = s.card(id) else { return }
+    match m {
+        .Copy => if copy_picture(mut s, s.shelf[i].image) { s.unshelve(id) }
+        .Save => {
+            let name = save_new(s, s.shelf[i].image)
+            let saved = name is .Some(_)
+            tell_saved(mut s, name)
+            if saved { s.unshelve(id) }
+        }
+        .Pull { .. } => {
+            drag_out(mut s, s.shelf[i].image)
+            // The drag swallows the pointer's leaving.
+            s.shelf[i].over = false
+            time_card(mut s, i, CARD_NS)
+        }
+        .Edit => {
+            if !s.has_room() {
+                tell(mut s, "Close a screenshot first")
+                return
+            }
+            let editor = s.new_id()
+            let e = Editor.new(editor, s.shelf[i].image.crop(s.shelf[i].image.bounds()), s.shelf[i].display)
+            e.kept = s.shelf[i].kept
+            s.editors.push(move e)
+            s.jobs.push(.Keep { id: editor })
+            s.unshelve(id)
+            kliq_native.Desktop.activate()
+        }
+        _ => {}
+    }
+}
+
+/// Drags the picture into another app as a file.
+priv fn drag_out(mut s: App, picture: kliq_core.Raster) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, std.sys.Fs } {
+    // The other app reads the file when it likes, so it stays until Kliq starts again.
+    let dir = drag_folder()
+    let path = "${dir}/Kliq ${kliq_native.Desktop.file_stamp()}.${s.settings.format.extension()}"
+    if !make_private(dir) || !write_picture(picture, path, s.settings.format) {
+        tell(mut s, "The picture could not be prepared")
+    } else {
+        let _ = kliq_native.Desktop.drag_file(path)
+    }
+}
+
 priv fn put_on_clipboard(picture: kliq_core.Raster) -> bool needs { kliq_native.Desktop } {
     let png = try encode(picture, .Png)
     match move png {
@@ -565,16 +636,7 @@ priv fn output(mut s: App, id: u32, what: Output) needs { ui.WindowHost, kliq_na
             s.pins.push(Pin.new(pin, move picture, d))
             s.leave(at)
         }
-        .Drag => {
-            // The other app reads the file when it likes, so it stays until Kliq starts again.
-            let dir = drag_folder()
-            let path = "${dir}/Kliq ${kliq_native.Desktop.file_stamp()}.${format.extension()}"
-            if !make_private(dir) || !write_picture(picture, path, format) {
-                tell(mut s, "The picture could not be prepared")
-            } else {
-                let _ = kliq_native.Desktop.drag_file(path)
-            }
-        }
+        .Drag => drag_out(mut s, picture)
         .Text => read_text(mut s, picture)
     }
 }
@@ -610,6 +672,40 @@ pub fn sync_textures(mut s: App, mut r: ui.app.Runner<Win, Msg>) -> bool needs {
         s.editors[i].tiles = move tiles
         s.editors[i].stale = false
         changed = true
+    }
+    for i in 0..s.shelf.len() {
+        if !s.shelf_shown() {
+            // The pictures went with the window, and so did the pointer.
+            s.shelf[i].texture = ui.ImageId.none()
+            if s.shelf[i].over { update_card(mut s, s.shelf[i].id, .Leave) }
+            continue
+        }
+        if !s.shelf[i].texture.is_none() { continue }
+        changed = true
+        if !r.is_open(.Shelf) { continue }
+        let id = ui.ImageId.none()
+        let _ = r.with_window(.Shelf) { mut w => id = w.upload_image(s.shelf[i].small.rgba, s.shelf[i].small.w, s.shelf[i].small.h) }
+        s.shelf[i].texture = id
+    }
+    if !s.scrolling.is_empty() && r.is_open(.Strip) {
+        if s.scrolling[0].wait > 0 {
+            s.scrolling[0].wait -= 1
+        } else if s.scrolling[0].fresh {
+            let k = s.scrolling[0].display.scale
+            let room = strip_room(points_of(s.scrolling[0].at, s.scrolling[0].display))
+            let small = s.scrolling[0].stitcher.glance((room.w * k).to_u64(), (room.h * k).to_u64())
+            let old = s.scrolling[0].glance
+            let id = old
+            let _ = r.with_window(.Strip) { mut w =>
+                if !old.is_none() { w.release_image(old) }
+                id = w.upload_image(small.rgba, small.w, small.h)
+            }
+            s.scrolling[0].glance = id
+            s.scrolling[0].glance_size = ui.Size { w: small.w.to_f32() / k, h: small.h.to_f32() / k }
+            s.scrolling[0].wait = STRIP_TICKS
+            s.scrolling[0].fresh = false
+            changed = true
+        }
     }
     for i in 0..s.pins.len() {
         if !s.pins[i].texture.is_none() { continue }

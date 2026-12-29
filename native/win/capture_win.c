@@ -151,6 +151,7 @@ size_t kliq_windows(KliqWindow *out, size_t cap) {
 }
 
 uint32_t kliq_see_through(void) { return 1; }
+void kliq_leave_out(const uint8_t *title, size_t len) { (void)title; (void)len; }
 
 // Windows has no permission for this.
 uint32_t kliq_capture_allowed(void) { return 1; }
