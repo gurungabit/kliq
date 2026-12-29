@@ -25,9 +25,11 @@ Escape cancels. A new capture waits on a small card in the corner of the screen 
 
 **Marking up:** each tool has a letter. O draws a circle, or an ellipse if you drag it wider. S is the spotlight: it dims everything but the part you drag over, and you can add more than one.
 
+**Hide private details:** press the crossed-out eye at the top of the editor, or ⇧⌘H. Kliq reads the picture on your computer and puts a solid cover over email addresses, card, phone and social security numbers, passwords and keys. Click one and press Delete to take it away, or undo them all at once. It misses some, above all names, addresses and anything it can't read, so look the picture over before you share it. A long scrolling capture can take 20 seconds.
+
 **Scrolling capture:** pick an area or click a window, scroll down, up or sideways, then press Done. Or press Auto-scroll: Kliq scrolls to the end of the page and finishes by itself. Move the pointer away to pause it; feeds without an end go on until you press Done. On macOS this needs Kliq turned on under System Settings > Privacy & Security > Accessibility, and Kliq asks for it the first time. A small preview beside it shows the picture grow. Sidebars that stand still are left out of the picture. A video taller than the area can show a seam.
 
-**Recent captures** in the menu holds the last 20 for a week and opens them with their marks still editable. They stay on this computer, in a folder only you can read, and include the original pixels under anything you blurred or cut off. Settings changes how long they stay or turns them off; turning them off deletes them.
+**Recent captures** in the menu holds the last 20 for a week and opens them with their marks still editable. They stay on this computer, in a folder only you can read, and include the original pixels under anything you blurred, covered or cut off. Settings changes how long they stay or turns them off; turning them off deletes them.
 
 **Recording** takes an area, a window or, with Return, the whole screen, with the computer's sound, your microphone or both if you like, and saves an MP4 in the save folder.
 
@@ -37,6 +39,11 @@ Escape cancels. A new capture waits on a small card in the corner of the screen 
 - While it runs, the menu bar shows a red icon with the time. Kliq asks after 10 minutes, and then every half hour, whether you meant to keep going. On macOS and Windows none of this is in the video.
 - The computer stays awake. When less than 1 GB is free, Kliq stops and saves what it has.
 - If Kliq or the computer crashes, the file still plays, up to the last few seconds.
+
+**Trimming:** press Trim on the card that appears after a recording, or pick one under "Trim a recording" in Kliq's menu, which has the last ten in the save folder. Drag either end of the film strip, or use the arrow keys, with Shift for a whole second.
+
+- **Save** writes the part to a new MP4 next to the recording, which stays as it is. Nothing you cut off is in the new file.
+- **Save as GIF** makes a GIF without sound, at most 15 pictures a second and 960 pixels wide or high. Ten seconds take about 0.6 MB when little moves and 20 MB for full-screen video.
 
 ## macOS
 
@@ -86,9 +93,12 @@ What differs by desktop:
 ```sh
 blood check && blood lint && blood test kliq_core && blood test kliq
 cc -std=c23 -Inative tests/mix_test.c native/mix.c -lm -o /tmp/mix && /tmp/mix    # the sound mixer
+cc -std=c23 -Inative tests/gif_test.c native/gif.c -lm -o /tmp/gif && /tmp/gif    # the GIF writer
 ```
 
-With no other Kliq running, this runs the real app through its main jobs on the real screen and prints what passed. It takes about 15 seconds, uses the clipboard, and saves pictures of Kliq's own test pattern in the folder you name, which must exist:
+`tests/clip_mac_test.m` (trimming) and `tests/ocr_test.m` (words and their places) are for macOS; the command that builds each is in its first lines.
+
+With no other Kliq running, this runs the real app through its main jobs on the real screen and prints what passed. It takes about 20 seconds, uses the clipboard, and saves pictures of Kliq's own test pattern in the folder you name, which must exist:
 
 ```sh
 build/Kliq.app/Contents/MacOS/Kliq --check /tmp/kliq-check    # macOS
@@ -101,7 +111,7 @@ Start-Process -Wait build\windows\Kliq\Kliq.exe -ArgumentList '--check','C:/Temp
 Get-Content C:\Temp\kliq-check\report.txt
 ```
 
-To check scrolling and recording as well, add an area of the first display as `X,Y,W,H` in points, with something in it that scrolls slowly by itself. It keeps a 4-second video of that area, with a pause in the middle that must not be in it; with `display` after it, also one of the whole screen, which shows whatever is on it. With `auto` after it, Kliq scrolls what is in the area itself, and with `mic` the video includes the microphone, once Kliq is allowed to use it.
+To check scrolling and recording as well, add an area of the first display as `X,Y,W,H` in points, with something in it that scrolls slowly by itself. It keeps a 4-second video of that area, with a pause in the middle that must not be in it, trims it and makes a GIF; with `display` after it, also one of the whole screen, which shows whatever is on it. With `auto` after it, Kliq scrolls what is in the area itself, and with `mic` the video includes the microphone, once Kliq is allowed to use it.
 
 Then try by hand what it can't press or see: the shortcuts, Escape, the tray menu, both dialogs, dragging a pin, a second display with another scale, and unplugging a display.
 

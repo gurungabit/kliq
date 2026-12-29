@@ -7,7 +7,7 @@ A fast screenshot and screen recording app like Shottr, for macOS, Windows and L
 | Platform | State |
 |---|---|
 | macOS | All of version 1 is built. Checked on one Mac with one display; see [Measured](#measured) |
-| Windows | Written. Kliq's C code type-checks for x86-64 and ARM64 (text recognition only against stand-in headers), and Blood compiles the app for it. **Never run** |
+| Windows | Written. Kliq's C code type-checks for x86-64 and ARM64 (text recognition against Microsoft's own headers, the rest against zig's), and Blood compiles the app for it. Trimming and reading words ran here only against a stand-in for Windows. **Never run** |
 | Linux | Runs in a Debian 13 container on ARM64: X11 on a virtual screen, drawn in software. The self-check, both test suites and recording by mouse and keyboard passed; see [Measured](#measured). The self-check there covers the preview card, the live preview, the timer, the microphone and pausing too. Sidebar removal, sideways capture, Auto-scroll, the circle and the spotlight have not run there. **Not run** on a real Linux computer, on Wayland, or on x86-64, where it only compiles and links |
 
 Work is on the local branch `v1`; nothing is pushed or published. README.md has the build steps and the self-check for each platform.
@@ -33,6 +33,8 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 | Scrolling capture | You scroll, or Kliq does; it stitches the frames into one image, down, up or sideways, leaves out sidebars and shows how it grows |
 | Preview card | Up to three new captures in the corner, for 10 seconds each |
 | Screen recording | Area, window or display to MP4, with the computer's sound, the microphone or both; pause; made for hours, with a reminder that it still runs |
+| Trimming | The start and end of a finished recording, saved as a new MP4 or as a GIF |
+| Hiding | One button covers email addresses, card, phone and social security numbers, passwords and keys; each cover can be taken away |
 | Annotate | Arrow, box, circle, line, text, numbered steps, freehand, highlight, spotlight, pixelate, blur, crop, undo/redo |
 | OCR and QR | Select an area, text goes to the clipboard |
 | Pin | Screenshot floats above other windows |
@@ -41,7 +43,7 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 | Output | Copy, save to a chosen folder, PNG or JPEG, drag into another app; from the card, the editor, or straight away |
 | Settings | Hotkeys, what happens after a capture, save folder, format, how long recent captures stay, launch at login |
 
-**Not in version 1:** trimming or GIFs of recordings, cloud upload, accounts, gradient backgrounds, object removal, mobile.
+**Not in version 1:** playing recordings, cloud upload, accounts, gradient backgrounds, object removal, mobile.
 
 ## Where each piece comes from
 
@@ -60,6 +62,8 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 | Image clipboard | NSPasteboard | PNG and a bitmap | X11 selection, served by Kliq while it runs |
 | Dialogs | NSSavePanel | IFileDialog | FileChooser portal |
 | Text recognition | Vision | Windows.Media.Ocr | Tesseract, installed by the user |
+| Trimming | AVFoundation and VideoToolbox | Media Foundation | GStreamer's commands, installed by the user |
+| GIF | `native/gif.c` on all three | | |
 | Launch at login | SMAppService | Run key in the registry | Autostart file |
 | Package | DMG | Zip | tar.gz with an install script |
 
@@ -122,6 +126,22 @@ Decisions:
 - Without the editor, a capture that can't be copied or saved opens in it, so nothing is lost.
 - The toolkit allows 16 windows, so Kliq asks you to close a screenshot when it runs out.
 
+**Hiding**
+- Covers are solid. Digits under a blur or coarse pixels can be worked out by trying them all, so text already under one gets a cover too. A cover replaces the pixels before any other effect runs.
+- Whole words are covered, never parts, and each place read is first grown to the ink around it: Vision's own places cut up to 12 pixels off many words.
+- Git hashes, checksums, UUIDs, file paths and random parts of web addresses stay visible unless a label such as "API key:" stands before them. So does an unlabelled number of ten digits. Cards need a right check digit or four groups of four.
+- For this the picture is read in overlapping parts and small text twice, because Vision reads nothing in a very tall picture as a whole. "Copy text" still reads it whole.
+- The message counts what was hidden and always says to look again; it never says that this was all.
+- One picture is read at a time. A cover the user took away comes back when the button is pressed again.
+
+**Trimming**
+- Nothing cut off may be in the new file, not even behind an edit list. So on macOS the pictures from the start to the first key frame are encoded again and the rest copied, and the sound is always encoded again from exactly its samples. Windows and Linux encode everything again.
+- Save never touches the original and never overwrites: `… trimmed.mp4`, then `… trimmed 2.mp4`; a GIF is `….gif`. An unfinished file is called `.Kliq ….mp4.part`, also for a GIF, so that the clean-up before a recording finds what a crash left; it runs only while nothing is being saved.
+- The shortest part is half a second. Save is dimmed until something is cut; a GIF can be made of the whole recording.
+- There is no playback. Clicking the film strip shows a moment.
+- GIFs: 15 pictures a second and 960 pixels at most, without options. `native/gif.c` writes only what changed, compares with what the viewer has on screen so that nothing smears, and keeps flat colours exact. Times are whole hundredths of a second, so 15 becomes 14.3. No size is promised, because it depends on how much moves; parts of 30 seconds or more get a hint.
+- Clicks on Cancel in the first half second count for nothing: the second half of a double click on Save would land there.
+
 **Recent captures**
 - Each is the untouched picture and a small file with its marks and crop, in a folder only the user can read. That includes what was blurred or cut off, so README.md says so.
 - 20 at most, for a week unless Settings says a day, a month or not at all. A shorter time deletes only when Settings closes, so a wrong click does no harm.
@@ -171,8 +191,13 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | Quitting, or closing the recorded window | The recording is complete |
 | Colors in a recording | Off by at most 3 of 255 in 24 flat patches |
 | Kliq's bar, reminder and menu bar timer in a recording of the whole display | Not there |
+| Hiding | A made-up page with six private details, read by Vision in the running app: all covered, no ink left, 0.18 s. Over 3,000 made-up secrets in generated pictures of many fonts and sizes: 98 to 100% read well enough to be found. 2880 × 1800: about 0.5 s; a dense capture 20,000 rows tall: 20 s |
+| False finds | About 38,000 lines of documentation and code: 5, before the last small changes to the rules |
+| Trimming | A 4.5 s recording made by Kliq, cut to 2 s: exactly the pictures of that part and 2,000 ms long. On generated recordings the cut is exact to the picture, sound included |
+| Trimming, speed | 58 s of 1440p in about 1 s; an hour in 32 s with memory level at 45 MB; a picture while dragging in 5 to 6 ms at 1440p, 35 ms in 4K |
+| GIF | 10 s of a mostly still editor 0.6 MB, of full-screen video 20 MB: smaller than every ffmpeg setting tried, at about the same quality. 60 s of video take 14 s |
 | Auto-scroll | On a real page in Chrome on which one line goes sideways: found by itself and followed to its end, 1,800 to 3,568 columns. On a long page with a fixed header and sidebar: to the end, 8,262 rows |
-| Tests | 141 pass (73 in `core`, 68 in `app`), and `tests/mix_test.c` for the mixer; `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
+| Tests | 210 pass (108 in `core`, 102 in `app`), and the programs in `tests/` for the mixer, the GIF writer, trimming and reading words; `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
 | Disk image | 2.3 MB |
 
 - One later run opened its first overlay in 119 ms, with a video playing and right after a new build; the middle was 47 ms.
@@ -220,7 +245,7 @@ It found four faults that compiling could not: the build script stopped on Blood
 **Yes, keep it.** The parts that could have ruled it out all work on macOS: the overlay, its speed, exact export and floating windows. The app is small and one codebase covers three systems.
 
 The costs seen so far:
-- The system parts are C and Objective-C, about 5,300 lines. They sit behind one plain C interface that another language could reuse.
+- The system parts are C and Objective-C, about 10100 lines. They sit behind one plain C interface that another language could reuse.
 - The toolkit has gaps to work around: no crosshair pointer, 16 windows, and windows that need an explicit redraw after background work.
 - Few people know Blood, and it changes between releases, so the version stays pinned.
 
