@@ -152,6 +152,19 @@ size_t kliq_ocr_text(uint8_t *out, size_t cap);
 // The content of every QR code in the picture, one per line. Shared by all platforms (qr.c).
 size_t kliq_qr_read(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, uint8_t *out, size_t cap);
 
+// Scrolling other apps. Amounts and places are in a display's pixels; positive is onwards, which is
+// down and to the right.
+#define KLIQ_SCROLL_NEVER 0u  // this system can't
+#define KLIQ_SCROLL_ASK 1u    // the user has to allow it first
+#define KLIQ_SCROLL_READY 2u
+uint32_t kliq_scroll_access(void);
+// Shows the system's question, or its settings when it was asked before.
+void kliq_scroll_ask(void);
+// Puts the pointer at a place, since the system scrolls what is under it.
+void kliq_scroll_begin(uint32_t display, uint32_t x, uint32_t y);
+// Returns 0, and does nothing, when the pointer was moved away from that place.
+uint32_t kliq_scroll(int32_t dx, int32_t dy);
+
 // Window touches the UI toolkit has no call for. `title` names one of this app's windows.
 uint32_t kliq_window_overlay(const uint8_t *title, size_t len);
 void kliq_app_activate(void);

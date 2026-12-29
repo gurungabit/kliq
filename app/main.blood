@@ -17,10 +17,10 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
     0
 }
 
-/// The check asked for by `--check DIR [X,Y,W,H [display]]`; empty when there is none.
+/// The check asked for by `--check DIR [X,Y,W,H [display] [auto]]`; empty when there is none.
 priv fn check_of(args: Vec<str>) -> Vec<Check> {
     if args.len() < 2 || args[0] != "--check" { return [] }
-    let c = Check { dir: args[1].clone(), record_display: args.contains("display") }
+    let c = Check { dir: args[1].clone(), record_display: args.contains("display"), auto: args.contains("auto") }
     if args.len() > 2 {
         let n: Vec<f32> = []
         for part in args[2].split(",") { n.push((std.num.parse_u64(part) ?? 0).to_f32()) }

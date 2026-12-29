@@ -3,6 +3,7 @@
 // Kliq has its own X11 connection next to the toolkit's. One thread waits on it for hotkeys,
 // display changes and programs that paste what Kliq copied.
 #include "kliq_linux.h"
+#include <dlfcn.h>
 #include <glib.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -622,5 +623,65 @@ uint32_t kliq_drag_file(const uint8_t *path, size_t len) {
         return 0;
     }
     pthread_detach(thread);
+    return 1;
+}
+
+// Scrolling other apps, through the X server's test extension. Its library is on nearly every
+// desktop, but Kliq starts without it.
+
+typedef xcb_void_cookie_t (*FakeInput)(xcb_connection_t *, uint8_t, uint8_t, uint32_t, xcb_window_t, int16_t, int16_t, uint8_t);
+
+// Pixels the pointer may wander before the user is taken to want it back.
+#define POINTER_SLACK 60
+// What programs scroll for one turn of the wheel, more or less.
+#define NOTCH 100
+static int32_t g_scroll_x, g_scroll_y, g_left_x, g_left_y;
+
+static FakeInput fake_input(void) {
+    static bool looked;
+    static FakeInput found;
+    if (!looked) {
+        looked = true;
+        void *lib = dlopen("libxcb-xtest.so.0", RTLD_NOW | RTLD_LOCAL);
+        if (lib) found = (FakeInput)dlsym(lib, "xcb_test_fake_input");
+    }
+    return found;
+}
+
+uint32_t kliq_scroll_access(void) { return g_x && !kliq_linux_wayland() && fake_input() ? KLIQ_SCROLL_READY : KLIQ_SCROLL_NEVER; }
+void kliq_scroll_ask(void) {}
+
+void kliq_scroll_begin(uint32_t display, uint32_t x, uint32_t y) {
+    int32_t left, top;
+    uint32_t w, h;
+    if (!g_x || !kliq_linux_monitor(display, &left, &top, &w, &h)) return;
+    g_scroll_x = left + (int32_t)x;
+    g_scroll_y = top + (int32_t)y;
+    g_left_x = g_left_y = 0;
+    xcb_warp_pointer(g_x, XCB_NONE, g_screen->root, 0, 0, 0, 0, (int16_t)g_scroll_x, (int16_t)g_scroll_y);
+    xcb_flush(g_x);
+}
+
+// Turns the wheel for every whole notch in `left` and keeps the rest.
+static void turn_wheel(int32_t *left, uint8_t back, uint8_t on) {
+    while (abs(*left) >= NOTCH) {
+        uint8_t button = *left > 0 ? on : back;
+        fake_input()(g_x, XCB_BUTTON_PRESS, button, XCB_CURRENT_TIME, XCB_NONE, 0, 0, 0);
+        fake_input()(g_x, XCB_BUTTON_RELEASE, button, XCB_CURRENT_TIME, XCB_NONE, 0, 0, 0);
+        *left += *left > 0 ? -NOTCH : NOTCH;
+    }
+}
+
+uint32_t kliq_scroll(int32_t dx, int32_t dy) {
+    if (kliq_scroll_access() != KLIQ_SCROLL_READY) return 0;
+    xcb_query_pointer_reply_t *p = xcb_query_pointer_reply(g_x, xcb_query_pointer(g_x, g_screen->root), NULL);
+    bool here = p && abs(p->root_x - g_scroll_x) <= POINTER_SLACK && abs(p->root_y - g_scroll_y) <= POINTER_SLACK;
+    free(p);
+    if (!here) return 0;
+    g_left_x += dx;
+    g_left_y += dy;
+    turn_wheel(&g_left_y, 4, 5);
+    turn_wheel(&g_left_x, 6, 7);
+    xcb_flush(g_x);
     return 1;
 }

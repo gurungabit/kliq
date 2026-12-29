@@ -353,3 +353,57 @@ uint32_t kliq_drag_file(const uint8_t *path, size_t len) {
         return [w.contentView beginDraggingSessionWithItems:@[ item ] event:drag source:source] ? 1u : 0u;
     }
 }
+
+// Scrolling other apps
+
+// Points the pointer may wander before the user is taken to want it back.
+#define POINTER_SLACK 40.0
+static CGPoint g_scroll_at;
+static CGFloat g_scroll_scale = 1.0;
+
+uint32_t kliq_scroll_access(void) { return AXIsProcessTrusted() ? KLIQ_SCROLL_READY : KLIQ_SCROLL_ASK; }
+
+void kliq_scroll_ask(void) {
+    @autoreleasepool {
+        static bool asked;
+        if (!asked) {
+            asked = true;
+            // Also puts Kliq on the list in System Settings.
+            (void)AXIsProcessTrustedWithOptions((__bridge CFDictionaryRef)@{ (__bridge NSString *)kAXTrustedCheckOptionPrompt : @YES });
+            return;
+        }
+        [NSWorkspace.sharedWorkspace openURL:[NSURL URLWithString:
+            @"x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"]];
+    }
+}
+
+void kliq_scroll_begin(uint32_t display, uint32_t x, uint32_t y) {
+    CGRect b = CGDisplayBounds(display);
+    if (b.size.width <= 0) return;
+    CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display);
+    if (mode) {
+        g_scroll_scale = MAX((CGFloat)CGDisplayModeGetPixelWidth(mode) / MAX((CGFloat)CGDisplayModeGetWidth(mode), 1.0), 1.0);
+        CGDisplayModeRelease(mode);
+    }
+    g_scroll_at = CGPointMake(b.origin.x + x / g_scroll_scale, b.origin.y + y / g_scroll_scale);
+    CGWarpMouseCursorPosition(g_scroll_at);
+    // Without this the mouse stays stuck for a moment after a jump.
+    CGAssociateMouseAndMouseCursorPosition(true);
+}
+
+uint32_t kliq_scroll(int32_t dx, int32_t dy) {
+    CGEventRef here = CGEventCreate(NULL);
+    if (!here) return 0;
+    CGPoint p = CGEventGetLocation(here);
+    CFRelease(here);
+    if (hypot(p.x - g_scroll_at.x, p.y - g_scroll_at.y) > POINTER_SLACK) return 0;
+    // The wheel's positive direction is back.
+    CGEventRef turn = CGEventCreateScrollWheelEvent(NULL, kCGScrollEventUnitPixel, 2,
+        -(int32_t)lround(dy / g_scroll_scale), -(int32_t)lround(dx / g_scroll_scale));
+    if (!turn) return 0;
+    // A key that is still down, such as Command, would turn scrolling into zooming.
+    CGEventSetFlags(turn, 0);
+    CGEventPost(kCGHIDEventTap, turn);
+    CFRelease(turn);
+    return 1;
+}

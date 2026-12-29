@@ -84,8 +84,8 @@ priv fn upload_all(mut s: App, mut win: ui.Window) needs { ui.WindowHost } {
         s.shelf[i].texture = id
     }
     if !s.scrolling.is_empty() {
-        let room = strip_room(points_of(s.scrolling[0].at, s.scrolling[0].display))
-        let small = s.scrolling[0].stitcher.glance((room.w * 2.0).to_u64(), (room.h * 2.0).to_u64())
+        let room = strip_room(points_of(s.scrolling[0].at, s.scrolling[0].display), s.scrolling[0].track.sideways())
+        let small = s.scrolling[0].track.glance((room.w * 2.0).to_u64(), (room.h * 2.0).to_u64())
         let id = win.upload_image(small.rgba, small.w, small.h)
         s.scrolling[0].glance = id
         s.scrolling[0].glance_size = ui.Size { w: small.w.to_f32() / 2.0, h: small.h.to_f32() / 2.0 }
@@ -185,14 +185,27 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
     s.panel.allowed = false
     s.panel.problem = "⇧⌘2 is already used for “Capture area”."
     save(dir, "settings-permission", mut s, .Settings, settings_size(s.panel))
-    s.scrolling.push(Scrolling { display: DEMO, at: box(200, 200, 900, 700), stitcher: kliq_core.Stitcher.new(sample_page(900, 700)) })
+    s.scrolling.push(Scrolling { display: DEMO, at: box(200, 200, 900, 700), track: kliq_core.Track.new(sample_page(900, 700)), access: .Ready })
     save(dir, "scrolling", mut s, .Banner, BANNER)
     let area = points_of(s.scrolling[0].at, DEMO)
-    save(dir, "strip-start", mut s, .Strip, strip_size(area))
-    s.scrolling[0].stitcher = kliq_core.Stitcher.new(tall_page())
-    save(dir, "strip", mut s, .Strip, strip_size(area))
+    save(dir, "strip-start", mut s, .Strip, strip_size(area, false))
+    s.scrolling[0].track = kliq_core.Track.new(tall_page())
+    save(dir, "strip", mut s, .Strip, strip_size(area, false))
+    s.scrolling[0].auto = true
+    save(dir, "scrolling-auto", mut s, .Banner, BANNER)
+    s.scrolling[0].auto = false
+    s.scrolling[0].asked = true
+    save(dir, "scrolling-asked", mut s, .Banner, BANNER)
+    s.scrolling[0].asked = false
     s.scrolling[0].lost = true
     save(dir, "scrolling-lost", mut s, .Banner, BANNER)
+    s.scrolling[0].lost = false
+    let wide = tall_page().turned()
+    for x in 0..9u64 {
+        let f = wide.crop(box(x * 120, 0, 1800, 700))
+        if x == 0 { s.scrolling[0].track = kliq_core.Track.new(move f) } else { s.scrolling[0].push(move f) }
+    }
+    save(dir, "strip-across", mut s, .Strip, strip_size(area, true))
     s.scrolling.clear()
     s.settings.record_sound = true
     s.recording = [Recording.new(DEMO, .Area, box(200, 200, 3456, 2234), 7)]

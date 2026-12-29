@@ -1,0 +1,102 @@
+/// Joins the frames of a page that scrolls up, down or sideways. Which of them it is shows in the
+/// first moves.
+namespace kliq_core
+
+/// The image mirrored along its diagonal, so its columns become rows. Twice gives it back.
+pub fn Raster.turned(r: Raster) -> Raster {
+    let out: Vec<u8> = Vec.filled(r.rgba.len(), 0u8)
+    let y0: u64 = 0
+    // In small squares, or every pixel would wait for memory.
+    while y0 < r.h {
+        let y1 = std.num.min(y0 + SQUARE, r.h)
+        let x0: u64 = 0
+        while x0 < r.w {
+            let x1 = std.num.min(x0 + SQUARE, r.w)
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = (y * r.w + x) * PX
+                    let j = (x * r.h + y) * PX
+                    out[j] = r.rgba[i]
+                    out[j + 1] = r.rgba[i + 1]
+                    out[j + 2] = r.rgba[i + 2]
+                    out[j + 3] = r.rgba[i + 3]
+                }
+            }
+            x0 = x1
+        }
+        y0 = y1
+    }
+    Raster { w: r.h, h: r.w, rgba: move out }
+}
+
+priv const SQUARE: u64 = 32
+
+pub struct Track {
+    priv down: Stitcher
+    /// The same frames turned; empty once the page turned out to go up and down.
+    priv side: Vec<Stitcher>
+    priv settled: bool = false
+}
+
+/// The direction is settled when the picture grew by this part of a view.
+priv const SETTLES: u64 = 4
+
+pub fn Track.new(move first: Raster) -> Track {
+    let turned = Stitcher.new(first.turned())
+    Track { down: Stitcher.new(move first), side: [move turned] }
+}
+
+priv fn Stitcher.grown(s: Stitcher) -> u64 { s.picture.h - s.h }
+
+/// Whether what moved reaches over at least half of the view, unlike a carousel on a page.
+priv fn Stitcher.moves_most(s: Stitcher) -> bool {
+    let (first, last) = (s.w, 0u64)
+    for x in 0..s.w {
+        if s.moves[x] == 0 || s.moves[x] * 4 <= s.stands[x] { continue }
+        first = std.num.min(first, x)
+        last = x + 1
+    }
+    last > first && (last - first) * 2 >= s.w
+}
+
+pub fn Track.sideways(t: Track) -> bool {
+    if t.side.is_empty() { return false }
+    t.settled || (t.side[0].grown() > t.down.grown() * 2 && t.side[0].moves_most())
+}
+
+pub fn Track.push(mut t: Track, move frame: Raster) -> Joined {
+    if t.settled { return if t.side.is_empty() { t.down.push(move frame) } else { t.side[0].push(frame.turned()) } }
+    let turned = frame.turned()
+    let down = t.down.push(move frame)
+    let side = t.side[0].push(move turned)
+    let (a, b) = (t.down.grown(), t.side[0].grown())
+    if a * SETTLES >= t.down.h && a >= b * 2 {
+        t.settled = true
+        t.side.clear()
+        return down
+    }
+    if b * SETTLES >= t.side[0].h && b > a * 2 {
+        t.settled = true
+        if !t.side[0].moves_most() { t.side.clear() }
+    }
+    if t.sideways() { side } else { down }
+}
+
+/// Pixels along the way the page goes: of the whole picture, and before the view.
+pub fn Track.length(t: Track) -> u64 { if t.sideways() { t.side[0].picture.h } else { t.down.picture.h } }
+pub fn Track.place(t: Track) -> u64 { if t.sideways() { t.side[0].at } else { t.down.at } }
+
+/// Whether the picture is larger than one view.
+pub fn Track.grown(t: Track) -> bool { if t.sideways() { t.side[0].grown() > 0 } else { t.down.grown() > 0 } }
+
+/// The whole picture, without the parts beside the page that stood still.
+pub fn Track.finish(t: Track) -> Raster { if t.sideways() { t.side[0].finish().turned() } else { t.down.finish() } }
+
+/// A small copy that fits in `w` by `h`: all of the picture, or what is around the present place.
+pub fn Track.glance(t: Track, w: u64, h: u64) -> Raster {
+    if !t.sideways() { return t.down.glance(w, h) }
+    // Two views next to each other, or a flat strip would show nothing.
+    let s = t.side[0]
+    let flat = std.num.clamp(s.w * w / (s.h * 2), 1, h)
+    s.glance(flat, w).turned()
+}

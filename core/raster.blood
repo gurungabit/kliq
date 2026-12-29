@@ -64,6 +64,15 @@ pub fn Raster.crop(r: Raster, at: PxRect) -> Raster {
     Raster { w: c.w, h: c.h, rgba: move out }
 }
 
+/// Copies `part`, which must fit, to `x`, `y`.
+pub fn Raster.put(mut r: Raster, x: u64, y: u64, part: Raster) {
+    for row in 0..part.h {
+        let to = ((y + row) * r.w + x) * PX
+        let from = row * part.w * PX
+        for i in 0..part.w * PX { r.rgba[to + i] = part.rgba[from + i] }
+    }
+}
+
 /// A made-up screenshot in which neighbouring pixels differ, so a shifted, scaled or blurred copy
 /// never compares equal. Every one of the 256 levels appears in each channel.
 pub fn test_card(w: u64, h: u64) -> Raster {

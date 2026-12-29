@@ -65,6 +65,8 @@ pub enum Job {
     Tidy
     WatchScroll
     FinishScroll
+    /// Starts or pauses scrolling by itself.
+    AutoScroll
     /// Adds the capture on this card to the recent ones and starts its time.
     KeepCard { id: u32 }
     TimeCard { id: u32, for_ns: u64 }
@@ -232,7 +234,8 @@ pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
         let d = s.scrolling[0].display
         hud(mut sh, .Banner, "Kliq scrolling capture", d, beside(points_of(s.scrolling[0].at, d), d, BANNER), BANNER, false)
         let area = points_of(s.scrolling[0].at, d)
-        if strip_at(area, d, !is_linux()) is .Some(at) { hud(mut sh, .Strip, "Kliq scrolling preview", d, at, strip_size(area), true) }
+        let size = strip_size(area, s.scrolling[0].track.sideways())
+        if strip_at(area, d, size, !is_linux()) is .Some(at) { hud(mut sh, .Strip, "Kliq scrolling preview", d, at, size, true) }
         sh.every("scroll", std.time.millis(30), .ScrollTick)
     }
     if !s.recording.is_empty() && !(s.recording[0].phase is .Ready) { sh.every("record", std.time.millis(500), .RecordTick) }
@@ -330,6 +333,7 @@ pub fn update(mut s: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Scroll { m: choice } => match choice {
             .Done => s.jobs.push(.FinishScroll)
             .Cancel => s.scrolling.clear()
+            .Auto => s.jobs.push(.AutoScroll)
         }
         .ScrollTick => s.jobs.push(.WatchScroll)
         .WholeDisplay => if s.overlay.is_open() { s.jobs.push(.Take { picked: s.overlay.whole_display() }) }

@@ -1,0 +1,99 @@
+namespace kliq
+
+priv const DEMO_FOR_SCROLL: kliq_native.Display = kliq_native.Display { id: 1, flags: 3, w: 1280.0, h: 800.0, scale: 1.0, px_w: 1280, px_h: 800 }
+
+/// Rows that each look different, with blank ones between groups.
+priv fn long_page(w: u64, h: u64) -> kliq_core.Raster {
+    let r = kliq_core.Raster.filled(w, h, 0xffffffff)
+    for y in 0..h {
+        if (y / 12) % 3 == 2 { continue }
+        for x in 0..w { if ((x * 31 + y * 17 + (y * y) % 97) % 11) < 4 { r.set(x, y, 0x202020ff) } }
+    }
+    r
+}
+
+/// Lets Kliq scroll by itself over `src` until it has enough, as a window that shows `w` by `h` of
+/// it would. The page jumps down by `jump` once.
+priv fn ride(src: kliq_core.Raster, w: u64, h: u64, jump: u64) -> (Scrolling, Steer, u64, u64) {
+    let s = Scrolling { display: DEMO_FOR_SCROLL, at: kliq_core.PxRect { x: 0, y: 0, w, h }, track: kliq_core.Track.new(src.crop(kliq_core.PxRect { x: 0, y: 0, w, h })), access: .Ready }
+    s.start_auto()
+    let (x, y) = (0u64, 0u64)
+    for frame in 0..3000u64 {
+        s.push(src.crop(kliq_core.PxRect { x, y, w, h }))
+        let next = s.steer()
+        match next {
+            .Wait => if !s.auto { return (move s, next, x, y) }
+            .By { x: dx, y: dy } => {
+                x = std.num.min(std.num.max(x.to_i64() + dx.to_i64(), 0).to_u64(), src.w - w)
+                y = std.num.min(std.num.max(y.to_i64() + dy.to_i64(), 0).to_u64(), src.h - h)
+            }
+            .End | .Stuck => return (move s, next, x, y)
+        }
+        if jump > 0 && frame == 12 { y = std.num.min(y + jump, src.h - h) }
+    }
+    (move s, .Wait, x, y)
+}
+
+test "Kliq scrolls to the end of a page and stops there" {
+    let src = long_page(200, 1500)
+    let (s, last, _, y) = ride(src, 200, 240, 0)
+    assert last is .End && y == 1260
+    assert s.track.finish() == src
+}
+
+test "a page that only goes sideways is followed that way" {
+    let src = long_page(240, 1500).turned()
+    let (s, last, x, _) = ride(src, 200, 240, 0)
+    assert last is .End && x == 1300
+    assert s.track.sideways() && s.track.finish() == src
+}
+
+test "after a jump Kliq goes back to the place it knows and leaves nothing out" {
+    let src = long_page(200, 1500)
+    let (s, last, _, _) = ride(src, 200, 240, 300)
+    assert last is .End
+    assert s.track.finish() == src
+}
+
+test "an area in which nothing scrolls says so" {
+    let src = long_page(200, 240)
+    let (s, last, _, _) = ride(src, 200, 240, 0)
+    assert last is .Stuck
+    assert s.track.length() == 240
+}
+
+test "Kliq gives up looking for its place and waits for the user" {
+    let src = long_page(200, 1500)
+    let s = Scrolling { display: DEMO_FOR_SCROLL, at: kliq_core.PxRect { x: 0, y: 0, w: 200, h: 240 }, track: kliq_core.Track.new(src.crop(kliq_core.PxRect { x: 0, y: 0, w: 200, h: 240 })) }
+    s.start_auto()
+    let back: u64 = 0
+    for _ in 0..200u64 {
+        if !s.auto { break }
+        s.push(src.crop(kliq_core.PxRect { x: 0, y: 900, w: 200, h: 240 }))
+        if s.steer() is .By { y, .. } && y < 0 { back += 1 }
+    }
+    assert !s.auto && back > 20 && back < 100
+}
+
+test "pieces cover a picture once" {
+    for (w, h) in [(10u64, 10u64), (100, 7), (7, 100), (33, 34)] {
+        let seen: Vec<u8> = Vec.filled(w * h, 0u8)
+        for at in tiles_of(w, h, 16) {
+            assert at.w <= 16 && at.h <= 16
+            for y in at.y..at.y + at.h { for x in at.x..at.x + at.w { seen[y * w + x] += 1 } }
+        }
+        for n in seen { assert n == 1 }
+    }
+}
+
+test "a very wide picture opens at its left at a readable size" {
+    let e = Editor.new(1, kliq_core.Raster.filled(9000, 700, 0x336699ff), DEMO_FOR_SCROLL)
+    e.update(.Room { size: ui.Size { w: 900.0, h: 600.0 } })
+    assert e.zoom > 0.6
+    let g = e.placing()
+    assert g.x >= 0.0 && g.x < 60.0
+    // A normal wide window still shows as a whole.
+    let n = Editor.new(1, kliq_core.Raster.filled(2000, 900, 0x336699ff), DEMO_FOR_SCROLL)
+    n.update(.Room { size: ui.Size { w: 900.0, h: 600.0 } })
+    assert n.zoom * 2000.0 <= 900.0
+}

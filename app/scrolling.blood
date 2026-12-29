@@ -1,11 +1,11 @@
-/// Scrolling capture: the user scrolls, Kliq watches one area and joins the frames.
+/// Scrolling capture: the user or Kliq scrolls, and Kliq watches one area and joins the frames.
 namespace kliq
 
 pub struct Scrolling {
     pub display: kliq_native.Display
     /// The watched area in that display's pixels.
     pub at: kliq_core.PxRect
-    pub stitcher: kliq_core.Stitcher
+    pub track: kliq_core.Track
     /// Frames in a row that didn't fit.
     pub misses: u64 = 0
     /// Enough of them to say so: scrolled too fast, or only a wild video is in view.
@@ -17,6 +17,18 @@ pub struct Scrolling {
     pub wait: u64 = 0
     /// The picture changed since that one.
     pub fresh: bool = true
+    /// Whether Kliq may scroll by itself here.
+    pub access: kliq_native.ScrollAccess = kliq_native.ScrollAccess.Never
+    /// The user has just been asked to allow it.
+    pub asked: bool = false
+    /// Kliq scrolls: whether it moved the page yet, and whether it tries sideways.
+    pub auto: bool = false
+    pub moved: bool = false
+    pub across: bool = false
+    /// Frames in a row in which the page stood still, and where it stood.
+    pub idle: u64 = 0
+    pub length: u64 = 0
+    pub place: u64 = 0
 }
 
 /// About a quarter of a second; a single miss is made up for by the next frame.
@@ -27,18 +39,81 @@ priv const MAX_ROWS: u64 = 60000
 
 pub fn Scrolling.push(mut s: Scrolling, move frame: kliq_core.Raster) {
     if s.full { return }
-    match s.stitcher.push(move frame) {
+    let before = s.track.length()
+    match s.track.push(move frame) {
         .Added { .. } | .Still => {
+            if s.track.length() != before { s.asked = false }
             s.fresh = true
             s.misses = 0
             s.lost = false
-            s.full = s.stitcher.picture.h >= MAX_ROWS
+            s.full = s.track.length() >= MAX_ROWS
         }
         .Lost => {
             s.misses += 1
             s.lost = s.misses >= MISSES
         }
     }
+}
+
+/// What to do next while Kliq scrolls by itself.
+@derive(Copy, Eq, Show)
+pub enum Steer {
+    Wait
+    /// Pixels to scroll on, sideways and down.
+    By { x: i32, y: i32 }
+    /// The end of the page.
+    End
+    /// Nothing here scrolls.
+    Stuck
+}
+
+/// Frames without a move after which the page has ended. Feeds need a moment to load more.
+priv const PATIENCE: u64 = 70
+/// Frames without a move after which a page that never moved is tried sideways.
+priv const FIRST_TRY: u64 = 20
+/// Frames without a match after which Kliq stops looking for its place.
+priv const GIVES_UP: u64 = 80
+/// Points a frame at most: about 800 a second, so that pictures on the page can load.
+priv const PACE: f32 = 26.0
+
+pub fn Scrolling.start_auto(mut s: Scrolling) {
+    s.auto = true
+    s.moved = false
+    s.across = false
+    s.idle = 0
+    s.length = s.track.length()
+    s.place = s.track.place()
+}
+
+/// Follows the frame that was just pushed. The next step waits for it, so a slow page or a slow
+/// computer only makes Kliq scroll slower.
+pub fn Scrolling.steer(mut s: Scrolling) -> Steer {
+    if s.full { return .End }
+    let across = s.track.sideways() || s.across
+    let view = if across { s.at.w } else { s.at.h }
+    let step = kliq_core.clamp_f(view.to_f32() / 12.0, 4.0, PACE * s.display.scale).to_i32()
+    if s.misses > 0 {
+        if s.misses >= GIVES_UP { s.auto = false }
+        // The page may still be on its way; after that, go back to what is known.
+        if s.misses < MISSES || !s.auto { return .Wait }
+        return if across { .By { x: 0 - step / 2, y: 0 } } else { .By { x: 0, y: 0 - step / 2 } }
+    }
+    if s.track.length() != s.length || s.track.place() != s.place {
+        s.length = s.track.length()
+        s.place = s.track.place()
+        s.moved = true
+        s.idle = 0
+    } else {
+        s.idle += 1
+    }
+    if s.idle >= PATIENCE || (!s.moved && s.idle >= FIRST_TRY) {
+        if s.moved || s.track.grown() { return .End }
+        if s.across { return .Stuck }
+        s.across = true
+        s.idle = 0
+        return .By { x: step, y: 0 }
+    }
+    if across { .By { x: step, y: 0 } } else { .By { x: 0, y: step } }
 }
 
 /// Pixels of a display as points on it.
@@ -48,7 +123,7 @@ pub fn points_of(at: kliq_core.PxRect, d: kliq_native.Display) -> kliq_core.Area
     kliq_core.Area { x: a.x / k, y: a.y / k, w: a.w / k, h: a.h / k }
 }
 
-pub const BANNER: ui.Size = ui.Size { w: 400.0, h: 48.0 }
+pub const BANNER: ui.Size = ui.Size { w: 460.0, h: 48.0 }
 
 /// Where a bar goes on the display: under the area, above it, or over its bottom edge.
 pub fn beside(a: kliq_core.Area, d: kliq_native.Display, bar: ui.Size) -> kliq_core.Pos {
@@ -60,16 +135,17 @@ pub fn beside(a: kliq_core.Area, d: kliq_native.Display, bar: ui.Size) -> kliq_c
 }
 
 @derive(Copy)
-pub enum ScrollMsg { Done, Cancel }
+pub enum ScrollMsg { Done, Cancel, Auto }
 
 pub fn draw_banner(s: Scrolling, mut v: ui.View<ScrollMsg>) {
     let style = capsule(mut v, 0.0)
     v.row("banner", ui.Box { h: .Fill, style, align: .Center, gap: 8.0, pad: ui.Insets { left: 20.0, right: 10.0 } }) { mut v =>
-        let say = if s.full { "Longest capture reached" } else if s.lost { "Scroll back a little" } else { "Scroll down slowly" }
-        let ink = if s.lost && !s.full { OVER.warning() } else { OVER.text() }
+        let say = if s.full { "Longest capture reached" } else if s.asked { "Allow Kliq, then press again" } else if s.auto { "Scrolling…" } else if s.lost { "Scroll back a little" } else { "Scroll slowly" }
+        let ink = if s.lost && !s.full && !s.auto && !s.asked { OVER.warning() } else { OVER.text() }
         v.text("say", say, text_style(mut v, 13.0, ink))
-        v.text("rows", "${s.stitcher.picture.h} px", text_style(mut v, 12.0, OVER.muted()))
+        if !s.asked { v.text("rows", "${s.track.length()} px", text_style(mut v, 12.0, OVER.muted())) }
         v.space()
+        if !(s.access is .Never) && !s.full { soft_button(mut v, OVER, "auto", if s.auto { "Pause" } else { "Auto-scroll" }, .Auto) }
         soft_button(mut v, OVER, "cancel", "Cancel", .Cancel)
         main_button(mut v, OVER, "done", "Done", .Done)
     }
@@ -87,18 +163,22 @@ priv const STRIP_PAD: f32 = 8.0
 /// A new picture every this many ticks is smooth enough.
 pub const STRIP_TICKS: u64 = 4
 
-pub fn strip_size(a: kliq_core.Area) -> ui.Size { ui.Size { w: STRIP_W, h: kliq_core.clamp_f(a.h, 160.0, 460.0).to_u64().to_f32() } }
+/// A page that goes sideways gets a wide and flat one.
+pub const STRIP_ACROSS: ui.Size = ui.Size { w: 300.0, h: 130.0 }
+
+pub fn strip_size(a: kliq_core.Area, across: bool) -> ui.Size {
+    if across { STRIP_ACROSS } else { ui.Size { w: STRIP_W, h: kliq_core.clamp_f(a.h, 160.0, 460.0).to_u64().to_f32() } }
+}
 
 /// The room for the picture inside the strip, in points.
-pub fn strip_room(a: kliq_core.Area) -> ui.Size {
-    let size = strip_size(a)
+pub fn strip_room(a: kliq_core.Area, across: bool) -> ui.Size {
+    let size = strip_size(a, across)
     ui.Size { w: size.w - STRIP_PAD * 2.0, h: size.h - STRIP_PAD * 2.0 }
 }
 
 /// Right of the area, or left of it. Without room beside it, inside its right edge if captures
 /// leave Kliq's windows out (`over`), and otherwise nowhere.
-pub fn strip_at(a: kliq_core.Area, d: kliq_native.Display, over: bool) -> Option<kliq_core.Pos> {
-    let size = strip_size(a)
+pub fn strip_at(a: kliq_core.Area, d: kliq_native.Display, size: ui.Size, over: bool) -> Option<kliq_core.Pos> {
     let y = kliq_core.clamp_f(a.y, 8.0, kliq_core.max_f(d.h - size.h - 8.0, 8.0))
     if a.right() + 14.0 + size.w <= d.w - 8.0 { return .Some(kliq_core.Pos.new(a.right() + 14.0, y)) }
     if a.x - 14.0 - size.w >= 8.0 { return .Some(kliq_core.Pos.new(a.x - 14.0 - size.w, y)) }
@@ -107,7 +187,7 @@ pub fn strip_at(a: kliq_core.Area, d: kliq_native.Display, over: bool) -> Option
 
 pub fn draw_strip(s: Scrolling, mut v: ui.View<ScrollMsg>) {
     let style = v.style(ui.Style { bg: .Some(ui.Color.srgb(28, 28, 30, 0.94)), radius: 14.0, border_w: 0.5, border: .Some(ui.Color.srgb(255, 255, 255, 0.16)), pad: ui.Insets.xy(STRIP_PAD, STRIP_PAD) })
-    v.stack("strip", ui.Box { h: .Fill, style }) { mut v =>
+    v.row("strip", ui.Box { h: .Fill, style, justify: .Center, align: if s.track.sideways() { .Center } else { .Start } }) { mut v =>
         if s.glance.is_none() { return }
         let clip = v.style(ui.Style { clip_children: true, radius: 7.0 })
         let size = s.glance_size

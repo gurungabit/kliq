@@ -21,7 +21,7 @@ Kliq lives in the menu bar or system tray. The shortcuts can be changed in Setti
 
 Escape cancels. A new capture waits on a small card in the corner of the screen for 10 seconds. Point at it to copy or save it, drag it into another app, or click it to open the editor, where you mark it up, then copy, save or pin it. In the editor, drag the picture button next to the tools to put it into another app. Under "After capture", Settings can also open the editor straight away, or copy or save without asking.
 
-**Scrolling capture:** pick an area or click a window, scroll, then press Done. A small preview beside it shows the picture grow. Sidebars that stand still are left out of the picture. A video taller than the area can show a seam.
+**Scrolling capture:** pick an area or click a window, scroll down, up or sideways, then press Done. Or press Auto-scroll: Kliq scrolls to the end of the page and finishes by itself. Move the pointer away to pause it; feeds without an end go on until you press Done. On macOS this needs Kliq turned on under System Settings > Privacy & Security > Accessibility, and Kliq asks for it the first time. A small preview beside it shows the picture grow. Sidebars that stand still are left out of the picture. A video taller than the area can show a seam.
 
 **Recent captures** in the menu holds the last 20 for a week and opens them with their marks still editable. They stay on this computer, in a folder only you can read, and include the original pixels under anything you blurred or cut off. Settings changes how long they stay or turns them off; turning them off deletes them.
 
@@ -93,7 +93,7 @@ Start-Process -Wait build\windows\Kliq\Kliq.exe -ArgumentList '--check','C:/Temp
 Get-Content C:\Temp\kliq-check\report.txt
 ```
 
-To check scrolling and recording as well, add an area of the first display as `X,Y,W,H` in points, with something in it that scrolls slowly by itself. It keeps a 4-second video of that area; with `display` after it, also one of the whole screen, which shows whatever is on it.
+To check scrolling and recording as well, add an area of the first display as `X,Y,W,H` in points, with something in it that scrolls slowly by itself. It keeps a 4-second video of that area; with `display` after it, also one of the whole screen, which shows whatever is on it. With `auto` after it, Kliq scrolls what is in the area itself.
 
 Then try by hand what it can't press or see: the shortcuts, Escape, the tray menu, both dialogs, dragging a pin, a second display with another scale, and unplugging a display.
 

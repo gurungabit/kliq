@@ -1,0 +1,96 @@
+namespace kliq_core
+
+/// A wide sheet: every column has its own pattern, with blank gaps between groups of them.
+priv fn sheet(w: u64, h: u64) -> Raster {
+    let r = Raster.filled(w, h, 0xffffffff)
+    for y in 0..h {
+        for x in 0..w { if (x / 12) % 3 != 2 && ((y * 31 + x * 17 + (x * x) % 97) % 11) < 4 { r.set(x, y, 0x202020ff) } }
+    }
+    r
+}
+
+priv fn window(src: Raster, x: u64, y: u64) -> Raster { src.crop(PxRect { x, y, w: 300, h: 200 }) }
+
+test "turning an image twice gives it back" {
+    for (w, h) in [(1u64, 1u64), (70, 33), (32, 65), (5, 200)] {
+        let r = test_card(w, h)
+        let t = r.turned()
+        assert t.w == h && t.h == w && t.at(h - 1, 0) == r.at(0, h - 1)
+        assert t.turned() == r
+    }
+}
+
+test "a page that goes sideways is joined sideways" {
+    let src = sheet(1400, 200)
+    let t = Track.new(window(src, 0, 0))
+    let x: u64 = 0
+    for step in [3u64, 9, 20, 40, 70, 90, 60, 110, 8, 80] {
+        x += step
+        assert t.push(window(src, x, 0)) == .Added { rows: step }
+        assert t.sideways() && t.length() == x + 300 && t.place() == x
+    }
+    assert t.finish() == src.crop(PxRect { x: 0, y: 0, w: x + 300, h: 200 })
+    // Back over it, and then further than the start of the capture.
+    assert t.push(window(src, x - 50, 0)) is .Still
+    assert t.place() == x - 50
+}
+
+test "a page that goes down is not taken for one that goes sideways" {
+    let src = sheet(200, 1400).turned().turned()
+    let tall = sheet(1400, 300).turned()
+    for picture in [move src, move tall] {
+        let t = Track.new(picture.crop(PxRect { x: 0, y: 0, w: picture.w, h: 200 }))
+        for y in [6u64, 20, 45, 90, 150, 240] {
+            let _ = t.push(picture.crop(PxRect { x: 0, y, w: picture.w, h: 200 }))
+            assert !t.sideways()
+        }
+    }
+}
+
+/// The sheet under a bar that stays.
+priv fn barred(src: Raster, x: u64) -> Raster {
+    let f = window(src, x, 0)
+    f.fill_rect(PxRect { x: 0, y: 0, w: 300, h: 40 }, 0xeeeeeeff)
+    for i in 0..20u64 { f.fill_rect(PxRect { x: 6 + i * 14, y: 10 + i % 3, w: 5 + i % 4, h: 18 }, 0x334455ff) }
+    f
+}
+
+/// The page at `y`, with part of the sheet from `x` on in its rows 60 to 120.
+priv fn slides(page: Raster, src: Raster, x: u64, y: u64) -> Raster {
+    let f = page.crop(PxRect { x: 0, y, w: 300, h: 200 })
+    for row in 0..60u64 {
+        if 60 + row < y { continue }
+        for c in 0..300u64 { f.set(c, 60 + row - y, src.at(x + c, row)) }
+    }
+    f
+}
+
+test "a bar above a page that goes sideways is left out" {
+    let src = sheet(1400, 200)
+    let t = Track.new(barred(src, 0))
+    for x in [10u64, 25, 50, 90, 140, 200, 270] { assert t.push(barred(src, x)) is .Added { .. } }
+    let done = t.finish()
+    assert done.w == 570 && done.h >= 150 && done.h <= 169
+    let whole = src.crop(PxRect { x: 0, y: 200 - 150, w: 570, h: 150 })
+    assert done.crop(PxRect { x: 0, y: done.h - 150, w: 570, h: 150 }) == whole
+}
+
+test "a carousel on a page that stands still changes nothing about the direction" {
+    let src = sheet(1400, 200)
+    let page = sheet(1400, 300).turned()
+    let t = Track.new(slides(page, src, 0, 0))
+    for x in 1..10u64 { let _ = t.push(slides(page, src, x * 25, 0)) }
+    assert !t.sideways()
+    let length = t.length()
+    for y in [70u64, 100, 140, 190] { assert t.push(slides(page, src, 250, y)) is .Added { .. } }
+    assert !t.sideways() && t.length() == length + 190
+}
+
+test "the glance of a sideways page is wide and stays inside its room" {
+    let src = sheet(1400, 200)
+    let t = Track.new(window(src, 0, 0))
+    for x in [30u64, 80, 150, 230, 320, 420, 520, 620] { let _ = t.push(window(src, x, 0)) }
+    let g = t.glance(160, 400)
+    assert g.w >= 157 && g.w <= 160 && g.h > 30 && g.h < 80
+    assert Track.new(window(src, 0, 0)).glance(160, 400).w <= 160
+}

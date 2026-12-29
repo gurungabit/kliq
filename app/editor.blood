@@ -163,6 +163,9 @@ priv const MARGIN: f32 = 24.0
 /// How much larger a picture must get at full width before it is worth scrolling.
 priv const TALL: f32 = 1.6
 
+/// How much wider than high a picture must be to start at its left at full height.
+priv const BROAD: f32 = 3.0
+
 /// The strip at the bottom of the stage that the floating tools take.
 pub const DOCK_SPACE: f32 = 64.0
 
@@ -175,16 +178,19 @@ priv fn Editor.free(e: Editor) -> ui.Size {
 }
 
 /// Shows the whole picture. One much taller than the window, such as a scrolling capture, would be
-/// a thin strip, so it gets its full width and starts at the top.
+/// a thin strip, so it gets its full width and starts at the top; a very wide one gets its full
+/// height and starts at the left.
 pub fn Editor.fit(mut e: Editor) {
     let c = kliq_core.Area.of_px(e.doc.crop)
     let free = e.free()
     let most = 1.0 / e.scale
     let whole = kliq_core.fit_scale(c.w, c.h, free.w, free.h, most)
     let wide = kliq_core.fit_scale(c.w, 1.0, free.w, free.h, most)
+    let high = kliq_core.fit_scale(1.0, c.h, free.w, free.h, most)
     let tall = c.h > c.w && wide > whole * TALL
-    e.zoom = if tall { wide } else { whole }
-    e.center = if tall { kliq_core.Pos.new(c.center().x, c.y) } else { c.center() }
+    let broad = c.w > c.h && high > whole * TALL && c.w > c.h * BROAD
+    e.zoom = if tall { wide } else if broad { high } else { whole }
+    e.center = if tall { kliq_core.Pos.new(c.center().x, c.y) } else if broad { kliq_core.Pos.new(c.x, c.center().y) } else { c.center() }
     e.keep_in_view()
     e.fitted = true
 }

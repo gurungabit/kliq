@@ -10,28 +10,39 @@ pub enum ExportError {
     Encoding
 }
 
-/// Tallest strip drawn at once; taller pictures are drawn strip by strip and joined.
-priv const STRIP: u64 = 8192
+/// Largest side of a piece drawn at once; larger pictures are drawn piece by piece and joined.
+priv const PIECE: u64 = 8192
+
+/// The pieces of at most `most` by `most` pixels that make up an image, row by row.
+pub fn tiles_of(w: u64, h: u64, most: u64) -> Vec<kliq_core.PxRect> {
+    let out: Vec<kliq_core.PxRect> = []
+    let y: u64 = 0
+    while y < h {
+        let x: u64 = 0
+        while x < w {
+            out.push(kliq_core.PxRect { x, y, w: std.num.min(most, w - x), h: std.num.min(most, h - y) })
+            x += most
+        }
+        y += most
+    }
+    out
+}
 
 /// The cropped picture with everything drawn on it, at full resolution. Without drawings the
 /// pixels are copied and never pass through the GPU.
 pub fn flatten(doc: kliq_core.Document) -> kliq_core.Raster needs { ui.WindowHost } fails { ExportError } {
     let base = doc.base().crop(doc.crop)
     if !doc.has_drawings() { return base }
-    let out: Vec<u8> = Vec.with_capacity(base.rgba.len())
-    let y: u64 = 0
-    while y < base.h {
-        let h = std.num.min(STRIP, base.h - y)
-        let strip = base.crop(kliq_core.PxRect { x: 0, y, w: base.w, h })
-        let g = Placing { zoom: 1.0, x: 0.0 - doc.crop.x.to_f32(), y: 0.0 - (doc.crop.y + y).to_f32() }
-        let drawn = try draw_over(strip, doc.marks, g)
+    let out = kliq_core.Raster { w: base.w, h: base.h, rgba: Vec.filled(base.rgba.len(), 0u8) }
+    for at in tiles_of(base.w, base.h, PIECE) {
+        let g = Placing { zoom: 1.0, x: 0.0 - (doc.crop.x + at.x).to_f32(), y: 0.0 - (doc.crop.y + at.y).to_f32() }
+        let drawn = try draw_over(base.crop(at), doc.marks, g)
         match move drawn {
-            .Ok(r) => out.push_bytes(r.rgba)
+            .Ok(r) => out.put(at.x, at.y, r)
             .Err(_) => fail .Drawing
         }
-        y += h
     }
-    kliq_core.Raster { w: base.w, h: base.h, rgba: move out }
+    out
 }
 
 priv fn draw_over(base: kliq_core.Raster, marks: Vec<kliq_core.Mark>, g: Placing) -> kliq_core.Raster needs { ui.WindowHost } fails { OffscreenError } {

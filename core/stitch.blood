@@ -132,6 +132,8 @@ priv fn band_of(c: Vec<Column>) -> Band {
         }
     }
     if first >= last { return whole }
+    while !(c[first] is .Moved) { first += 1 }
+    while !(c[last - 1] is .Moved) { last -= 1 }
     let (from, to) = (0u64, w)
     let left: u64 = 0
     for x in 0..first { if c[x] is .Stood { left += 1; from = x + 1 } }

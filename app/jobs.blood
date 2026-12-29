@@ -107,9 +107,10 @@ pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs 
             let done = (try s.scrolling.pop()).ok()
             if move done is .Some(sc) {
                 let display = sc.display
-                arrive(mut s, sc.stitcher.finish(), display)
+                arrive(mut s, sc.track.finish(), display)
             }
         }
+        .AutoScroll => auto_scroll(mut s)
         .TextReady => {
             let text = kliq_native.Ocr.text()
             if text.trim().is_empty() {
@@ -477,7 +478,7 @@ priv fn take(mut s: App, picked: Picked) needs { ui.WindowHost, kliq_native.Capt
                 .Scroll => {
                     let first = try kliq_native.Capture.area(display.id, at)
                     match move first {
-                        .Ok(frame) => s.scrolling.push(Scrolling { display, at, stitcher: kliq_core.Stitcher.new(move frame) })
+                        .Ok(frame) => s.scrolling.push(Scrolling { display, at, track: kliq_core.Track.new(move frame), access: kliq_native.Desktop.scroll_access() })
                         .Err(e) => tell(mut s, capture_problem(e))
                     }
                 }
@@ -501,11 +502,44 @@ priv fn read_text(mut s: App, image: kliq_core.Raster) needs { ui.WindowHost, kl
     }
 }
 
-priv fn watch_scroll(mut s: App) needs { kliq_native.Capture } {
+priv fn watch_scroll(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop } {
     if s.scrolling.is_empty() { return }
     let frame = try kliq_native.Capture.area(s.scrolling[0].display.id, s.scrolling[0].at)
     // One missed frame doesn't matter; the next tick tries again.
-    if move frame is .Ok(f) { s.scrolling[0].push(move f) }
+    if move frame is .Ok(f) { s.scrolling[0].push(move f) } else { return }
+    if !s.scrolling[0].auto { return }
+    match s.scrolling[0].steer() {
+        .Wait => {}
+        // The user took the pointer away.
+        .By { x, y } => if !kliq_native.Desktop.scroll(x, y) { s.scrolling[0].auto = false }
+        .End => {
+            s.scrolling[0].auto = false
+            s.jobs.push(.FinishScroll)
+        }
+        .Stuck => {
+            s.scrolling[0].auto = false
+            tell(mut s, "Nothing scrolls in the middle of this area")
+        }
+    }
+}
+
+priv fn auto_scroll(mut s: App) needs { kliq_native.Desktop } {
+    if s.scrolling.is_empty() { return }
+    if s.scrolling[0].auto {
+        s.scrolling[0].auto = false
+        return
+    }
+    s.scrolling[0].access = kliq_native.Desktop.scroll_access()
+    s.scrolling[0].asked = s.scrolling[0].access is .Ask
+    match s.scrolling[0].access {
+        .Never => {}
+        .Ask => kliq_native.Desktop.ask_to_scroll()
+        .Ready => {
+            let at = s.scrolling[0].at
+            kliq_native.Desktop.scroll_at(s.scrolling[0].display.id, at.x + at.w / 2, at.y + at.h / 2)
+            s.scrolling[0].start_auto()
+        }
+    }
 }
 
 /// Starts the time after which a card goes. Without recent captures it would be lost, so it stays.
@@ -661,12 +695,9 @@ pub fn sync_textures(mut s: App, mut r: ui.app.Runner<Win, Msg>) -> bool needs {
         let tiles: Vec<Tile> = []
         let _ = r.with_window(win) { mut w =>
             for t in s.editors[i].tiles { w.release_image(t.id) }
-            let y: u64 = 0
-            while y < base.h {
-                let at = kliq_core.PxRect { x: 0, y, w: base.w, h: std.num.min(TILE, base.h - y) }
+            for at in tiles_of(base.w, base.h, TILE) {
                 let part = base.crop(at)
                 tiles.push(Tile { at, id: w.upload_image(part.rgba, part.w, part.h) })
-                y += at.h
             }
         }
         s.editors[i].tiles = move tiles
@@ -692,8 +723,8 @@ pub fn sync_textures(mut s: App, mut r: ui.app.Runner<Win, Msg>) -> bool needs {
             s.scrolling[0].wait -= 1
         } else if s.scrolling[0].fresh {
             let k = s.scrolling[0].display.scale
-            let room = strip_room(points_of(s.scrolling[0].at, s.scrolling[0].display))
-            let small = s.scrolling[0].stitcher.glance((room.w * k).to_u64(), (room.h * k).to_u64())
+            let room = strip_room(points_of(s.scrolling[0].at, s.scrolling[0].display), s.scrolling[0].track.sideways())
+            let small = s.scrolling[0].track.glance((room.w * k).to_u64(), (room.h * k).to_u64())
             let old = s.scrolling[0].glance
             let id = old
             let _ = r.with_window(.Strip) { mut w =>

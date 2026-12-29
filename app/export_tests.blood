@@ -31,3 +31,16 @@ test "PNG keeps every pixel" {
     let back = image.decode(encode(card, .Png)?, image.Caps {})?
     assert back.pixels == card.rgba
 }
+
+@target(os: "macos")
+test "a picture wider than the renderer allows is exported with its marks" {
+    provide { ui.WindowHost } {
+        let doc = kliq_core.Document.new(kliq_core.test_card(17000, 60))
+        doc.add(kliq_core.Mark { shape: .Box { at: kliq_core.Area { x: 16500.0, y: 10.0, w: 200.0, h: 40.0 } }, color: 0xff3b30, width: 4.0 })
+        let out = flatten(doc)?
+        let card = kliq_core.test_card(17000, 60)
+        assert out.w == 17000 && out.h == 60
+        for x in [5u64, 8191, 8192, 16383, 16384, 16999] { assert out.at(x, 30) == card.at(x, 30) }
+        assert out.at(16500, 30) != card.at(16500, 30)
+    }
+}

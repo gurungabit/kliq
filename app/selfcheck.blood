@@ -11,6 +11,8 @@ pub struct Check {
     pub dir: str
     /// Part of another app's window that scrolls by itself, in points on the first display.
     pub scroll: Option<kliq_core.Area> = .None
+    /// Kliq scrolls what is in the area by itself.
+    pub auto: bool = false
     pub record_display: bool = false
     priv step: Step = .Pattern
     /// Nothing happens before this time, so windows can appear or close first.
@@ -331,7 +333,9 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             let first = try kliq_native.Capture.area(d.id, at)
             match move first {
                 .Ok(frame) => {
-                    s.scrolling.push(Scrolling { display: d, at, stitcher: kliq_core.Stitcher.new(move frame) })
+                    s.scrolling.push(Scrolling { display: d, at, track: kliq_core.Track.new(move frame) })
+                    std.sys.Stdio.eprintln("      scrolling other apps: ${kliq_native.Desktop.scroll_access()}")
+                    if c.auto { s.jobs.push(.AutoScroll) }
                     c.go(.Scrolling, 5000)
                 }
                 .Err(e) => {
@@ -341,15 +345,25 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             }
         }
         .Scrolling => {
-            let rows = s.scrolling[0].stitcher.picture.h
+            if s.scrolling.is_empty() {
+                // Auto-scroll came to the end of the page.
+                c.say("auto-scroll", c.auto && !s.editors.is_empty(), if s.editors.is_empty() { "nothing captured" } else { "${s.editors[0].doc.image.w} by ${s.editors[0].doc.image.h} pixels to the end" })
+                if !s.editors.is_empty() { s.jobs.push(.Output { id: s.editors[0].id, what: .Save }) }
+                c.go(.Record, 700)
+                return true
+            }
+            if c.auto { c.say("auto-scroll", s.scrolling[0].auto && s.scrolling[0].moved, if s.scrolling[0].auto { "still going" } else { "stopped" }) }
+            let rows = s.scrolling[0].track.length()
             let lost = s.scrolling[0].lost
-            c.say("scrolling", rows > s.scrolling[0].at.h && !lost, "${s.scrolling[0].at.h} rows grew to ${rows}${if lost { ", place lost" } else { "" }}")
-            let picture = s.scrolling[0].stitcher.finish()
+            let across = s.scrolling[0].track.sideways()
+            let view = if across { s.scrolling[0].at.w } else { s.scrolling[0].at.h }
+            c.say("scrolling", rows > view && !lost, "${view} rows grew to ${rows}${if across { " sideways" } else { "" }}${if lost { ", place lost" } else { "" }}")
+            let picture = s.scrolling[0].track.finish()
             let d = s.scrolling[0].display
             let area = points_of(s.scrolling[0].at, d)
-            if strip_at(area, d, !is_linux()) is .Some(p) {
+            if strip_at(area, d, strip_size(area, across), !is_linux()) is .Some(p) {
                 c.say("live preview", !s.scrolling[0].glance.is_none(), "beside the area")
-                let strip = on_screen(d, kliq_core.Area { x: p.x, y: p.y, w: strip_size(area).w, h: strip_size(area).h })
+                let strip = on_screen(d, kliq_core.Area { x: p.x, y: p.y, w: strip_size(area, across).w, h: strip_size(area, across).h })
                 write_screen(c.dir, "live preview", .Some(move strip))
             }
             s.scrolling.clear()

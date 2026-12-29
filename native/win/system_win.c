@@ -709,3 +709,30 @@ uint32_t kliq_drag_file(const uint8_t *path, size_t len) {
     free(w);
     return SUCCEEDED(done) ? 1u : 0u;
 }
+
+// Scrolling other apps
+
+// Pixels the pointer may wander before the user is taken to want it back.
+#define POINTER_SLACK 60
+static POINT g_scroll_at;
+
+uint32_t kliq_scroll_access(void) { return KLIQ_SCROLL_READY; }
+void kliq_scroll_ask(void) {}
+
+void kliq_scroll_begin(uint32_t display, uint32_t x, uint32_t y) {
+    RECT px;
+    if (!kliq_win_monitor(display, &px)) return;
+    g_scroll_at = (POINT){ px.left + (LONG)x, px.top + (LONG)y };
+    SetCursorPos(g_scroll_at.x, g_scroll_at.y);
+}
+
+uint32_t kliq_scroll(int32_t dx, int32_t dy) {
+    POINT p;
+    if (!GetCursorPos(&p) || abs(p.x - g_scroll_at.x) > POINTER_SLACK || abs(p.y - g_scroll_at.y) > POINTER_SLACK) return 0;
+    // A notch of the wheel is about a hundred pixels. Back is positive, but right is too.
+    INPUT in[2] = { 0 };
+    UINT n = 0;
+    if (dy != 0) in[n++] = (INPUT){ .type = INPUT_MOUSE, .mi = { .dwFlags = MOUSEEVENTF_WHEEL, .mouseData = (DWORD)(-dy * WHEEL_DELTA / 100) } };
+    if (dx != 0) in[n++] = (INPUT){ .type = INPUT_MOUSE, .mi = { .dwFlags = MOUSEEVENTF_HWHEEL, .mouseData = (DWORD)(dx * WHEEL_DELTA / 100) } };
+    return n == 0 || SendInput(n, in, sizeof in[0]) == n ? 1u : 0u;
+}

@@ -129,6 +129,11 @@ pub extern service Sys {
     fn ocr_text(mut out: [u8]) -> u64 = "kliq_ocr_text"
     fn qr_read(rgba: [u8], w: u32, h: u32, mut out: [u8]) -> u64 = "kliq_qr_read"
 
+    fn scroll_access() -> u32 = "kliq_scroll_access"
+    fn scroll_ask() = "kliq_scroll_ask"
+    fn scroll_begin(display: u32, x: u32, y: u32) = "kliq_scroll_begin"
+    fn scroll(dx: i32, dy: i32) -> u32 = "kliq_scroll"
+
     fn window_overlay(title: [u8]) -> u32 = "kliq_window_overlay"
     fn app_activate() = "kliq_app_activate"
     fn drag_file(path: [u8]) -> u32 = "kliq_drag_file"
