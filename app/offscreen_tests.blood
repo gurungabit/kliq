@@ -37,3 +37,43 @@ test "the largest side the renderer allows works, and one more is refused" {
         assert (try round_trip(kliq_core.test_card(4, MAX_SIDE + 1))).is_err()
     }
 }
+
+/// Blocks of 20 by 20 pixels, each in a colour of its own.
+priv fn blocks(w: u64, h: u64) -> kliq_core.Raster {
+    let r = kliq_core.Raster.filled(w, h, 0xff)
+    for by in 0..h / 20 {
+        for bx in 0..w / 20 {
+            let color = ((bx * 5).to_u32() << 24) | ((by % 16 * 16).to_u32() << 16) | ((by / 16 * 14).to_u32() << 8) | 0xff
+            r.fill_rect(kliq_core.PxRect { x: bx * 20, y: by * 20, w: 20, h: 20 }, color)
+        }
+    }
+    r
+}
+
+@target(os: "macos")
+test "a scrolled or zoomed picture shows the pixels under its marks" {
+    provide { ui.WindowHost } {
+        for (h, dx, dy, by) in [(5000u64, 0.0f32, 1200.3f32, 1.0f32), (5000, 0.0, 99999.0, 1.0), (1200, 90.0, 130.0, 2.0)] {
+            let s = sample_app()
+            let e = Editor.new(1, blocks(900, h), s.displays[0])
+            let size = ui.Size { w: 600.0, h: 500.0 }
+            e.update(.Room { size: stage_of(size) })
+            e.update(.Actual)
+            e.update(.ZoomBy { by })
+            e.update(.Wheel { p: kliq_core.Pos.new(100.0, 100.0), dx, dy, zoom: false })
+            let g = e.placing()
+            // It really starts above the window.
+            assert g.y < -100.0
+            s.editors.push(move e)
+            let drawn = picture_of(mut s, .Editor { id: 1 }, size)?
+            // The middle of the block under each point, away from the title bar and the tools.
+            for (x, y) in [(120.0f32, 60.0f32), (300.0, 200.0), (420.0, 330.0)] {
+                let ix = ((x - g.x) / g.zoom / 20.0).to_u64() * 20 + 10
+                let iy = ((y - g.y) / g.zoom / 20.0).to_u64() * 20 + 10
+                let px = (g.x + ix.to_f32() * g.zoom) * 2.0
+                let py = (g.y + iy.to_f32() * g.zoom + BAR) * 2.0
+                assert drawn.at(px.to_u64(), py.to_u64()) == s.editors[0].doc.image.at(ix, iy)
+            }
+        }
+    }
+}

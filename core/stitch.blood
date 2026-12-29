@@ -1,14 +1,14 @@
-/// Joins frames grabbed while the user scrolls down into one tall image.
+/// Joins frames grabbed while the user scrolls, down or up, into one tall image.
 namespace kliq_core
 
 /// What one more frame did to the picture.
 @derive(Copy, Eq, Show)
 pub enum Joined {
-    /// Added this many rows at the bottom.
+    /// Added this many rows at the bottom or the top.
     Added { rows: u64 }
-    /// The view had not moved.
+    /// Everything in the view was already there.
     Still
-    /// The frame doesn't overlap the last one that fitted: scrolled too far, or upward.
+    /// The frame doesn't overlap the last one that fitted: scrolled too far at once.
     Lost
 }
 
@@ -18,6 +18,8 @@ pub struct Stitcher {
     priv w: u64
     priv h: u64
     priv rows: Vec<u16>
+    /// Where in the picture that frame's first row is.
+    priv at: u64
 }
 
 /// A row is described by the mean brightness of this many blocks along it. Systems dither what
@@ -27,19 +29,27 @@ priv const BLOCKS: u64 = 48
 /// Means are kept in steps of 1/64 of a colour level.
 priv const STEP: u64 = 64
 
+/// The last blocks are left out of the comparison: a scroll bar there moves against the page.
+priv const COMPARED: u64 = BLOCKS - 2
+
 /// Two rows are the same when no block differs by more than this.
 priv const TOLERANCE: u32 = 192
 
 /// Fewest rows with something in them that two frames must share.
 priv const MIN_EVIDENCE: u64 = 8
 
-/// Share of overlapping rows that must match, in percent. A blinking caret may spoil a few.
-priv const MIN_MATCH: u64 = 90
+/// At least one in this many telling rows of an overlap must lie in the stretch that agrees.
+/// Pages fade out at an edge and float buttons over the text, so some rows never match.
+priv const SHARE: u64 = 3
+
+/// A view that stayed where it was while something small in it changed needs this many rows that
+/// match for each one that doesn't.
+priv const STAYED: u64 = 4
 
 pub fn Stitcher.new(move first: Raster) -> Stitcher {
     let rows = describe(first)
     let (w, h) = (first.w, first.h)
-    Stitcher { picture: move first, w, h, rows: move rows }
+    Stitcher { picture: move first, w, h, rows: move rows, at: 0 }
 }
 
 /// `BLOCKS` means for every row of `r`.
@@ -60,13 +70,18 @@ priv fn describe(r: Raster) -> Vec<u16> {
     out
 }
 
-/// The largest difference between row `i` of `a` and row `j` of `b`.
+/// The largest difference between row `i` of `a` and row `j` of `b`; once it is past the
+/// tolerance, how far past doesn't matter.
 priv fn apart(a: Vec<u16>, i: u64, b: Vec<u16>, j: u64) -> u32 {
     let most: u32 = 0
-    for k in 0..BLOCKS {
+    for k in 0..COMPARED {
         let p = a[i * BLOCKS + k].to_u32()
         let q = b[j * BLOCKS + k].to_u32()
-        most = std.num.max(most, if p > q { p - q } else { q - p })
+        let d = if p > q { p - q } else { q - p }
+        if d > most {
+            most = d
+            if d > TOLERANCE { break }
+        }
     }
     most
 }
@@ -84,37 +99,96 @@ priv fn still_bottom(a: Vec<u16>, b: Vec<u16>, h: u64) -> u64 {
     n
 }
 
-/// How far the content between `top` and `end` moved up from `a` to `b`. The shift whose rows are
-/// closest wins; between equals, the smallest, since frames come quickly.
-priv fn shift(a: Vec<u16>, b: Vec<u16>, top: u64, end: u64) -> Option<u64> {
-    // Rows unlike the one above them. The others say nothing about position: blank space matches
-    // anywhere.
-    let telling: Vec<bool> = Vec.with_capacity(end)
-    for y in 0..end { telling.push(y > top && apart(b, y, b, y - 1) > TOLERANCE) }
-    let best: Option<u64> = .None
-    let best_error: u64 = 0
-    for d in 1..end - top {
-        let total = end - d - top
-        let spare = total * (100 - MIN_MATCH) / 100
-        let evidence: u64 = 0
-        let error: u64 = 0
-        let fits = for y in top..end - d {
-            let e = apart(a, y + d, b, y)
-            if e <= TOLERANCE {
-                error += e.to_u64()
-                if telling[y] { evidence += 1 }
-            } else if spare == 0 {
-                break false
-            } else {
-                spare -= 1
-                error += TOLERANCE.to_u64()
+/// Rows unlike the one above them. The others say nothing about position: blank space matches
+/// anywhere.
+priv fn telling(rows: Vec<u16>, h: u64) -> Vec<bool> {
+    let out: Vec<bool> = Vec.with_capacity(h)
+    for y in 0..h { out.push(y > 0 && apart(rows, y, rows, y - 1) > TOLERANCE) }
+    out
+}
+
+/// Two frames' rows, and which of them are telling.
+priv struct Pair {
+    a: Vec<u16>
+    b: Vec<u16>
+    a_tells: Vec<bool>
+    b_tells: Vec<bool>
+}
+
+/// Whether the view stayed where it was: nearly every telling row is the same.
+priv fn stayed(p: Pair) -> bool {
+    let same: u64 = 0
+    let other: u64 = 0
+    for y in 0..p.a_tells.len() {
+        if !p.a_tells[y] && !p.b_tells[y] { continue }
+        if apart(p.a, y, p.b, y) <= TOLERANCE { same += 1 } else { other += 1 }
+    }
+    same >= MIN_EVIDENCE && same >= other * STAYED
+}
+
+/// A stretch of rows that agree. Closer rows weigh more, so the exact shift beats its neighbours.
+@derive(Copy)
+priv struct Stretch { weight: i64, middle: u64 }
+
+/// The heaviest stretch in which the `n` rows of `a` from `i` agree with those of `b` from `j`, if
+/// it is heavier than `least`. Its middle is counted from the first of the rows.
+priv fn agreeing(p: Pair, i: u64, j: u64, n: u64, least: i64) -> Option<Stretch> {
+    let full = TOLERANCE.to_i64() + 1
+    let (best, best_same, best_from, best_to) = (least, 0u64, 0u64, 0u64)
+    let (now, same, from) = (0i64, 0u64, 0u64)
+    let tells: u64 = 0
+    for y in 0..n {
+        // Even if all the rest agreed, it would not be enough.
+        if now + (n - y).to_i64() * full <= best && best_same == 0 { return .None }
+        if !p.a_tells[i + y] && !p.b_tells[j + y] { continue }
+        tells += 1
+        let e = apart(p.a, i + y, p.b, j + y)
+        if e <= TOLERANCE {
+            if now == 0 { from = y }
+            now += full - e.to_i64()
+            same += 1
+            if now > best {
+                best = now
+                best_same = same
+                best_from = from
+                best_to = y + 1
             }
-        } else { true }
-        if !fits || evidence < MIN_EVIDENCE { continue }
-        let mean = error * 1000 / total
-        if best is .None || mean < best_error {
-            best = .Some(d)
-            best_error = mean
+        } else {
+            now -= full
+            if now <= 0 {
+                now = 0
+                same = 0
+            }
+        }
+    }
+    if best_same < MIN_EVIDENCE || best_same * SHARE < tells { return .None }
+    .Some(Stretch { weight: best, middle: (best_from + best_to) / 2 })
+}
+
+/// How far the view moved, and the row of the new frame to cut at.
+@derive(Copy)
+priv enum Move { Down { by: u64, cut: u64 }, Up { by: u64, cut: u64 } }
+
+/// How the content between the rows `top` and `end`, which stay put around it, moved from `a` to
+/// `b`. Between equals the smallest shift wins, since frames come quickly.
+priv fn movement(p: Pair, top: u64, end: u64) -> Option<Move> {
+    let best: Option<Move> = .None
+    let most: i64 = 0
+    // Without a move, everything that changed is taken from the new frame.
+    if stayed(p) { best = .Some(.Down { by: 0, cut: top }) }
+    if agreeing(p, top, top, end - top, 0) is .Some(s) {
+        best = .Some(.Down { by: 0, cut: top })
+        most = s.weight
+    }
+    for by in 1..end - top {
+        let n = end - top - by
+        if agreeing(p, top + by, top, n, most) is .Some(s) {
+            best = .Some(.Down { by, cut: top + s.middle })
+            most = s.weight
+        }
+        if agreeing(p, top, top + by, n, most) is .Some(s) {
+            best = .Some(.Up { by, cut: top + by + s.middle })
+            most = s.weight
         }
     }
     best
@@ -125,15 +199,48 @@ pub fn Stitcher.push(mut s: Stitcher, move frame: Raster) -> Joined {
     let rows = describe(frame)
     let top = still_top(s.rows, rows, s.h)
     if top == s.h { return .Still }
-    let bottom = still_bottom(s.rows, rows, s.h)
-    let .Some(d) = shift(s.rows, rows, top, s.h - bottom) else { return .Lost }
-    // Swap the old footer for the new rows with the footer under them.
-    let stride = frame.w * PX
-    s.picture.rgba.truncate((s.picture.h - bottom) * stride)
-    s.picture.rgba.push_bytes(frame.rgba.view_of()[(frame.h - bottom - d) * stride..])
-    s.picture.h += d
-    s.rows = move rows
-    .Added { rows: d }
+    let end = s.h - still_bottom(s.rows, rows, s.h)
+    let (a_tells, b_tells) = (telling(s.rows, s.h), telling(rows, s.h))
+    let p = Pair { a: s.rows.clone(), b: move rows, a_tells: move a_tells, b_tells: move b_tells }
+    let .Some(moved) = movement(p, top, end) else { return .Lost }
+    let before = s.picture.h
+    match moved {
+        .Down { by, cut } => s.add_below(frame, by, cut)
+        .Up { by, cut } => s.add_above(frame, by, cut)
+    }
+    s.rows = move p.b
+    let added = s.picture.h - before
+    if added == 0 { .Still } else { .Added { rows: added } }
+}
+
+/// Takes the picture from the frame's row `cut` on from the frame. The cut runs through the middle
+/// of the stretch both frames agree on: whatever a page fades or floats at its edges is replaced
+/// by the same rows seen further in.
+priv fn Stitcher.add_below(mut s: Stitcher, frame: Raster, by: u64, cut: u64) {
+    s.at += by
+    // Inside what is already there, nothing is new.
+    if s.at + s.h < s.picture.h { return }
+    let stride = s.w * PX
+    s.picture.rgba.truncate((s.at + cut) * stride)
+    s.picture.rgba.push_bytes(frame.rgba.view_of()[cut * stride..])
+    s.picture.h = s.at + s.h
+}
+
+/// The same upward: the picture above the frame's row `cut` is taken from the frame.
+priv fn Stitcher.add_above(mut s: Stitcher, frame: Raster, by: u64, cut: u64) {
+    if by < s.at {
+        s.at -= by
+        return
+    }
+    let stride = s.w * PX
+    // The picture's row that is the frame's row `cut`.
+    let keep = s.at + cut - by
+    let out: Vec<u8> = Vec.with_capacity((s.picture.h - keep + cut) * stride)
+    out.push_bytes(frame.rgba.view_of()[..cut * stride])
+    out.push_bytes(s.picture.rgba.view_of()[keep * stride..])
+    s.picture.rgba = move out
+    s.picture.h = s.picture.h - keep + cut
+    s.at = 0
 }
 
 /// The whole picture.

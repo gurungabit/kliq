@@ -160,22 +160,41 @@ pub fn Editor.new(id: u32, move image: kliq_core.Raster, display: kliq_native.Di
 /// Space kept around the image when it is fitted to the window.
 priv const MARGIN: f32 = 24.0
 
+/// How much larger a picture must get at full width before it is worth scrolling.
+priv const TALL: f32 = 1.6
+
 /// The strip at the bottom of the stage that the floating tools take.
 pub const DOCK_SPACE: f32 = 64.0
 
 /// The middle of the part of the stage the tools leave free.
 priv fn Editor.middle(e: Editor) -> kliq_core.Pos { kliq_core.Pos.new(e.room.w / 2.0, (e.room.h - DOCK_SPACE) / 2.0) }
 
+/// The part of the stage a picture may fill: inside the margins and above the tools.
+priv fn Editor.free(e: Editor) -> ui.Size {
+    ui.Size { w: kliq_core.max_f(e.room.w - MARGIN * 2.0, 1.0), h: kliq_core.max_f(e.room.h - DOCK_SPACE - MARGIN * 2.0, 1.0) }
+}
+
+/// Shows the whole picture. One much taller than the window, such as a scrolling capture, would be
+/// a thin strip, so it gets its full width and starts at the top.
 pub fn Editor.fit(mut e: Editor) {
-    let c = e.doc.crop
-    e.zoom = kliq_core.fit_scale(c.w.to_f32(), c.h.to_f32(), e.room.w - MARGIN * 2.0, e.room.h - DOCK_SPACE - MARGIN * 2.0, 1.0 / e.scale)
-    e.center = kliq_core.Area.of_px(c).center()
+    let c = kliq_core.Area.of_px(e.doc.crop)
+    let free = e.free()
+    let most = 1.0 / e.scale
+    let whole = kliq_core.fit_scale(c.w, c.h, free.w, free.h, most)
+    let wide = kliq_core.fit_scale(c.w, 1.0, free.w, free.h, most)
+    let tall = c.h > c.w && wide > whole * TALL
+    e.zoom = if tall { wide } else { whole }
+    e.center = if tall { kliq_core.Pos.new(c.center().x, c.y) } else { c.center() }
+    e.keep_in_view()
     e.fitted = true
 }
 
 pub fn Editor.placing(e: Editor) -> Placing {
     let mid = e.middle()
-    Placing { zoom: e.zoom, x: mid.x - e.center.x * e.zoom, y: mid.y - e.center.y * e.zoom }
+    let (x, y) = (mid.x - e.center.x * e.zoom, mid.y - e.center.y * e.zoom)
+    // At real size the picture sits on whole pixels, so scrolled text stays sharp.
+    if e.zoom != 1.0 / e.scale { return Placing { zoom: e.zoom, x, y } }
+    Placing { zoom: e.zoom, x: std.f32.round(x * e.scale) / e.scale, y: std.f32.round(y * e.scale) / e.scale }
 }
 
 /// The image point under stage point `p`.
@@ -194,10 +213,25 @@ priv fn Editor.zoom_at(mut e: Editor, p: kliq_core.Pos, by: f32) {
     e.keep_in_view()
 }
 
-/// The middle of the window never leaves the picture.
+/// A picture that fits stays in the middle; a larger one scrolls until its edge shows, no further.
 priv fn Editor.keep_in_view(mut e: Editor) {
     let a = kliq_core.Area.of_px(e.doc.crop)
-    e.center = kliq_core.Pos.new(kliq_core.clamp_f(e.center.x, a.x, a.right()), kliq_core.clamp_f(e.center.y, a.y, a.bottom()))
+    let free = e.free()
+    e.center = kliq_core.Pos.new(held(e.center.x, a.x, a.w, free.w / e.zoom), held(e.center.y, a.y, a.h, free.h / e.zoom))
+}
+
+/// Moves the view over the picture by points of the stage.
+priv fn Editor.slide(mut e: Editor, dx: f32, dy: f32) {
+    let was = e.center
+    e.center = kliq_core.Pos.new(was.x + dx / e.zoom, was.y + dy / e.zoom)
+    e.keep_in_view()
+    // A picture that has nowhere to go is still fitted when the window changes size.
+    if e.center != was { e.fitted = false }
+}
+
+/// The middle of a view `room` long over a picture from `from` that is `long`.
+priv fn held(at: f32, from: f32, long: f32, room: f32) -> f32 {
+    if long <= room { from + long / 2.0 } else { kliq_core.clamp_f(at, from + room / 2.0, from + long - room / 2.0) }
 }
 
 /// The pixels between two image points, cut to the visible picture.
@@ -269,10 +303,8 @@ priv fn Editor.point(mut e: Editor, stage: kliq_core.Pos) {
     match e.gesture {
         .None => {}
         .Pan { from } => {
-            e.center = kliq_core.Pos.new(e.center.x - (stage.x - from.x) / e.zoom, e.center.y - (stage.y - from.y) / e.zoom)
+            e.slide(from.x - stage.x, from.y - stage.y)
             e.gesture = .Pan { from: stage }
-            e.fitted = false
-            e.keep_in_view()
         }
         .Move { index, from } => e.draft = .Some(e.doc.marks[index].moved(p.x - from.x, p.y - from.y))
         .Draw { from } => {
@@ -377,9 +409,7 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
             if zoom {
                 e.zoom_at(p, std.f32.exp(0.0 - dy * 0.01))
             } else {
-                e.center = kliq_core.Pos.new(e.center.x + dx / e.zoom, e.center.y + dy / e.zoom)
-                e.fitted = false
-                e.keep_in_view()
+                e.slide(dx, dy)
             }
         }
         .ZoomBy { by } => e.zoom_at(e.middle(), by)
@@ -410,7 +440,7 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
         .Typed => e.finish_text()
         .Room { size } => {
             e.room = size
-            if e.fitted { e.fit() }
+            if e.fitted { e.fit() } else { e.keep_in_view() }
         }
         .Close => e.closing = true
         .Do { .. } => {}

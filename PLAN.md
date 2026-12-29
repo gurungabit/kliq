@@ -96,6 +96,8 @@ Decisions:
 - Repeating the last area leaves Kliq's own windows out, because the editor with the last capture often covers the spot. Wayland can't do that. When the display is gone, it asks for an area.
 - A QR code wins over text in the same area.
 - Scrolling capture compares rows with a small tolerance, because real frames carry dithering noise. It stops at 60,000 rows, and its banner has buttons only.
+- Frames are joined in the middle of the longest stretch two of them agree on, never at the edge: chats fade out at the bottom and float buttons there, and joining at the edge left a copy of both at every join. Scrolling up adds at the top. The right-most 4% of the area is not compared, since a scroll bar moves against the page.
+- The editor opens a picture much taller than the window at full width from its top, and scrolls only as far as the picture's edges. Blood limits a scale anchor to 0–1, so a picture's negative offset comes from a row aligned to its end.
 - The ruler shows both gaps live, arrow keys move by one pixel, and a click copies the color.
 
 **Editor**
@@ -141,7 +143,7 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | Copied pixels, greys | 0 of 123,872 differ from the original |
 | Copied pixels, colors | Off by at most 8 of 255 |
 | Off-screen export at 3456 × 2234 | Every pixel exact |
-| Scrolling capture | 600 rows grew to about 2,090; every row matched the real page |
+| Scrolling capture | 600 rows grew to about 2,090; every row matched the real page. A chat-like page with a fade, a floating button and a fixed box, scrolled both ways at up to 2,850 points a second: 720 rows grew to 9,698, no place lost, no marks at the joins; 30 ms between frames |
 | Writing a recent capture | 26 ms for a full-screen photo of 3456 × 2234, about 9.5 MB |
 | Recording for 10 min 40 s, a moving and then still window of 1400 × 1000 with sound | The reminder came at 600 s; sound and picture end within 0.1 s of each other; 190 MB; memory level at 105 to 110 MB; 15% of one core |
 | Kliq killed while recording | The file plays; at most the last 4 seconds or so are missing |
@@ -178,7 +180,7 @@ It found four faults that compiling could not: the build script stopped on Blood
 | 1 | Everyday capture on macOS | Done |
 | 2 | Editor | Done |
 | 3 | Designer tools | Done |
-| 4 | Scrolling capture | Done. Sticky headers are tested with generated images only; long repeated content is not tested |
+| 4 | Scrolling capture | Done. Sticky headers are tested with generated images only; long repeated content and videos in the area are not tested |
 | 5 | Windows | Written, not run |
 | 6 | Linux | Runs under X11 in a container. A real desktop, Wayland and x86-64 are not run |
 | 7 | Release | DMG for this Mac only; the rest below |

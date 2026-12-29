@@ -60,6 +60,29 @@ test "zooming keeps the point under the pointer in place" {
     assert e.zoom == 0.5
 }
 
+test "a picture that fits can't be scrolled out of place" {
+    let e = editor()
+    let was = e.center
+    let p = kliq_core.Pos.new(200.0, 100.0)
+    for (dx, dy) in [(0.0f32, 300.0f32), (0.0, -300.0), (90.0, 0.0), (-90.0, 0.0)] { e.update(.Wheel { p, dx, dy, zoom: false }) }
+    assert e.center == was && e.fitted
+}
+
+test "a tall picture opens at full width from its top and scrolls to its last row, no further" {
+    let e = Editor.new(1, kliq_core.test_card(800, 4000), SCREEN)
+    e.update(.Room { size: ui.Size { w: 448.0, h: 248.0 + DOCK_SPACE } })
+    assert e.zoom == 0.5
+    assert e.to_image(kliq_core.Pos.new(24.0, 24.0)) == kliq_core.Pos.new(0.0, 0.0)
+    let p = kliq_core.Pos.new(200.0, 100.0)
+    e.update(.Wheel { p, dx: 0.0, dy: -50.0, zoom: false })
+    assert e.fitted && e.to_image(kliq_core.Pos.new(24.0, 24.0)) == kliq_core.Pos.new(0.0, 0.0)
+    e.update(.Wheel { p, dx: 0.0, dy: 100.0, zoom: false })
+    assert e.to_image(kliq_core.Pos.new(24.0, 24.0)) == kliq_core.Pos.new(0.0, 200.0)
+    // The last row ends above the tools, with the margin under it.
+    e.update(.Wheel { p, dx: 0.0, dy: 9000.0, zoom: false })
+    assert e.to_image(kliq_core.Pos.new(24.0, 224.0)) == kliq_core.Pos.new(0.0, 4000.0)
+}
+
 test "typed text becomes a mark, and blank text does not" {
     let e = editor()
     e.update(.Tool { t: .Text })

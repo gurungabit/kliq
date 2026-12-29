@@ -55,6 +55,16 @@ priv fn sample_editor(size: ui.Size) -> Editor {
     e
 }
 
+/// A scrolling capture, scrolled down by `dy` points.
+priv fn tall_editor(size: ui.Size, dy: f32) -> Editor {
+    let page = kliq_core.Raster.filled(1700, 5200, 0xfbfbfdff)
+    for i in 0..110u64 { page.fill_rect(box(80, 60 + i * 46, 500 + (i * 397) % 1000, 18), if i % 9 == 0 { 0x5e5ce6ff } else { 0x55555cff }) }
+    let e = Editor.new(1, move page, DEMO)
+    e.update(.Room { size: stage_of(size) })
+    e.update(.Wheel { p: at(400.0, 300.0), dx: 0.0, dy, zoom: false })
+    e
+}
+
 /// Gives every picture in `s` a texture in `win`, which stands in for whichever window is drawn.
 priv fn upload_all(mut s: App, mut win: ui.Window) needs { ui.WindowHost } {
     for i in 0..s.overlay.panes.len() {
@@ -131,6 +141,8 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
     cropping.update(.Press { p: at(200.0, 100.0), pan: false })
     cropping.update(.Point { p: at(800.0, 400.0) })
     save(dir, "editor-crop", mut with_editor(move cropping), editor, size)
+    save(dir, "editor-tall", mut with_editor(tall_editor(size, 0.0)), editor, size)
+    save(dir, "editor-tall-end", mut with_editor(tall_editor(size, 99999.0)), editor, size)
 
     let screen = ui.Size { w: DEMO.w, h: DEMO.h }
     for purpose in [Purpose.Shot, Purpose.Measure, Purpose.Record] {

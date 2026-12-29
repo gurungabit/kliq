@@ -56,7 +56,7 @@ test "a jump past the overlap is reported, and scrolling back recovers" {
     let s = Stitcher.new(view(src, 0, 120))
     assert s.push(view(src, 300, 120)) is .Lost
     assert s.push(view(src, 50, 120)) == .Added { rows: 50 }
-    assert s.push(view(src, 20, 120)) is .Lost
+    assert s.push(view(src, 500, 120)) is .Lost
     assert s.push(view(src, 90, 120)) == .Added { rows: 40 }
     assert s.picture == view(src, 0, 210)
 }
@@ -90,4 +90,72 @@ test "dithering in real captures does not break the match" {
         assert s.push(noisy(view(src, y, 200), y + 7)) == .Added { rows: step }
     }
     assert s.push(noisy(view(src, y, 200), 99)) is .Still
+}
+
+test "scrolling up adds at the top, and going back over the picture adds nothing" {
+    let src = page(40, 600)
+    let s = Stitcher.new(view(src, 200, 120))
+    assert s.push(view(src, 150, 120)) == .Added { rows: 50 }
+    assert s.push(view(src, 190, 120)) is .Still
+    assert s.push(view(src, 240, 120)) == .Added { rows: 40 }
+    assert s.push(view(src, 180, 120)) is .Still
+    assert s.push(view(src, 120, 120)) == .Added { rows: 30 }
+    assert s.picture == view(src, 120, 240)
+}
+
+/// A view like a chat's: the page fades out over its last 24 rows, a round button floats over it,
+/// and a box to type in stays at the bottom.
+priv fn chat(src: Raster, y: u64, button: bool) -> Raster {
+    let f = view(src, y, 300)
+    for row in 246..270 {
+        for x in 0..f.w {
+            let v = f.at(x, row) >> 24
+            let faded = v + (255 - v) * (row - 245).to_u32() / 25
+            f.set(x, row, (faded << 24) | (faded << 16) | (faded << 8) | 0xff)
+        }
+    }
+    f.fill_rect(PxRect { x: 0, y: 270, w: f.w, h: 30 }, 0xddddddff)
+    if button { f.fill_rect(PxRect { x: 180, y: 236, w: 24, h: 24 }, 0x3366ccff) }
+    f
+}
+
+test "fading edges and floating buttons leave no marks at the joins" {
+    let src = page(400, 1200)
+    for steps in [[30u64, 45, 80, 110, 5, 60], [120u64, 100, 120, 90, 120, 1]] {
+        let s = Stitcher.new(chat(src, 0, true))
+        let y: u64 = 0
+        for step in steps {
+            y += step
+            assert s.push(chat(src, y, true)) == .Added { rows: step }
+        }
+        // The last view shows its own button; without it there is nothing left but the page.
+        assert s.push(chat(src, y, false)) is .Still
+        assert s.picture.h == y + 300
+        assert s.picture.crop(PxRect { x: 0, y: 0, w: 400, h: y + 246 }) == view(src, 0, y + 246)
+    }
+}
+
+test "a caret that blinks in a still view is not a lost place" {
+    let src = page(40, 400)
+    let s = Stitcher.new(view(src, 0, 120))
+    let caret = view(src, 0, 120)
+    caret.fill_rect(PxRect { x: 8, y: 30, w: 1, h: 12 }, 0xff0000ff)
+    assert s.push(move caret) is .Still
+    assert s.push(view(src, 0, 120)) is .Still
+    assert s.picture == view(src, 0, 120)
+}
+
+priv fn scrolled(src: Raster, y: u64) -> Raster {
+    let f = view(src, y, 300)
+    f.fill_rect(PxRect { x: 468, y: y / 3, w: 8, h: 100 }, 0x888888ff)
+    f
+}
+
+test "a scroll bar at the edge does not break the match" {
+    let src = page(480, 900)
+    let s = Stitcher.new(scrolled(src, 0))
+    for y in [60u64, 150, 210, 330] { assert s.push(scrolled(src, y)) is .Added { .. } }
+    assert s.picture.h == 630
+    let page_only = PxRect { x: 0, y: 0, w: 460, h: 630 }
+    assert s.picture.crop(page_only) == src.crop(page_only)
 }

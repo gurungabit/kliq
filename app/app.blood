@@ -214,7 +214,7 @@ pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
     if !s.scrolling.is_empty() {
         let d = s.scrolling[0].display
         hud(mut sh, .Banner, "Kliq scrolling capture", d, beside(points_of(s.scrolling[0].at, d), d, BANNER), BANNER, false)
-        sh.every("scroll", std.time.millis(90), .ScrollTick)
+        sh.every("scroll", std.time.millis(30), .ScrollTick)
     }
     if !s.recording.is_empty() && !(s.recording[0].phase is .Ready) { sh.every("record", std.time.millis(500), .RecordTick) }
     if s.record_bar() is .Some((d, at)) { hud(mut sh, .Banner, "Kliq recording", d, at, s.recording[0].bar_size(), false) }
