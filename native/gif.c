@@ -1,4 +1,5 @@
 #include "gif.h"
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -25,16 +26,17 @@
 // Choosing colours.
 #define BINS (1 << 18)     // 6 bits of each colour
 #define CELLS (1 << 15)    // 5 bits of each colour
-#define SAMPLE (1u << 22)  // pixels counted at most
+#define SAMPLE (1u << 22)  // pixels counted, about, in very large pictures
 #define FLATS 1024         // places for the colours of flat areas, a power of two
 #define FLAT_RUN 4         // pixels in a row of the same colour
 #define FLAT_MOST 128      // colours kept exactly for flat areas
-#define ROUNDS 3
+#define ROUNDS 3           // of moving the colours to where they fit best
 
 #define CACHE_BITS 15
 #define LOSS 120           // a colour this close to the right one may take its place, see `distance`
 #define LOOK 32            // words looked through for that
-#define PLAIN 60           // no pattern for a colour this close to the right one, see `distance`
+#define SMOOTH_STEP 2      // between neighbours where bands would show
+#define PLAIN 12           // no pattern for a colour this close to the right one, see `distance`
 #define NEAR 19            // colours to look at in a cell; when there are more, all are looked at
 #define PARTNERS 12        // colours that may be mixed with another one
 #define WORDS (1u << 13)   // places in the table of the packer, twice its 4096 codes
@@ -67,10 +69,10 @@ struct KliqGif {
     uint32_t across, down;       // blocks
     uint8_t *index, *other;      // two equally good ways to write each pixel
     Bytes held;                  // the last picture that goes in the file, all but its time
-    int held_clear;              // its "leave as it is", or -1
+    int held_clear;              // its place for "leave as it is", or -1
     Palette shared, own;
     Bin *bins;
-    uint32_t *used;             // the bins that are not empty
+    uint32_t *used;              // the bins that are not empty
     Point *points;
     int bin_count;
     Recipe *recipes;
@@ -242,6 +244,7 @@ static uint32_t distance(const Palette *p, int i, int r, int g, int b) {
     return (uint32_t)(dr * dr * 3 + dg * dg * 5 + db * db * 2);
 }
 
+// `distance` for two colours.
 static uint32_t between(uint32_t a, uint32_t b) {
     int32_t dr = red(a) - red(b), dg = green(a) - green(b), db = blue(a) - blue(b);
     return (uint32_t)(dr * dr * 3 + dg * dg * 5 + db * db * 2);
@@ -309,15 +312,10 @@ static void count_bin(KliqGif *g, uint32_t c) {
     b->b += c >> 16 & 255;
 }
 
-// The colours of flat areas are kept as they are: that is where the eye sees a wrong one.
-static uint32_t count_colours(KliqGif *g, Palette *p) {
-    Flat flats[FLATS] = {};
-    int n = 0;
+// Counts the changed pixels in one of `skip` rows and returns how many it found.
+static size_t count_rows(KliqGif *g, uint32_t skip, Flat *flats, int *n) {
     size_t total = 0;
-    size_t all = (size_t)g->w * g->h;
-    uint32_t skip = (uint32_t)(all / SAMPLE) + 1;
-    g->bin_count = 0;
-    for (uint32_t y = 0; y < g->h; y += skip) {
+    for (uint32_t y = 0; y < g->h && total < 2 * SAMPLE; y += skip) {
         const uint32_t *row = g->next + (size_t)y * g->w;
         const uint8_t *on = g->changed + (size_t)y * g->w;
         for (uint32_t x = 0; x < g->w;) {
@@ -327,10 +325,21 @@ static uint32_t count_colours(KliqGif *g, Palette *p) {
                 count_bin(g, c);
                 x++;
             }
-            if (x - from >= FLAT_RUN) count_flat(flats, &n, c, x - from);
+            if (x - from >= FLAT_RUN) count_flat(flats, n, c, x - from);
             total += x - from;
         }
     }
+    return total;
+}
+
+// The colours of flat areas are kept as they are: that is where the eye sees a wrong one.
+static void keep_flat(KliqGif *g, Palette *p) {
+    Flat flats[FLATS] = {};
+    int n = 0;
+    uint32_t skip = (uint32_t)((size_t)g->w * g->h / SAMPLE) + 1;
+    g->bin_count = 0;
+    size_t total = count_rows(g, skip, flats, &n);
+    if (total == 0) total = count_rows(g, 1, flats, &n);
     qsort(flats, FLATS, sizeof *flats, by_count);
     p->count = 0;
     for (int i = 0; i < n && p->count < FLAT_MOST && flats[i].count >= 16 && flats[i].count >= total / 2000; i++) {
@@ -338,14 +347,6 @@ static uint32_t count_colours(KliqGif *g, Palette *p) {
         for (int k = 0; k < p->count && !known; k++) known = step_between(p->colour[k], flats[i].colour) <= 1;
         if (!known) add_colour(p, flats[i].colour);
     }
-    return (uint32_t)total;
-}
-
-static float root(float x) {
-    // Close enough for a weight, and the same on every system.
-    float r = x > 1 ? x : 1;
-    for (int i = 0; i < 12; i++) r = (r + x / r) / 2;
-    return r;
 }
 
 // The averages of the counted colours, without those a flat colour already covers.
@@ -354,7 +355,7 @@ static int take_points(KliqGif *g, const Palette *flat) {
     for (int i = 0; i < g->bin_count; i++) {
         Bin *b = g->bins + g->used[i];
         float c = (float)b->count;
-        Point p = { (float)b->r / c, (float)b->g / c, (float)b->b / c, root(c) };
+        Point p = { (float)b->r / c, (float)b->g / c, (float)b->b / c, sqrtf(c) };
         *b = (Bin){};
         uint32_t far = UINT32_MAX;
         if (flat->count > 0) nearest(flat, (int)(p.r + 0.5f), (int)(p.g + 0.5f), (int)(p.b + 0.5f), &far);
@@ -450,7 +451,7 @@ static void settle(const Point *points, int n, Palette *p, int flat) {
 static void choose_colours(KliqGif *g, Palette *p) {
     p->exact = few_colours(g, p);
     if (p->exact) return;
-    count_colours(g, p);
+    keep_flat(g, p);
     int flat = p->count, n = take_points(g, p);
     if (n == 0) return;
     cut_boxes(g->points, n, p);
@@ -543,10 +544,10 @@ static const Recipe *recipe(KliqGif *g, const Palette *p, uint32_t c) {
 // Bands show only where the colour changes slowly. Everything else stays without a pattern.
 static bool smooth(const KliqGif *g, uint32_t x, uint32_t y) {
     const uint32_t *c = g->next + (size_t)y * g->w + x;
-    if (x > 0 && step_between(c[0], c[-1]) > 6) return false;
-    if (x + 1 < g->w && step_between(c[0], c[1]) > 6) return false;
-    if (y > 0 && step_between(c[0], *(c - g->w)) > 6) return false;
-    return y + 1 >= g->h || step_between(c[0], c[g->w]) <= 6;
+    if (x > 0 && step_between(c[0], c[-1]) > SMOOTH_STEP) return false;
+    if (x + 1 < g->w && step_between(c[0], c[1]) > SMOOTH_STEP) return false;
+    if (y > 0 && step_between(c[0], *(c - g->w)) > SMOOTH_STEP) return false;
+    return y + 1 >= g->h || step_between(c[0], c[g->w]) <= SMOOTH_STEP;
 }
 
 // Draws the changed pixels on `screen`. What really looks different ends up in `area`; false when
