@@ -8,7 +8,7 @@ A fast screenshot and screen recording app like Shottr, for macOS, Windows and L
 |---|---|
 | macOS | All of version 1 is built. Checked on one Mac with one display; see [Measured](#measured) |
 | Windows | Written. Kliq's C code type-checks for x86-64 and ARM64 (text recognition only against stand-in headers), and Blood compiles the app for it. **Never run** |
-| Linux | Runs in a Debian 13 container on ARM64: X11 on a virtual screen, drawn in software. The self-check, both test suites and recording by mouse and keyboard passed; see [Measured](#measured). The preview card, the live preview, sidebar removal, sideways capture and Auto-scroll came later and have not run there. **Not run** on a real Linux computer, on Wayland, or on x86-64, where it only compiles and links |
+| Linux | Runs in a Debian 13 container on ARM64: X11 on a virtual screen, drawn in software. The self-check, both test suites and recording by mouse and keyboard passed; see [Measured](#measured). The preview card, the live preview, sidebar removal, sideways capture, Auto-scroll, the timer, the circle and the spotlight came later and have not run there. **Not run** on a real Linux computer, on Wayland, or on x86-64, where it only compiles and links |
 
 Work is on the local branch `v1`; nothing is pushed or published. README.md has the build steps and the self-check for each platform.
 
@@ -28,12 +28,12 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 
 | Feature | Details |
 |---|---|
-| Capture | Area, last area again, window, full display; multiple displays and mixed scaling |
+| Capture | Area, last area again, window, full display; an area after 3, 5 or 10 seconds; multiple displays and mixed scaling |
 | Recent captures | The last 20 in the menu, reopened with their marks editable |
 | Scrolling capture | You scroll, or Kliq does; it stitches the frames into one image, down, up or sideways, leaves out sidebars and shows how it grows |
 | Preview card | Up to three new captures in the corner, for 10 seconds each |
 | Screen recording | Area, window or display to MP4, with the computer's sound if wanted; made for hours, with a reminder that it still runs |
-| Annotate | Arrow, box, line, text, numbered steps, freehand, highlight, pixelate, blur, crop, undo/redo |
+| Annotate | Arrow, box, circle, line, text, numbered steps, freehand, highlight, spotlight, pixelate, blur, crop, undo/redo |
 | OCR and QR | Select an area, text goes to the clipboard |
 | Pin | Screenshot floats above other windows |
 | Ruler | Arrow keys measure the gap between edges under the pointer |
@@ -97,6 +97,7 @@ Decisions:
 - macOS delivers captures in the display's own colors and Kliq converts them to sRGB. Asking macOS for sRGB dithered and darkened plain greys.
 - Shortcuts are ⇧⌘ (Ctrl+Shift elsewhere) with 2, 0, 6, 1, 7, 8, 9, because macOS keeps 3, 4 and 5. A shortcut added by an update stays empty when the user already gave its keys to something else.
 - Repeating the last area leaves Kliq's own windows out, because the editor with the last capture often covers the spot. Wayland can't do that. When the display is gone, it asks for an area.
+- The timer is in the menu only and always ends in an area capture. The time runs before the screen freezes, so a menu opened meanwhile is in the picture. Its window closes 80 ms before that. Starting any other capture ends it.
 - A QR code wins over text in the same area.
 - Scrolling capture compares rows with a small tolerance, because real frames carry dithering noise. It stops at 60,000 rows, and its banner has buttons only.
 - Frames are joined in the middle of the longest stretch two of them agree on, never at the edge: chats fade out at the bottom and float buttons there, and joining at the edge left a copy of both at every join. Scrolling up adds at the top. The right-most 4% of the area is not compared, since a scroll bar moves against the page.
@@ -112,7 +113,8 @@ Decisions:
 - The ruler shows both gaps live, arrow keys move by one pixel, and a click copies the color.
 
 **Editor**
-- Highlight, blur and pixelate change the exported pixels, not just what is drawn on top.
+- Highlight, blur, pixelate and spotlight change the exported pixels, not just what is drawn on top.
+- Several spotlights share one dimming, laid over the other pixel effects; arrows, text and the like stay at full strength on top. A spotlight is picked by its edge, so marks inside it stay easy to reach.
 - Copy keeps the editor open unless Settings says to close it, Pin closes it, and closing doesn't ask.
 - Captures save to Kliq in the Pictures folder unless Settings says otherwise.
 - Deleting a numbered step renumbers the ones after it, and undo brings back both.
@@ -156,6 +158,7 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | Off-screen export at 3456 × 2234 | Every pixel exact |
 | Scrolling capture | 600 rows grew to about 2,090; every row matched the real page. A chat-like page with a fade, a floating button and a fixed box, scrolled both ways at up to 2,850 points a second: 720 rows grew to 9,698, no place lost, no marks at the joins; 30 ms between frames. A feed page with four playing videos, one taller than the area, down and up again: the whole page, each post once; the place was lost for up to a second where only a wild video was in view, and found again. The same kind of page between two fixed sidebars: 720 rows grew to 4,792 in 5 seconds, both sidebars gone, each post once, the video from one frame. A board that moves sideways under a fixed bar: 1,200 columns grew to 5,164 in 5 seconds, every list once, the text of the bar cut off. 36 ms of work per 3000 × 1800 frame with sidebars, 17 ms without |
 | Preview card | On the screen after a capture, and not in the next capture |
+| Timer | Counts down on the screen and is not in the picture it takes. **Not tested** with another app's menu open, which needs a person |
 | Writing a recent capture | 26 ms for a full-screen photo of 3456 × 2234, about 9.5 MB |
 | Recording for 10 min 40 s, a moving and then still window of 1400 × 1000 with sound | The reminder came at 600 s; sound and picture end within 0.1 s of each other; 190 MB; memory level at 105 to 110 MB; 15% of one core |
 | Kliq killed while recording | The file plays; at most the last 4 seconds or so are missing |
@@ -163,7 +166,7 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | Colors in a recording | Off by at most 3 of 255 in 24 flat patches |
 | Kliq's bar, reminder and menu bar timer in a recording of the whole display | Not there |
 | Auto-scroll | On a real page in Chrome on which one line goes sideways: found by itself and followed to its end, 1,800 to 3,568 columns. On a long page with a fixed header and sidebar: to the end, 8,262 rows |
-| Tests | 134 pass (72 in `core`, 62 in `app`); `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
+| Tests | 138 pass (73 in `core`, 65 in `app`); `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
 | Disk image | 2.3 MB |
 
 - One later run opened its first overlay in 119 ms, with a video playing and right after a new build; the middle was 47 ms.

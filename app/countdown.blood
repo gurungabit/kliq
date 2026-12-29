@@ -1,0 +1,38 @@
+/// The timer: a few seconds to open a menu or point at something before the screen is captured.
+namespace kliq
+
+@derive(Copy)
+pub struct Countdown {
+    /// The seconds shown, and when the next one starts.
+    pub left: u32
+    pub next_ns: u64
+    pub display: kliq_native.Display
+}
+
+/// The choices in the menu, in seconds.
+pub const WAITS: [u32; 3] = [3, 5, 10]
+
+pub const COUNTDOWN: ui.Size = ui.Size { w: 236.0, h: 48.0 }
+
+/// Its place on display `d`, low in the middle.
+pub fn timer_at(d: kliq_native.Display) -> kliq_core.Pos { kliq_core.Pos.new((d.w - COUNTDOWN.w) / 2.0, d.h - 130.0) }
+
+/// One second further. False when the time is up.
+pub fn Countdown.tick(mut c: Countdown) -> bool {
+    if c.left <= 1 { return false }
+    c.left -= 1
+    c.next_ns += 1_000_000_000
+    true
+}
+
+@derive(Copy)
+pub enum CountMsg { Cancel }
+
+pub fn draw_countdown(c: Countdown, mut v: ui.View<CountMsg>) {
+    let style = capsule(mut v, 0.0)
+    v.row("countdown", ui.Box { h: .Fill, style, align: .Center, gap: 8.0, pad: ui.Insets { left: 20.0, right: 10.0 } }) { mut v =>
+        v.text("say", "Capturing in ${c.left}", text_style(mut v, 13.0, OVER.text()))
+        v.space()
+        soft_button(mut v, OVER, "cancel", "Cancel", .Cancel)
+    }
+}

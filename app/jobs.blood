@@ -6,6 +6,8 @@ priv const MENU_SETTINGS: u32 = 20
 priv const MENU_FOLDER: u32 = 21
 priv const MENU_QUIT: u32 = 22
 priv const MENU_DELETE_RECENT: u32 = 23
+/// The timer's choices count up from here.
+priv const MENU_TIMER: u32 = 30
 /// The recent captures count up from here.
 priv const MENU_RECENT: u32 = 100
 
@@ -22,7 +24,7 @@ pub fn queue_event(mut s: App, e: kliq_native.Event) {
             MENU_FOLDER => s.jobs.push(.ShowFolder)
             MENU_QUIT => s.jobs.push(.Quit)
             MENU_DELETE_RECENT => s.jobs.push(.DeleteRecent)
-            _ => if id >= MENU_RECENT { s.jobs.push(.Reopen { index: (id - MENU_RECENT).to_u64() }) } else if id >= MENU_ACTIONS { start_action(mut s, id - MENU_ACTIONS, 0) }
+            _ => if id >= MENU_TIMER && id < MENU_TIMER + WAITS.len().to_u32() { s.jobs.push(.StartTimer { seconds: WAITS[(id - MENU_TIMER).to_u64()] }) } else if id >= MENU_RECENT { s.jobs.push(.Reopen { index: (id - MENU_RECENT).to_u64() }) } else if id >= MENU_ACTIONS { start_action(mut s, id - MENU_ACTIONS, 0) }
         }
         .DisplaysChanged => s.jobs.push(.Rearrange)
         .TextReady { .. } => s.jobs.push(.TextReady)
@@ -110,6 +112,13 @@ pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs 
                 arrive(mut s, sc.track.finish(), display)
             }
         }
+        .StartTimer { seconds } => {
+            s.displays = kliq_native.Capture.displays()
+            if s.displays.is_empty() || s.overlay.is_open() || !s.scrolling.is_empty() { return }
+            s.notice = .None
+            s.countdown = .Some(Countdown { left: seconds, next_ns: ui.WindowHost.now_ns() + 1_000_000_000, display: s.pointer_display() })
+        }
+        .CountDown => count_down(mut s)
         .AutoScroll => auto_scroll(mut s)
         .TextReady => {
             let text = kliq_native.Ocr.text()
@@ -277,6 +286,9 @@ pub fn show_menu(mut s: App) needs { kliq_native.Desktop } {
         let label = if running && a is .Record { "Stop recording" } else { a.title() }
         items.push(kliq_native.MenuItem { id: MENU_ACTIONS + a.index().to_u32(), label, keys: s.settings.hotkey(a) })
     }
+    let waits: Vec<kliq_native.MenuItem> = []
+    for i in 0..WAITS.len() { waits.push(kliq_native.MenuItem { id: MENU_TIMER + i.to_u32(), label: "${WAITS[i]} seconds" }) }
+    items.push(kliq_native.MenuItem { label: "Capture with a timer", items: move waits })
     items.push(kliq_native.MenuItem {})
     if !(s.settings.keep is .Off) || !s.recent.is_empty() { items.push(recent_line(s)) }
     items.push(kliq_native.MenuItem { id: MENU_FOLDER, label: "Open save folder" })
@@ -286,7 +298,22 @@ pub fn show_menu(mut s: App) needs { kliq_native.Desktop } {
     s.has_tray = kliq_native.Desktop.show_tray(items)
 }
 
+priv fn count_down(mut s: App) needs { ui.WindowHost } {
+    let .Some(c) = s.countdown else { return }
+    if c.tick() {
+        s.countdown = .Some(c)
+        return
+    }
+    s.countdown = .None
+    // Something else was started in the meantime.
+    if s.overlay.is_open() || !s.scrolling.is_empty() { return }
+    s.waiting = .Some((.Area, ui.WindowHost.now_ns() + CLEAR_NS))
+}
+
 priv fn start(mut s: App, mut r: ui.app.Runner<Win, Msg>, a: kliq_core.Action) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Recorder } {
+    let cleared = s.waiting is .Some(_)
+    s.waiting = .None
+    s.countdown = .None
     if a is .Record && !s.recording.is_empty() {
         s.jobs.push(if s.recording[0].phase is .Ready { .StartRecording } else { .StopRecording })
         return
@@ -297,11 +324,10 @@ priv fn start(mut s: App, mut r: ui.app.Runner<Win, Msg>, a: kliq_core.Action) n
     }
     if !s.scrolling.is_empty() { return }
     // macOS leaves the cards out of a capture; elsewhere they have to be off the screen first.
-    if !is_mac() && !s.shelf.is_empty() && s.waiting is .None {
+    if !is_mac() && !s.shelf.is_empty() && !cleared {
         s.waiting = .Some((a, ui.WindowHost.now_ns() + CLEAR_NS))
         return
     }
-    defer s.waiting = .None
     if a is .Scroll && !s.recording.is_empty() {
         tell(mut s, "Stop the recording first")
         return

@@ -7,11 +7,15 @@ pub enum Shape {
     Arrow { from: Pos, to: Pos }
     Line { from: Pos, to: Pos }
     Box { at: Area }
+    /// An ellipse that touches the sides of `at`.
+    Oval { at: Area }
     Pen { points: Vec<Pos> }
     Highlight { at: PxRect }
     Text { at: Pos, text: str, size: f32 }
     Pixelate { at: PxRect }
     Blur { at: PxRect }
+    /// Everything outside all of the spotlights is dimmed.
+    Spotlight { at: PxRect }
     /// A numbered disc around `at`, `size` pixels across.
     Step { at: Pos, n: u32, size: f32 }
 }
@@ -127,7 +131,8 @@ priv fn restore(mut d: Document, move e: Edits) {
     d.marks = move marks
 }
 
-/// The original with every pixelate, blur and highlight applied, in the order they were added.
+/// The original with every pixelate, blur and highlight applied, in the order they were added, and
+/// the spotlights last, so that they dim all of it.
 pub fn Document.base(d: Document) -> Raster {
     let out = Raster { w: d.image.w, h: d.image.h, rgba: d.image.rgba.clone() }
     for m in d.marks {
@@ -138,12 +143,15 @@ pub fn Document.base(d: Document) -> Raster {
             _ => {}
         }
     }
+    let lit: Vec<PxRect> = []
+    for m in d.marks { if m.shape is .Spotlight { at } { lit.push(at) } }
+    if !lit.is_empty() { out.dim_around(lit) }
     out
 }
 
 /// Whether the mark changes pixels, instead of being drawn over them.
 pub fn Mark.is_effect(m: Mark) -> bool {
-    m.shape is .Pixelate { .. } || m.shape is .Blur { .. } || m.shape is .Highlight { .. }
+    m.shape is .Pixelate { .. } || m.shape is .Blur { .. } || m.shape is .Highlight { .. } || m.shape is .Spotlight { .. }
 }
 
 /// Whether anything has to be drawn over the pixels.
@@ -169,7 +177,7 @@ pub fn Mark.bounds(m: Mark) -> Area {
     let edge = m.width / 2.0
     match m.shape {
         .Arrow { from, to } | .Line { from, to } => Area.between(from, to).grown(edge)
-        .Box { at } => at.grown(edge)
+        .Box { at } | .Oval { at } => at.grown(edge)
         .Pen { points } => {
             let lo = points[0]
             let hi = points[0]
@@ -181,7 +189,7 @@ pub fn Mark.bounds(m: Mark) -> Area {
         }
         // Text is measured by the font; this is close enough to pick and outline it.
         .Text { at, text, size } => Area { x: at.x, y: at.y, w: char_count(text).to_f32() * size * 0.56, h: size * 1.25 }
-        .Highlight { at } | .Pixelate { at } | .Blur { at } => Area.of_px(at)
+        .Highlight { at } | .Pixelate { at } | .Blur { at } | .Spotlight { at } => Area.of_px(at)
         .Step { at, size, .. } => Area { x: at.x, y: at.y, w: 0.0, h: 0.0 }.grown(size / 2.0)
     }
 }
@@ -198,6 +206,12 @@ priv fn Mark.touches(m: Mark, p: Pos, slop: f32) -> bool {
     match m.shape {
         .Arrow { from, to } | .Line { from, to } => to_segment(p, from, to) <= reach
         .Box { at } => at.grown(reach).contains(p) && !at.grown(0.0 - reach).contains(p)
+        .Oval { at } => in_oval(at.grown(reach), p) && !in_oval(at.grown(0.0 - reach), p)
+        // Only by its edge, since what it lights up may have marks of its own.
+        .Spotlight { at } => {
+            let a = Area.of_px(at)
+            a.grown(slop).contains(p) && !a.grown(0.0 - slop * 2.0).contains(p)
+        }
         .Pen { points } => {
             for i in 1..points.len() {
                 if to_segment(p, points[i - 1], points[i]) <= reach { return true }
@@ -207,6 +221,13 @@ priv fn Mark.touches(m: Mark, p: Pos, slop: f32) -> bool {
         .Step { at, size, .. } => at.dist(p) <= size / 2.0 + slop
         _ => m.bounds().grown(slop).contains(p)
     }
+}
+
+priv fn in_oval(a: Area, p: Pos) -> bool {
+    if a.w <= 0.0 || a.h <= 0.0 { return false }
+    let c = a.center()
+    let (x, y) = ((p.x - c.x) / (a.w / 2.0), (p.y - c.y) / (a.h / 2.0))
+    x * x + y * y <= 1.0
 }
 
 /// The distance from `p` to the line between `a` and `b`.
@@ -225,6 +246,8 @@ pub fn Mark.moved(m: Mark, dx: f32, dy: f32) -> Mark {
         .Arrow { from, to } => .Arrow { from: from.moved(dx, dy), to: to.moved(dx, dy) }
         .Line { from, to } => .Line { from: from.moved(dx, dy), to: to.moved(dx, dy) }
         .Box { at } => .Box { at: at.moved(dx, dy) }
+        .Oval { at } => .Oval { at: at.moved(dx, dy) }
+        .Spotlight { at } => .Spotlight { at: at.moved(dx, dy) }
         .Pen { points } => {
             let out: Vec<Pos> = Vec.with_capacity(points.len())
             for p in points { out.push(p.moved(dx, dy)) }

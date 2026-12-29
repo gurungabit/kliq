@@ -2,9 +2,9 @@
 namespace kliq
 
 @derive(Copy, Eq, Show)
-pub enum Tool { Select, Arrow, Line, Box, Pen, Text, Step, Highlight, Pixelate, Blur, Crop }
+pub enum Tool { Select, Arrow, Line, Box, Oval, Pen, Text, Step, Highlight, Spotlight, Pixelate, Blur, Crop }
 
-pub const TOOLS: [Tool; 11] = [.Select, .Arrow, .Line, .Box, .Pen, .Text, .Step, .Highlight, .Pixelate, .Blur, .Crop]
+pub const TOOLS: [Tool; 13] = [.Select, .Arrow, .Line, .Box, .Oval, .Pen, .Text, .Step, .Highlight, .Spotlight, .Pixelate, .Blur, .Crop]
 
 pub fn Tool.title(t: Tool) -> str {
     match t {
@@ -12,10 +12,12 @@ pub fn Tool.title(t: Tool) -> str {
         .Arrow => "Arrow"
         .Line => "Line"
         .Box => "Box"
+        .Oval => "Circle"
         .Pen => "Freehand"
         .Text => "Text"
         .Step => "Numbered step"
         .Highlight => "Highlight"
+        .Spotlight => "Spotlight"
         .Pixelate => "Pixelate"
         .Blur => "Blur"
         .Crop => "Crop"
@@ -29,10 +31,12 @@ pub fn Tool.symbol(t: Tool) -> str {
         .Arrow => "arrow.up.right"
         .Line => "line.diagonal"
         .Box => "rectangle"
+        .Oval => "circle"
         .Pen => "scribble"
         .Text => "textformat"
         .Step => "1.circle"
         .Highlight => "highlighter"
+        .Spotlight => "sun.max"
         .Pixelate => "squareshape.split.3x3"
         .Blur => "drop"
         .Crop => "crop"
@@ -46,10 +50,12 @@ pub fn Tool.letter(t: Tool) -> str {
         .Arrow => "a"
         .Line => "l"
         .Box => "r"
+        .Oval => "o"
         .Pen => "p"
         .Text => "t"
         .Step => "n"
         .Highlight => "h"
+        .Spotlight => "s"
         .Pixelate => "x"
         .Blur => "b"
         .Crop => "c"
@@ -253,7 +259,9 @@ priv fn Editor.shape_between(e: Editor, a: kliq_core.Pos, b: kliq_core.Pos) -> O
         .Arrow => .Arrow { from: a, to: b }
         .Line => .Line { from: a, to: b }
         .Box => .Box { at: kliq_core.Area.between(a, b) }
+        .Oval => .Oval { at: kliq_core.Area.between(a, b) }
         .Highlight => .Highlight { at: px }
+        .Spotlight => .Spotlight { at: px }
         .Pixelate => .Pixelate { at: px }
         .Blur => .Blur { at: px }
         .Step => .Step { at: b, n: e.doc.next_step(), size: e.step_size() }

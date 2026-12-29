@@ -22,7 +22,7 @@ test "a new picture is fitted at real size and stage points map to its pixels" {
 }
 
 test "every drag tool adds one mark, and undo takes it away" {
-    for t in [Tool.Arrow, Tool.Line, Tool.Box, Tool.Pen, Tool.Highlight, Tool.Pixelate, Tool.Blur] {
+    for t in [Tool.Arrow, Tool.Line, Tool.Box, Tool.Oval, Tool.Pen, Tool.Highlight, Tool.Spotlight, Tool.Pixelate, Tool.Blur] {
         let e = editor()
         e.update(.Tool { t })
         drag(mut e, 50.0, 50.0, 150.0, 120.0)

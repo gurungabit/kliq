@@ -18,6 +18,7 @@ pub enum Win {
     Shelf
     /// The live preview of a scrolling capture.
     Strip
+    Countdown
 }
 
 pub enum Msg {
@@ -37,6 +38,8 @@ pub enum Msg {
     RecordTick
     SavedOver
     NoticeOver
+    Second
+    Count { m: CountMsg }
     Shelf { e: CardEvent }
     CardOver { id: u32 }
     /// The cards are out of the way, so the waiting action can start.
@@ -65,6 +68,8 @@ pub enum Job {
     Tidy
     WatchScroll
     FinishScroll
+    StartTimer { seconds: u32 }
+    CountDown
     /// Starts or pauses scrolling by itself.
     AutoScroll
     /// Adds the capture on this card to the recent ones and starts its time.
@@ -114,8 +119,9 @@ pub struct App {
     pub arrivals: Vec<Arrival> = []
     /// Captures waiting in the corner, oldest first.
     pub shelf: Vec<Card> = []
-    /// What starts once the cards are off the screen, and when. Only where the system can't leave
-    /// them out of a capture.
+    pub countdown: Option<Countdown> = .None
+    /// What starts once Kliq's own windows are off the screen, and when: after the timer, and where
+    /// the system can't leave the cards out of a capture.
     pub waiting: Option<(kliq_core.Action, u64)> = .None
     /// Newest first, and the folder they are in.
     pub recent: Vec<Recent> = []
@@ -143,8 +149,8 @@ pub struct App {
 
 pub fn overlay_title(pane: u64) -> str { "Kliq overlay ${pane}" }
 
-/// The window loop handles at most 16 windows; seven are Kliq's own small ones.
-pub fn App.has_room(s: App) -> bool { s.displays.len() + s.editors.len() + s.pins.len() + 7 < 16 }
+/// The window loop handles at most 16 windows; eight are Kliq's own small ones.
+pub fn App.has_room(s: App) -> bool { s.displays.len() + s.editors.len() + s.pins.len() + 8 < 16 }
 
 /// Kliq is in the Dock only while it has an ordinary window; pins and the overlay don't count.
 pub fn App.in_dock(s: App) -> bool { s.panel.open || !s.editors.is_empty() }
@@ -252,6 +258,11 @@ pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
         hud(mut sh, .Shelf, SHELF_TITLE, d, shelf_at(size, d), size, false)
         for c in s.shelf { if c.until_ns > 0 { sh.at("card ${c.id}", c.until_ns, .CardOver { id: c.id }) } }
     }
+    if s.countdown is .Some(c) {
+        let d = c.display
+        hud(mut sh, .Countdown, "Kliq timer", d, timer_at(d), COUNTDOWN, false)
+        sh.at("timer", c.next_ns, .Second)
+    }
     if s.notice is .Some(n) {
         let size = ui.Size { w: notice_width(n.text), h: NOTICE_H }
         hud(mut sh, .Notice, "Kliq notice", n.display, kliq_core.Pos.new((n.display.w - size.w) / 2.0, n.display.h - 130.0), size, true)
@@ -301,6 +312,7 @@ pub fn draw(w: Win, s: App, mut v: ui.View<Msg>) {
         .Card => v.scope("recording", { move m => .Record { m } }) { mut v => draw_record_card(s, mut v) }
         .Shelf => v.scope("shelf", { move e => .Shelf { e } }) { mut v => draw_shelf(s.shelf, mut v) }
         .Strip => if !s.scrolling.is_empty() { v.scope("scrolling", { move m => .Scroll { m } }) { mut v => draw_strip(s.scrolling[0], mut v) } }
+        .Countdown => if s.countdown is .Some(c) { v.scope("timer", { move m => .Count { m } }) { mut v => draw_countdown(c, mut v) } }
         .Notice => if s.notice is .Some(n) { draw_notice(n.text, mut v) }
     }
 }
@@ -341,6 +353,8 @@ pub fn update(mut s: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .RecordTick => s.jobs.push(.WatchRecording)
         .SavedOver => s.saved = .None
         .NoticeOver => s.notice = .None
+        .Second => s.jobs.push(.CountDown)
+        .Count { m: .Cancel } => s.countdown = .None
         .Shelf { e } => update_card(mut s, e.id, e.m)
         .CardOver { id } => s.unshelve(id)
         .Resume => {

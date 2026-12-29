@@ -78,6 +78,21 @@ priv fn path(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, points: [(f32, f32
     }
 }
 
+/// A circle around the middle of an icon, of eight arcs that bend where their ends' tangents meet.
+priv fn ring(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, radius: f32) {
+    let half: f32 = 0.392699
+    let far = radius / std.f32.cos(half)
+    for i in 0..8u64 {
+        let t = i.to_f32() * half * 2.0
+        c.quad_bezier(
+            ui.canvas.Pt.new(15.0 + radius * std.f32.cos(t), 15.0 + radius * std.f32.sin(t))
+            ui.canvas.Pt.new(15.0 + far * std.f32.cos(t + half), 15.0 + far * std.f32.sin(t + half))
+            ui.canvas.Pt.new(15.0 + radius * std.f32.cos(t + half * 2.0), 15.0 + radius * std.f32.sin(t + half * 2.0))
+            st
+        )
+    }
+}
+
 /// Icons are drawn on a 30 by 30 point square.
 pub fn paint_tool(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, t: Tool) {
     match t {
@@ -88,6 +103,15 @@ pub fn paint_tool(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, t: Tool) {
         }
         .Line => path(mut c, st, [(8.0, 22.0), (22.0, 8.0)])
         .Box => path(mut c, st, [(8.0, 9.0), (22.0, 9.0), (22.0, 21.0), (8.0, 21.0), (8.0, 9.0)])
+        .Oval => ring(mut c, st, 7.5)
+        .Spotlight => {
+            ring(mut c, st, 4.0)
+            for i in 0..8u64 {
+                let turn = i.to_f32() * 0.785398
+                let (x, y) = (std.f32.cos(turn), std.f32.sin(turn))
+                path(mut c, st, [(15.0 + x * 6.8, 15.0 + y * 6.8), (15.0 + x * 8.8, 15.0 + y * 8.8)])
+            }
+        }
         .Pen => {
             c.quad_bezier(ui.canvas.Pt.new(7.5, 18.0), ui.canvas.Pt.new(11.0, 5.0), ui.canvas.Pt.new(14.5, 15.0), st)
             c.quad_bezier(ui.canvas.Pt.new(14.5, 15.0), ui.canvas.Pt.new(18.0, 25.0), ui.canvas.Pt.new(22.5, 11.0), st)
@@ -98,14 +122,7 @@ pub fn paint_tool(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, t: Tool) {
             path(mut c, st, [(12.5, 22.0), (17.5, 22.0)])
         }
         .Step => {
-            let p: [(f32, f32); 8] = [(15.0, 7.0), (20.7, 9.3), (23.0, 15.0), (20.7, 20.7), (15.0, 23.0), (9.3, 20.7), (7.0, 15.0), (9.3, 9.3)]
-            // Eight arcs, each bent at the corner where its two ends' tangents meet.
-            for i in 0..8u64 {
-                let (ax, ay) = p[i]
-                let (bx, by) = p[(i + 1) % 8]
-                let bend: f32 = 1.172
-                c.quad_bezier(ui.canvas.Pt.new(ax, ay), ui.canvas.Pt.new(15.0 + ((ax + bx) / 2.0 - 15.0) * bend, 15.0 + ((ay + by) / 2.0 - 15.0) * bend), ui.canvas.Pt.new(bx, by), st)
-            }
+            ring(mut c, st, 8.0)
             path(mut c, st, [(13.2, 12.6), (15.4, 11.0), (15.4, 19.0)])
         }
         .Highlight => {

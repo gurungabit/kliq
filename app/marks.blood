@@ -59,6 +59,18 @@ pub fn draw_mark<M>(mut v: ui.View<M>, key: str, m: kliq_core.Mark, g: Placing, 
                 })
             }
         }
+        .Oval { at } => {
+            let c = at.center()
+            let half = 3.1415927 / OVAL_ARCS.to_f32()
+            // Each arc bends where the tangents at its two ends meet.
+            let far = 1.0 / std.f32.cos(half)
+            v.canvas_static(key, size) { mut p =>
+                for i in 0..OVAL_ARCS {
+                    let t = i.to_f32() * half * 2.0
+                    p.quad_bezier(g.at(on_oval(c, at, t, 1.0)), g.at(on_oval(c, at, t + half, far)), g.at(on_oval(c, at, t + half * 2.0, 1.0)), pen)
+                }
+            }
+        }
         .Pen { points } => {
             let n = points.len()
             dot(mut v, "${key} from", g.at(points[0]), width, ink)
@@ -107,6 +119,14 @@ pub fn draw_mark<M>(mut v: ui.View<M>, key: str, m: kliq_core.Mark, g: Placing, 
         }
         _ => {}
     }
+}
+
+/// Enough arcs that an ellipse as large as a screen has no corners.
+priv const OVAL_ARCS: u64 = 48
+
+/// The point at angle `t` of the ellipse in `at`, `far` times its radius from the middle `c`.
+priv fn on_oval(c: kliq_core.Pos, at: kliq_core.Area, t: f32, far: f32) -> kliq_core.Pos {
+    kliq_core.Pos.new(c.x + at.w / 2.0 * far * std.f32.cos(t), c.y + at.h / 2.0 * far * std.f32.sin(t))
 }
 
 /// Whether dark text reads better on `color` than white text.

@@ -19,7 +19,11 @@ Kliq lives in the menu bar or system tray. The shortcuts can be changed in Setti
 | ⌥⌘R | Record the screen; the same keys start and stop |
 | ⇧⌘9 | Measure distances and pick a color |
 
+**With a timer:** for an open menu or something you have to point at, choose "Capture with a timer" in Kliq's menu and 3, 5 or 10 seconds. The screen freezes when the time is up, and you pick the area then.
+
 Escape cancels. A new capture waits on a small card in the corner of the screen for 10 seconds. Point at it to copy or save it, drag it into another app, or click it to open the editor, where you mark it up, then copy, save or pin it. In the editor, drag the picture button next to the tools to put it into another app. Under "After capture", Settings can also open the editor straight away, or copy or save without asking.
+
+**Marking up:** each tool has a letter. O draws a circle, or an ellipse if you drag it wider. S is the spotlight: it dims everything but the part you drag over, and you can add more than one.
 
 **Scrolling capture:** pick an area or click a window, scroll down, up or sideways, then press Done. Or press Auto-scroll: Kliq scrolls to the end of the page and finishes by itself. Move the pointer away to pause it; feeds without an end go on until you press Done. On macOS this needs Kliq turned on under System Settings > Privacy & Security > Accessibility, and Kliq asks for it the first time. A small preview beside it shows the picture grow. Sidebars that stand still are left out of the picture. A video taller than the area can show a seam.
 

@@ -5,7 +5,7 @@
 namespace kliq
 
 @derive(Copy, Eq, Show)
-priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Shelf, Shelved, Read, Reading, Scroll, Scrolling, Record, Recording, Recorded, Done }
+priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Shelf, Shelved, Timer, Timed, Bare, Read, Reading, Scroll, Scrolling, Record, Recording, Recorded, Done }
 
 pub struct Check {
     pub dir: str
@@ -27,6 +27,8 @@ pub struct Check {
     priv settings_text: str = ""
     priv recorded: u64 = 0
     priv marks: Vec<kliq_core.Mark> = []
+    /// The timer's window as it was on the screen.
+    priv timer: kliq_core.Raster = kliq_core.Raster.empty()
 }
 
 priv const ROUNDS: u64 = 10
@@ -119,6 +121,12 @@ priv fn card_showing(s: App) -> bool needs { kliq_native.Capture } {
     if part.is_empty() { return false }
     let (_, most) = difference(part, kliq_core.Raster.filled(part.w, part.h, 0x336699ff))
     most <= 12
+}
+
+/// Where the timer has its words.
+priv fn timer_text(d: kliq_native.Display) -> kliq_core.Area {
+    let p = timer_at(d)
+    kliq_core.Area { x: p.x + 20.0, y: p.y + 14.0, w: COUNTDOWN.w - 40.0, h: 20.0 }
 }
 
 /// Part of the screen with Kliq's own windows, but without the cards in the corner.
@@ -298,6 +306,35 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             c.say("save from the card", s.shelf.is_empty() && s.notice is .Some(n) && n.text.starts_with("Saved"), if s.notice is .Some(n) { n.text.clone() } else { "no message" })
             s.notice = .None
             delete_recent(mut s)
+            s.jobs.push(.StartTimer { seconds: WAITS[0] })
+            // By then it says 1.
+            c.go(.Timer, 2500)
+        }
+        .Timer => {
+            let left = if s.countdown is .Some(t) { t.left } else { 0 }
+            c.timer = on_screen(s.displays[0], timer_text(s.displays[0]))
+            c.pressed_ns = now
+            c.say("timer", left == 1 && !s.overlay.is_open(), "${left} left after 2.5 seconds")
+            c.go(.Timed, 0)
+        }
+        .Timed => {
+            if !s.overlay.is_open() { return true }
+            let d = s.displays[0]
+            let shot = s.overlay.panes[0].shot
+            let under = shot.crop(kliq_core.to_pixels(timer_text(d), d.scale, shot.w, shot.h))
+            let (off, _) = difference(under, c.timer)
+            // Its letters alone are more than this, whatever is behind it.
+            c.say("timer left out of its capture", off > 500, "overlay ${(now - c.pressed_ns) / 1000000} ms later, ${off} of ${under.w * under.h} pixels differ")
+            c.timer = move under
+            s.close_overlay()
+            c.go(.Bare, 300)
+        }
+        .Bare => {
+            // A window that was still fading out would show as a faint copy. Not a failure by
+            // itself, because whatever is there may be moving.
+            let bare = on_screen(s.displays[0], timer_text(s.displays[0]))
+            let (off, most) = difference(bare, c.timer)
+            std.sys.Stdio.eprintln("      the same place without a timer: ${off} pixels differ, by at most ${most} of 255")
             c.go(.Read, 200)
         }
         .Read => {

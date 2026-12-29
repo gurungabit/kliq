@@ -5,7 +5,7 @@ namespace kliq
 pub const BAR: f32 = 52.0
 
 /// Smallest editor window that shows every tool.
-pub const EDITOR_MIN: ui.Size = ui.Size { w: 520.0, h: 360.0 }
+pub const EDITOR_MIN: ui.Size = ui.Size { w: 540.0, h: 360.0 }
 
 /// The stage left under the title bar in a window of `size`.
 pub fn stage_of(size: ui.Size) -> ui.Size { ui.Size { w: size.w, h: kliq_core.max_f(size.h - BAR, 1.0) } }
@@ -101,8 +101,8 @@ priv const DOCK_H: f32 = 44.0
 priv const DOCK_PAD: f32 = 6.0
 priv const DOCK_GAP: f32 = 2.0
 priv const DOCK_FLOAT: f32 = 14.0
-/// Eleven tools and the style button, with the gaps between them.
-priv const DOCK_W: f32 = 12.0 * ICON + 11.0 * DOCK_GAP + DOCK_PAD * 2.0
+/// Thirteen tools and the style button, with the gaps between them.
+priv const DOCK_W: f32 = 14.0 * ICON + 13.0 * DOCK_GAP + DOCK_PAD * 2.0
 /// The drag handle on its own palette, and the space before it.
 priv const HANDLE_W: f32 = ICON + DOCK_PAD * 2.0
 priv const HANDLE_GAP: f32 = 8.0
@@ -257,7 +257,7 @@ priv fn draw_stage(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
                 if moving != .Some(i) { draw_mark(mut v, "mark ${i}", e.doc.marks[i], g, size) }
             }
             if e.draft is .Some(m) {
-                if m.is_effect() { effect_preview(mut v, m, g) } else { draw_mark(mut v, "draft", m, g, size) }
+                if m.shape is .Spotlight { .. } { crop_preview(mut v, g.area(m.bounds()), size) } else if m.is_effect() { effect_preview(mut v, m, g) } else { draw_mark(mut v, "draft", m, g, size) }
             }
             if moving is .None && e.selected is .Some(i) { outline(mut v, "selection", g.area(e.doc.marks[i].bounds().grown(4.0 / e.zoom))) }
             if e.crop_draft is .Some(at) { crop_preview(mut v, g.area(kliq_core.Area.of_px(at)), size) }
