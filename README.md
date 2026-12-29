@@ -29,7 +29,10 @@ Escape cancels. A new capture waits on a small card in the corner of the screen 
 
 **Recent captures** in the menu holds the last 20 for a week and opens them with their marks still editable. They stay on this computer, in a folder only you can read, and include the original pixels under anything you blurred or cut off. Settings changes how long they stay or turns them off; turning them off deletes them.
 
-**Recording** takes an area, a window or, with Return, the whole screen, with the computer's sound if you like, and saves an MP4 in the save folder. The microphone is not recorded.
+**Recording** takes an area, a window or, with Return, the whole screen, with the computer's sound, your microphone or both if you like, and saves an MP4 in the save folder.
+
+- **Microphone:** turn it on in the bar before you press Record. The first time, macOS asks whether Kliq may use it. With both on, wear headphones, or the microphone also picks up what the speakers play.
+- **Pause** is in the bar and in Kliq's menu. What happens in a pause is left out of the video, and the icon turns orange. The microphone stays on in a pause, so the system still shows it in use, but nothing of it is kept.
 
 - While it runs, the menu bar shows a red icon with the time. Kliq asks after 10 minutes, and then every half hour, whether you meant to keep going. On macOS and Windows none of this is in the video.
 - The computer stays awake. When less than 1 GB is free, Kliq stops and saves what it has.
@@ -69,7 +72,7 @@ CLANG=clang-19 WGPU_NATIVE=/path/to/unpacked/wgpu-native scripts/build-linux.sh
 tar -xf dist/kliq-*.tar.gz -C /tmp && /tmp/kliq-*/install.sh
 ```
 
-Recording needs GStreamer 1.18 or newer; on Debian or Ubuntu `sudo apt install gstreamer1.0-tools gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-libav gstreamer1.0-pipewire`. Linux can't leave Kliq's own windows out of a video, so they go beside the recorded area or on another display. When the whole of a single display is recorded, only the red tray icon shows that it runs, and there is no reminder. A recorded window is the part of the screen where it was at the start.
+Recording needs GStreamer 1.18 or newer; on Debian or Ubuntu `sudo apt install gstreamer1.0-tools gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-libav gstreamer1.0-pipewire`. Linux can't leave Kliq's own windows out of a video, so they go beside the recorded area or on another display. When the whole of a single display is recorded, only the red tray icon shows that it runs, and there is no reminder. A recorded window is the part of the screen where it was at the start. Going on after a pause takes a moment, and after a crash each stretch between pauses is a file of its own.
 
 What differs by desktop:
 
@@ -82,6 +85,7 @@ What differs by desktop:
 
 ```sh
 blood check && blood lint && blood test kliq_core && blood test kliq
+cc -std=c23 -Inative tests/mix_test.c native/mix.c -lm -o /tmp/mix && /tmp/mix    # the sound mixer
 ```
 
 With no other Kliq running, this runs the real app through its main jobs on the real screen and prints what passed. It takes about 15 seconds, uses the clipboard, and saves pictures of Kliq's own test pattern in the folder you name, which must exist:
@@ -97,7 +101,7 @@ Start-Process -Wait build\windows\Kliq\Kliq.exe -ArgumentList '--check','C:/Temp
 Get-Content C:\Temp\kliq-check\report.txt
 ```
 
-To check scrolling and recording as well, add an area of the first display as `X,Y,W,H` in points, with something in it that scrolls slowly by itself. It keeps a 4-second video of that area; with `display` after it, also one of the whole screen, which shows whatever is on it. With `auto` after it, Kliq scrolls what is in the area itself.
+To check scrolling and recording as well, add an area of the first display as `X,Y,W,H` in points, with something in it that scrolls slowly by itself. It keeps a 4-second video of that area, with a pause in the middle that must not be in it; with `display` after it, also one of the whole screen, which shows whatever is on it. With `auto` after it, Kliq scrolls what is in the area itself, and with `mic` the video includes the microphone, once Kliq is allowed to use it.
 
 Then try by hand what it can't press or see: the shortcuts, Escape, the tray menu, both dialogs, dragging a pin, a second display with another scale, and unplugging a display.
 

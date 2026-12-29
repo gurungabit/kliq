@@ -6,6 +6,7 @@ priv const MENU_SETTINGS: u32 = 20
 priv const MENU_FOLDER: u32 = 21
 priv const MENU_QUIT: u32 = 22
 priv const MENU_DELETE_RECENT: u32 = 23
+priv const MENU_PAUSE: u32 = 24
 /// The timer's choices count up from here.
 priv const MENU_TIMER: u32 = 30
 /// The recent captures count up from here.
@@ -24,6 +25,7 @@ pub fn queue_event(mut s: App, e: kliq_native.Event) {
             MENU_FOLDER => s.jobs.push(.ShowFolder)
             MENU_QUIT => s.jobs.push(.Quit)
             MENU_DELETE_RECENT => s.jobs.push(.DeleteRecent)
+            MENU_PAUSE => if !s.recording.is_empty() { s.jobs.push(.PauseRecording { on: !(s.recording[0].phase is .Paused) }) }
             _ => if id >= MENU_TIMER && id < MENU_TIMER + WAITS.len().to_u32() { s.jobs.push(.StartTimer { seconds: WAITS[(id - MENU_TIMER).to_u64()] }) } else if id >= MENU_RECENT { s.jobs.push(.Reopen { index: (id - MENU_RECENT).to_u64() }) } else if id >= MENU_ACTIONS { start_action(mut s, id - MENU_ACTIONS, 0) }
         }
         .DisplaysChanged => s.jobs.push(.Rearrange)
@@ -99,6 +101,8 @@ pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs 
         .CardOutput { id, m } => card_output(mut s, id, m)
         .StartRecording => start_recording(mut s)
         .StopRecording => stop_recording(mut s, "")
+        .PauseRecording { on } => pause_recording(mut s, on)
+        .AskMic => ask_mic(mut s)
         .WatchRecording => watch_recording(mut s)
         .RecordingNow { is } => recording_event(mut s, is)
         .ShowRecording => {
@@ -281,10 +285,12 @@ pub fn apply_hotkeys(mut s: App) needs { kliq_native.Desktop } {
 
 pub fn show_menu(mut s: App) needs { kliq_native.Desktop } {
     let items: Vec<kliq_native.MenuItem> = []
-    let running = !s.recording.is_empty() && s.recording[0].phase is .Running
+    let paused = !s.recording.is_empty() && s.recording[0].phase is .Paused
+    let running = paused || !s.recording.is_empty() && s.recording[0].phase is .Running
     for a in kliq_core.ACTIONS {
         let label = if running && a is .Record { "Stop recording" } else { a.title() }
         items.push(kliq_native.MenuItem { id: MENU_ACTIONS + a.index().to_u32(), label, keys: s.settings.hotkey(a) })
+        if running && a is .Record { items.push(kliq_native.MenuItem { id: MENU_PAUSE, label: if paused { "Resume recording" } else { "Pause recording" } }) }
     }
     let waits: Vec<kliq_native.MenuItem> = []
     for i in 0..WAITS.len() { waits.push(kliq_native.MenuItem { id: MENU_TIMER + i.to_u32(), label: "${WAITS[i]} seconds" }) }
@@ -473,6 +479,7 @@ priv fn take(mut s: App, picked: Picked) needs { ui.WindowHost, kliq_native.Capt
             .Display { pane } | .Point { pane, .. } => Recording.new(s.overlay.panes[pane].display, .Display, s.overlay.panes[pane].shot.bounds(), can)
         }
         s.close_overlay()
+        ready.mic = kliq_native.Recorder.mic()
         if !ready.at.is_empty() { s.recording = [move ready] }
         return
     }

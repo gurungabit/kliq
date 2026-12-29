@@ -81,11 +81,12 @@ NSSet<NSNumber *> *kliq_mac_tray_windows(void) {
     return found;
 }
 
-void kliq_tray_recording(int64_t seconds) {
+void kliq_tray_recording(int64_t seconds, uint32_t paused) {
     @autoreleasepool {
         NSStatusBarButton *b = g_tray.item.button;
         if (!b) return;
         static NSImage *normal;
+        static uint32_t shown;
         if (!normal) normal = b.image;
         if (seconds < 0) {
             b.image = normal;
@@ -94,13 +95,15 @@ void kliq_tray_recording(int64_t seconds) {
             b.toolTip = @"Kliq";
             return;
         }
-        if (b.image == normal) {
-            NSImage *dot = [NSImage imageWithSystemSymbolName:@"record.circle.fill" accessibilityDescription:@"Kliq is recording"];
-            b.image = [dot imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[ NSColor.whiteColor, NSColor.systemRedColor ]]];
+        if (b.image == normal || shown != paused) {
+            shown = paused;
+            NSString *say = paused ? @"Kliq's recording is paused" : @"Kliq is recording";
+            NSImage *dot = [NSImage imageWithSystemSymbolName:paused ? @"pause.circle.fill" : @"record.circle.fill" accessibilityDescription:say];
+            b.image = [dot imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[ NSColor.whiteColor, paused ? NSColor.systemOrangeColor : NSColor.systemRedColor ]]];
             b.imagePosition = NSImageLeading;
             b.font = [NSFont monospacedDigitSystemFontOfSize:NSFont.systemFontSize weight:NSFontWeightRegular];
             g_tray.item.length = NSVariableStatusItemLength;
-            b.toolTip = @"Kliq is recording";
+            b.toolTip = say;
         }
         long long h = seconds / 3600, m = seconds / 60 % 60, s = seconds % 60;
         b.title = h > 0 ? [NSString stringWithFormat:@" %lld:%02lld:%02lld", h, m, s] : [NSString stringWithFormat:@" %lld:%02lld", m, s];

@@ -1,15 +1,19 @@
 // Screen recording on Windows: GDI copies the screen thirty times a second, Media Foundation makes
-// the H.264 and AAC, and WASAPI delivers what the computer plays.
+// the H.264 and AAC, and WASAPI delivers what the computer plays and what the microphone hears.
 //
 // The MP4 is written in fragments, each with its own index, so a recording survives when the
 // program dies. One thread does everything from the first frame to the finished file.
 #include "kliq_win.h"
+#include "mix.h"
 #include <audioclient.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
 #include <mmdeviceapi.h>
+#include <mmreg.h>
+#include <mmsystem.h>
+#include <shellapi.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,7 +21,6 @@
 #define max(a, b) ((a) > (b) ? (a) : (b))
 #define FPS 30
 #define SECOND 10000000ll  // Media Foundation counts in 100 ns
-#define RATE 48000
 #define MAX_W 4096.0
 #define MAX_H 2304.0
 #define MIN_SIDE 64  // the encoder refuses less
@@ -27,11 +30,20 @@ static const IID IID_ENUMERATOR = { 0xA95664D2, 0x9614, 0x4F35, { 0xA7, 0x46, 0x
 static const IID IID_CLIENT = { 0x1CB9AD4C, 0xDBFA, 0x4C32, { 0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2 } };
 static const IID IID_CAPTURE = { 0xC8ADBD64, 0xE71E, 0x48A0, { 0xA4, 0xDE, 0x18, 0x5C, 0x39, 0x5C, 0xD3, 0x17 } };
 
+// A device that is listened to.
+typedef struct Ear {
+    EDataFlow flow;
+    IAudioClient *client;
+    IAudioCaptureClient *capture;
+    wchar_t *device;  // its id
+} Ear;
+
 typedef struct Recorder {
     KliqRecord what;
     wchar_t *path;
     HANDLE thread, ready, stop;
     bool ok;  // set before `ready`
+    volatile LONG pause;
 
     // The picture as it is encoded, and the part of the screen it shows.
     int w, h;
@@ -42,19 +54,18 @@ typedef struct Recorder {
 
     IMFSinkWriter *writer;
     DWORD video, sound;
-    int64_t begin;  // when the first frame was taken
+    KliqClock clock;  // begins with the first frame
 
     IMMDeviceEnumerator *devices;
-    IAudioClient *client;
-    IAudioCaptureClient *capture;
-    wchar_t *device;         // the id of the device that is listened to
-    int64_t device_checked;
-    int64_t sound_frames;    // sound written so far
+    Ear ears[KLIQ_MIX_SOURCES];
+    bool listens[KLIQ_MIX_SOURCES];
+    int64_t checked;  // when the devices were looked at last
+    KliqMix mix;
 } Recorder;
 
 static Recorder *g_recorder;  // only touched on the UI thread
 
-static int64_t now(void) { return (int64_t)(kliq_now_ns() / 100); }
+static int64_t now(void) { return (int64_t)kliq_now_ns(); }
 
 // Picture
 
@@ -152,90 +163,93 @@ static void fill_picture(Recorder *r, BYTE *to, const void *from) { (void)from; 
 
 // Sound
 
-typedef struct Chunk { const BYTE *data; UINT32 frames; } Chunk;  // no data means silence
+typedef struct Chunk { const float *data; int64_t frames; } Chunk;
 
 static void fill_sound(Recorder *r, BYTE *to, const void *from) {
     (void)r;
     const Chunk *c = from;
-    if (c->data) memcpy(to, c->data, (size_t)c->frames * 4);
-    else memset(to, 0, (size_t)c->frames * 4);
+    int16_t *out = (int16_t *)to;
+    for (int64_t i = 0; i < c->frames * 2; i++) out[i] = (int16_t)(c->data[i] * 32767.0f);
 }
 
-static HRESULT add_sound(Recorder *r, const BYTE *data, int64_t frames) {
+// Hands the mix to the encoder up to a place in the recording.
+static HRESULT write_sound(Recorder *r, int64_t until) {
+    enum { MOST = KLIQ_MIX_RATE / 10 };
+    float mixed[MOST * 2];
     HRESULT hr = S_OK;
-    while (frames > 0 && SUCCEEDED(hr)) {
-        Chunk c = { data, (UINT32)min(frames, RATE / 10) };
-        hr = write_sample(r, r->sound, c.frames * 4, r->sound_frames * SECOND / RATE, (int64_t)c.frames * SECOND / RATE, fill_sound, &c);
-        r->sound_frames += c.frames;
-        frames -= c.frames;
-        if (data) data += (size_t)c.frames * 4;
+    while (SUCCEEDED(hr)) {
+        int64_t at = r->mix.done;
+        Chunk c = { mixed, kliq_mix_take(&r->mix, until * KLIQ_MIX_RATE / 1000000000, mixed, MOST) };
+        if (c.frames == 0) break;
+        hr = write_sample(r, r->sound, (DWORD)c.frames * 4, at * SECOND / KLIQ_MIX_RATE, c.frames * SECOND / KLIQ_MIX_RATE, fill_sound, &c);
     }
     return hr;
 }
 
-static void sound_close(Recorder *r) {
-    if (r->capture) IAudioCaptureClient_Release(r->capture);
-    if (r->client) { IAudioClient_Stop(r->client); IAudioClient_Release(r->client); }
-    r->capture = NULL;
-    r->client = NULL;
-    CoTaskMemFree(r->device);
-    r->device = NULL;
+static void ear_close(Ear *e) {
+    if (e->capture) IAudioCaptureClient_Release(e->capture);
+    if (e->client) { IAudioClient_Stop(e->client); IAudioClient_Release(e->client); }
+    CoTaskMemFree(e->device);
+    *e = (Ear){ .flow = e->flow };
 }
 
-// Listens to the device that plays sound now. Without one the recording stays silent.
-static void sound_open(Recorder *r) {
-    sound_close(r);
+// Listens to the device that is in use now. Without one that part of the sound stays silent.
+static void ear_open(Recorder *r, Ear *e) {
+    ear_close(e);
     IMMDevice *dev = NULL;
-    if (!r->devices || FAILED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(r->devices, eRender, eConsole, &dev))) return;
-    WAVEFORMATEX f = { .wFormatTag = WAVE_FORMAT_PCM, .nChannels = 2, .nSamplesPerSec = RATE, .wBitsPerSample = 16, .nBlockAlign = 4, .nAvgBytesPerSec = RATE * 4 };
-    DWORD flags = AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-    HRESULT hr = IMMDevice_GetId(dev, &r->device);
-    if (SUCCEEDED(hr)) hr = IMMDevice_Activate(dev, &IID_CLIENT, CLSCTX_ALL, NULL, (void **)&r->client);
-    if (SUCCEEDED(hr)) hr = IAudioClient_Initialize(r->client, AUDCLNT_SHAREMODE_SHARED, flags, SECOND, 0, &f, NULL);
-    if (SUCCEEDED(hr)) hr = IAudioClient_GetService(r->client, &IID_CAPTURE, (void **)&r->capture);
-    if (SUCCEEDED(hr)) hr = IAudioClient_Start(r->client);
+    if (!r->devices || FAILED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(r->devices, e->flow, eConsole, &dev))) return;
+    WAVEFORMATEX f = { .wFormatTag = WAVE_FORMAT_IEEE_FLOAT, .nChannels = 2, .nSamplesPerSec = KLIQ_MIX_RATE, .wBitsPerSample = 32, .nBlockAlign = 8, .nAvgBytesPerSec = KLIQ_MIX_RATE * 8 };
+    DWORD flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+    if (e->flow == eRender) flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
+    HRESULT hr = IMMDevice_GetId(dev, &e->device);
+    if (SUCCEEDED(hr)) hr = IMMDevice_Activate(dev, &IID_CLIENT, CLSCTX_ALL, NULL, (void **)&e->client);
+    if (SUCCEEDED(hr)) hr = IAudioClient_Initialize(e->client, AUDCLNT_SHAREMODE_SHARED, flags, SECOND, 0, &f, NULL);
+    if (SUCCEEDED(hr)) hr = IAudioClient_GetService(e->client, &IID_CAPTURE, (void **)&e->capture);
+    if (SUCCEEDED(hr)) hr = IAudioClient_Start(e->client);
     IMMDevice_Release(dev);
-    if (FAILED(hr)) sound_close(r);
+    if (FAILED(hr)) ear_close(e);
 }
 
-// Someone plugged in headphones: Windows plays to another device from then on.
-static bool device_changed(const Recorder *r) {
+// Someone plugged in headphones: Windows uses another device from then on.
+static bool device_changed(const Recorder *r, const Ear *e) {
     IMMDevice *dev = NULL;
     LPWSTR id = NULL;
-    if (!r->devices || FAILED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(r->devices, eRender, eConsole, &dev))) return r->device != NULL;
-    bool changed = SUCCEEDED(IMMDevice_GetId(dev, &id)) && (!r->device || wcscmp(id, r->device) != 0);
+    if (!r->devices || FAILED(IMMDeviceEnumerator_GetDefaultAudioEndpoint(r->devices, e->flow, eConsole, &dev))) return e->device != NULL;
+    bool changed = SUCCEEDED(IMMDevice_GetId(dev, &id)) && (!e->device || wcscmp(id, e->device) != 0);
     CoTaskMemFree(id);
     IMMDevice_Release(dev);
     return changed;
 }
 
-// Writes the sound up to about `t`. Every packet says when it was heard; nothing comes while
+// Puts what was heard so far into the mix. Every packet says when it was heard; nothing comes while
 // nothing plays. Following those times instead of counting keeps sound and picture together for hours.
-static HRESULT drain_sound(Recorder *r, int64_t t) {
-    HRESULT hr = S_OK;
-    if (t - r->device_checked > 2 * SECOND) {
-        r->device_checked = t;
-        if (!r->client || device_changed(r)) sound_open(r);
-    }
-    UINT32 frames = 0;
-    while (r->capture && SUCCEEDED(hr)) {
-        HRESULT got = IAudioCaptureClient_GetNextPacketSize(r->capture, &frames);
+static void listen_to(Recorder *r, int source) {
+    Ear *e = &r->ears[source];
+    while (e->capture) {
+        UINT32 frames = 0;
         BYTE *data = NULL;
         DWORD flags = 0;
         UINT64 heard = 0;
-        if (got == S_OK && frames > 0) got = IAudioCaptureClient_GetBuffer(r->capture, &data, &frames, &flags, NULL, &heard);
-        if (FAILED(got)) { sound_close(r); break; }  // the device went away
-        if (got != S_OK || frames == 0) break;
-        int64_t at = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR ? r->sound_frames : ((int64_t)heard - r->begin) * RATE / SECOND;
-        int64_t gap = at - r->sound_frames, skip = 0;
-        if (gap > RATE / 20) hr = add_sound(r, NULL, gap);
-        else if (gap < -RATE / 20) skip = min(-gap, (int64_t)frames);
-        if (SUCCEEDED(hr)) hr = add_sound(r, flags & AUDCLNT_BUFFERFLAGS_SILENT ? NULL : data + skip * 4, (int64_t)frames - skip);
-        IAudioCaptureClient_ReleaseBuffer(r->capture, frames);
+        HRESULT got = IAudioCaptureClient_GetNextPacketSize(e->capture, &frames);
+        if (got == S_OK && frames > 0) got = IAudioCaptureClient_GetBuffer(e->capture, &data, &frames, &flags, NULL, &heard);
+        if (FAILED(got)) { ear_close(e); return; }  // the device went away
+        if (got != S_OK || frames == 0) return;
+        bool timed = !(flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR);
+        KliqCut cut = kliq_clock_cut(&r->clock, timed ? (int64_t)heard * 100 : now(), frames);
+        const float *f = flags & AUDCLNT_BUFFERFLAGS_SILENT ? NULL : (const float *)data + cut.skip * 2;
+        kliq_mix_add(&r->mix, source, timed ? cut.at : -1, f, f ? f + 1 : NULL, 2, cut.frames);
+        IAudioCaptureClient_ReleaseBuffer(e->capture, frames);
     }
-    int64_t late = (t - r->begin) * RATE / SECOND - r->sound_frames;
-    if (SUCCEEDED(hr) && late > RATE / 2) hr = add_sound(r, NULL, late - RATE / 4);
-    return hr;
+}
+
+static void listen_all(Recorder *r, int64_t t) {
+    bool check = t - r->checked > 2000000000;
+    if (check) r->checked = t;
+    for (int i = 0; i < KLIQ_MIX_SOURCES; i++) {
+        if (!r->listens[i]) continue;
+        if (check && (!r->ears[i].client || device_changed(r, &r->ears[i]))) ear_open(r, &r->ears[i]);
+        listen_to(r, i);
+    }
 }
 
 // File
@@ -281,13 +295,13 @@ static HRESULT add_audio(Recorder *r) {
         IMFMediaType *t = both[i];
         IMFMediaType_SetGUID(t, &MF_MT_MAJOR_TYPE, &MFMediaType_Audio);
         IMFMediaType_SetGUID(t, &MF_MT_SUBTYPE, i == 0 ? &MFAudioFormat_AAC : &MFAudioFormat_PCM);
-        IMFMediaType_SetUINT32(t, &MF_MT_AUDIO_SAMPLES_PER_SECOND, RATE);
+        IMFMediaType_SetUINT32(t, &MF_MT_AUDIO_SAMPLES_PER_SECOND, KLIQ_MIX_RATE);
         IMFMediaType_SetUINT32(t, &MF_MT_AUDIO_NUM_CHANNELS, 2);
         hr = IMFMediaType_SetUINT32(t, &MF_MT_AUDIO_BITS_PER_SAMPLE, 16);
     }
     if (SUCCEEDED(hr)) {
         IMFMediaType_SetUINT32(in, &MF_MT_AUDIO_BLOCK_ALIGNMENT, 4);
-        IMFMediaType_SetUINT32(in, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, RATE * 4);
+        IMFMediaType_SetUINT32(in, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, KLIQ_MIX_RATE * 4);
         hr = IMFMediaType_SetUINT32(out, &MF_MT_AUDIO_AVG_BYTES_PER_SECOND, 20000);  // 160 kbit/s
     }
     if (SUCCEEDED(hr)) hr = IMFSinkWriter_AddStream(r->writer, out, &r->sound);
@@ -320,16 +334,22 @@ static bool open_all(Recorder *r) {
     if (SUCCEEDED(hr)) hr = MFCreateSinkWriterFromURL(r->path, NULL, a, &r->writer);
     if (a) IMFAttributes_Release(a);
     if (SUCCEEDED(hr)) hr = add_video(r);
-    if (SUCCEEDED(hr) && r->what.sound) {
-        hr = add_audio(r);
-        if (SUCCEEDED(hr) && SUCCEEDED(CoCreateInstance(&ENUMERATOR, NULL, CLSCTX_ALL, &IID_ENUMERATOR, (void **)&r->devices))) sound_open(r);
+    r->listens[KLIQ_MIX_COMPUTER] = r->what.sound != 0;
+    r->listens[KLIQ_MIX_MICROPHONE] = r->what.microphone != 0;
+    r->ears[KLIQ_MIX_COMPUTER].flow = eRender;
+    r->ears[KLIQ_MIX_MICROPHONE].flow = eCapture;
+    if (SUCCEEDED(hr) && (r->what.sound || r->what.microphone)) {
+        hr = kliq_mix_open(&r->mix) ? add_audio(r) : E_OUTOFMEMORY;
+        if (SUCCEEDED(hr) && SUCCEEDED(CoCreateInstance(&ENUMERATOR, NULL, CLSCTX_ALL, &IID_ENUMERATOR, (void **)&r->devices)))
+            for (int i = 0; i < KLIQ_MIX_SOURCES; i++) if (r->listens[i]) ear_open(r, &r->ears[i]);
     }
     if (SUCCEEDED(hr)) hr = IMFSinkWriter_BeginWriting(r->writer);
     return SUCCEEDED(hr);
 }
 
 static void close_all(Recorder *r) {
-    sound_close(r);
+    for (int i = 0; i < KLIQ_MIX_SOURCES; i++) ear_close(&r->ears[i]);
+    kliq_mix_close(&r->mix);
     if (r->devices) IMMDeviceEnumerator_Release(r->devices);
     if (r->writer) IMFSinkWriter_Release(r->writer);
     if (r->dc) {
@@ -349,24 +369,47 @@ static uint32_t record(Recorder *r) {
     if (!timer) return KLIQ_RECORD_FAILED;
     HANDLE waits[2] = { r->stop, timer };
     uint32_t how = KLIQ_RECORD_DONE;
-    int64_t frame = 0;
-    r->begin = now();
+    bool sound = r->mix.ring != NULL;
+    int64_t frame = -1;  // written last
+    r->clock = kliq_clock(now());
     for (;;) {
         RECT at;
         bool hidden;
         if (!source(r, &at, &hidden)) { how = KLIQ_RECORD_CUT; break; }
-        // The lock screen can't be copied, so the last picture stays, as for a minimized window.
-        if (!hidden) take(r, at);
-        int64_t t = frame * SECOND / FPS;
-        HRESULT hr = write_sample(r, r->video, (DWORD)(r->w * r->h * 3 / 2), t, SECOND / FPS, fill_picture, NULL);
-        if (SUCCEEDED(hr) && r->what.sound) hr = drain_sound(r, now());
-        if (FAILED(hr)) { how = frame == 0 ? KLIQ_RECORD_FAILED : KLIQ_RECORD_CUT; break; }
-        if (frame == 0) kliq_win_push(KLIQ_EVENT_RECORD, KLIQ_RECORD_STARTED, kliq_now_ns());
-        // Frames the computer had no time for are skipped, never delayed.
-        frame = max(frame + 1, (now() - r->begin) * FPS / SECOND);
-        LARGE_INTEGER due = { .QuadPart = -max(r->begin + frame * SECOND / FPS - now(), 1ll) };
+        int64_t t = now();
+        bool pause = InterlockedCompareExchange(&r->pause, 0, 0) != 0;
+        if (frame >= 0 && pause != r->clock.paused) {
+            if (pause) {
+                kliq_clock_pause(&r->clock, t);
+            } else {
+                kliq_clock_resume(&r->clock, t);
+                kliq_mix_rejoin(&r->mix);
+            }
+            kliq_win_push(KLIQ_EVENT_RECORD, pause ? KLIQ_RECORD_PAUSED : KLIQ_RECORD_RESUMED, (uint64_t)t);
+        }
+        HRESULT hr = S_OK;
+        if (!r->clock.paused) {
+            // The lock screen can't be copied, so the last picture stays, as for a minimized window.
+            if (!hidden) take(r, at);
+            // Frames the computer had no time for are skipped, never delayed.
+            int64_t next = max(frame + 1, kliq_clock_place(&r->clock, t) * FPS / 1000000000);
+            hr = write_sample(r, r->video, (DWORD)(r->w * r->h * 3 / 2), next * SECOND / FPS, SECOND / FPS, fill_picture, NULL);
+            if (SUCCEEDED(hr) && frame < 0) kliq_win_push(KLIQ_EVENT_RECORD, KLIQ_RECORD_STARTED, kliq_now_ns());
+            if (SUCCEEDED(hr)) frame = next;
+        }
+        if (sound) listen_all(r, t);
+        if (sound && SUCCEEDED(hr)) hr = write_sound(r, kliq_clock_place(&r->clock, t - KLIQ_MIX_LATE));
+        if (FAILED(hr)) { how = frame < 0 ? KLIQ_RECORD_FAILED : KLIQ_RECORD_CUT; break; }
+        t = now();
+        int64_t wait = r->clock.paused ? 1000000000 / FPS : (frame + 1) * 1000000000 / FPS - kliq_clock_place(&r->clock, t);
+        LARGE_INTEGER due = { .QuadPart = -max(wait / 100, 1ll) };
         SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
         if (WaitForMultipleObjects(2, waits, FALSE, 1000) == WAIT_OBJECT_0) break;
+    }
+    if (sound && how != KLIQ_RECORD_FAILED) {
+        int64_t t = now();
+        listen_all(r, t);
+        write_sound(r, kliq_clock_place(&r->clock, t));
     }
     CloseHandle(timer);
     if (how == KLIQ_RECORD_FAILED) return how;
@@ -397,7 +440,22 @@ static DWORD WINAPI record_thread(LPVOID ctx) {
     return 0;
 }
 
-uint32_t kliq_record_can(void) { return KLIQ_CAN_RECORD | KLIQ_CAN_RECORD_SOUND | KLIQ_CAN_HIDE_OWN; }
+uint32_t kliq_record_can(void) { return KLIQ_CAN_RECORD | KLIQ_CAN_RECORD_SOUND | KLIQ_CAN_HIDE_OWN | KLIQ_CAN_RECORD_MIC; }
+
+// Windows has one switch for the microphone as a whole and one for all ordinary programs.
+static bool mic_denied(const wchar_t *key) {
+    wchar_t say[16] = L"";
+    DWORD bytes = sizeof say;
+    return RegGetValueW(HKEY_CURRENT_USER, key, L"Value", RRF_RT_REG_SZ, NULL, say, &bytes) == ERROR_SUCCESS && wcscmp(say, L"Deny") == 0;
+}
+
+uint32_t kliq_mic_access(void) {
+    if (waveInGetNumDevs() == 0) return KLIQ_MIC_NONE;
+#define CONSENT L"Software\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone"
+    return mic_denied(CONSENT) || mic_denied(CONSENT L"\\NonPackaged") ? KLIQ_MIC_ASK : KLIQ_MIC_READY;
+}
+
+void kliq_mic_ask(void) { ShellExecuteW(NULL, L"open", L"ms-settings:privacy-microphone", NULL, NULL, SW_SHOWNORMAL); }
 
 static void forget(void) {
     Recorder *r = g_recorder;
@@ -428,6 +486,8 @@ int32_t kliq_record_start(const KliqRecord *what, const uint8_t *path, size_t le
     forget();
     return KLIQ_ERR_FAILED;
 }
+
+void kliq_record_pause(uint32_t on) { if (g_recorder) InterlockedExchange(&g_recorder->pause, on != 0); }
 
 void kliq_record_stop(void) { if (g_recorder) SetEvent(g_recorder->stop); }
 

@@ -57,19 +57,75 @@ test "answering the reminder and hiding the bar keep the recording going" {
 
 test "only a system that records sound is asked for it" {
     let r = running(.Window { id: 9 }, 1)
-    assert r.recording[0].target(true) == kliq_native.Target { window: 9, display: 1, x: 201, y: 201, w: 900, h: 700, sound: 0 }
+    r.settings.record_sound = true
+    assert r.recording[0].target(r.settings) == kliq_native.Target { window: 9, display: 1, x: 201, y: 201, w: 900, h: 700, sound: 0 }
     r.recording[0].can = 3
-    assert r.recording[0].target(true).sound == 1 && r.recording[0].target(false).sound == 0
+    assert r.recording[0].target(r.settings).sound == 1
+    r.settings.record_sound = false
+    assert r.recording[0].target(r.settings).sound == 0
+}
+
+test "the microphone is recorded only when the user wants it and the system allows it" {
+    let s = running(.Display, 15)
+    s.recording[0].phase = .Ready
+    turn(mut s, .Record { m: .Mic { on: true } })
+    assert s.settings.record_mic && s.jobs.len() == 2 && s.jobs[1] is .AskMic
+    s.recording[0].mic = .Locked
+    assert s.recording[0].target(s.settings).microphone == 0
+    s.recording[0].mic = .Ready
+    assert s.recording[0].target(s.settings).microphone == 1
+    s.recording[0].can = 7
+    assert s.recording[0].target(s.settings).microphone == 0
+    s.jobs.clear()
+    turn(mut s, .Record { m: .Mic { on: false } })
+    assert !s.settings.record_mic && s.jobs.len() == 1
+}
+
+test "the clock stands still in a pause, and a forgotten pause asks too" {
+    let s = running(.Area, 15)
+    let r = s.recording[0]
+    let _ = r.tick(105 * S)
+    r.turn(.Paused, 107 * S)
+    assert r.phase is .Paused && r.seconds() == 7
+    assert !r.tick(700 * S) && r.seconds() == 7
+    assert r.tick(707 * S) && r.idle == 600 && !r.tick(708 * S)
+    r.turn(.Paused, 800 * S)
+    assert r.paused_ns == 107 * S
+    r.turn(.Running, 1107 * S)
+    assert r.phase is .Running && r.seconds() == 7 && !r.tick(1110 * S) && r.seconds() == 10
+    // The reminder counts what was recorded, not what was left out.
+    assert !r.tick(1699 * S) && r.tick(1700 * S)
+}
+
+test "a pause is asked for once and only begins when the recorder says so" {
+    provide { std.sys.Host, ui.WindowHost, kliq_native.Sys, kliq_native.Capture.Demo, kliq_native.Desktop.Live, FullDisk } {
+        let s = running(.Area, 15)
+        s.recording[0].since_ns = 1
+        turn(mut s, .Record { m: .Pause { on: true } })
+        assert s.jobs.len() == 1 && s.jobs[0] is .PauseRecording { on: true }
+        pause_recording(mut s, false)
+        assert !s.recording[0].turning
+        pause_recording(mut s, true)
+        assert s.recording[0].turning && s.recording[0].phase is .Running
+        s.recording[0].turn(.Paused, 9 * S)
+        assert !s.recording[0].turning
+        // Stopping works from a pause as well.
+        stop_recording(mut s, "")
+        assert s.recording[0].phase is .Stopping && s.recording[0].seconds() == 8
+    }
 }
 
 /// A recorder on a disk that is almost full; it starts, but never reports anything.
 priv layer FullDisk: kliq_native.Recorder {
     fn abilities() -> u32 { 7 }
     fn start(what: kliq_native.Target, path: str) -> bool { true }
+    fn pause(on: bool) {}
     fn stop() {}
     fn wait() {}
     fn free_space(path: str) -> u64 { 900_000_000 }
-    fn show_time(seconds: Option<u64>) {}
+    fn show_time(seconds: Option<u64>, paused: bool) {}
+    fn mic() -> kliq_native.Mic { .Ready }
+    fn ask_mic() {}
 }
 
 test "a recording is stopped when the disk is almost full" {

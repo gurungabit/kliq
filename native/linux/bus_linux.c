@@ -156,6 +156,23 @@ void kliq_bus_close_session(char *session) {
     g_free(session);
 }
 
+int kliq_bus_screencast_again(const char *session) {
+    GUnixFDList *fds = NULL;
+    GVariantBuilder o;
+    g_variant_builder_init(&o, G_VARIANT_TYPE_VARDICT);
+    GVariant *r = g_dbus_connection_call_with_unix_fd_list_sync(g_bus, PORTAL, PORTAL_PATH, "org.freedesktop.portal.ScreenCast", "OpenPipeWireRemote",
+        g_variant_new("(oa{sv})", session, &o), G_VARIANT_TYPE("(h)"), G_DBUS_CALL_FLAGS_NONE, 10000, NULL, &fds, NULL, NULL);
+    int fd = -1;
+    if (r) {
+        gint32 at = 0;
+        g_variant_get(r, "(h)", &at);
+        if (fds) fd = g_unix_fd_list_get(fds, at, NULL);
+        g_variant_unref(r);
+    }
+    if (fds) g_object_unref(fds);
+    return fd;
+}
+
 bool kliq_bus_screencast(int *fd, uint32_t *node, char **session) {
     static const char iface[] = "org.freedesktop.portal.ScreenCast";
     GVariantBuilder o;
@@ -191,17 +208,7 @@ bool kliq_bus_screencast(int *fd, uint32_t *node, char **session) {
     g_variant_unref(r);
     if (!got) return false;
 
-    GUnixFDList *fds = NULL;
-    g_variant_builder_init(&o, G_VARIANT_TYPE_VARDICT);
-    r = g_dbus_connection_call_with_unix_fd_list_sync(g_bus, PORTAL, PORTAL_PATH, iface, "OpenPipeWireRemote",
-        g_variant_new("(oa{sv})", *session, &o), G_VARIANT_TYPE("(h)"), G_DBUS_CALL_FLAGS_NONE, 10000, NULL, &fds, NULL, NULL);
-    if (r) {
-        gint32 at = 0;
-        g_variant_get(r, "(h)", &at);
-        *fd = fds ? g_unix_fd_list_get(fds, at, NULL) : -1;
-        g_variant_unref(r);
-    }
-    if (fds) g_object_unref(fds);
+    *fd = kliq_bus_screencast_again(*session);
     return *fd >= 0;
 }
 
@@ -374,6 +381,7 @@ static GMutex g_menu_mu;
 static bool g_tray_wanted, g_item_there;
 static _Atomic bool g_menu_dirty;
 static _Atomic int64_t g_recording = -1;  // seconds, or -1
+static _Atomic bool g_paused;
 
 static const char ITEM_XML[] =
     "<node><interface name='org.kde.StatusNotifierItem'>"
@@ -408,11 +416,11 @@ static const char MENU_XML[] =
 static const char APP_XML[] = "<node><interface name='" APP_ID "'><method name='Do'><arg type='s' direction='in'/></method></interface></node>";
 
 // Four corners around a dot, the same idea as the icon on macOS, as big-endian ARGB. A recording
-// shows a large red dot.
+// shows a large red dot, and an orange one with two bars while it is paused.
 static GVariant *icon_pixels(void) {
     // Only KDE's light panels are light; GNOME's bar is dark either way.
     const char *desk = g_getenv("XDG_CURRENT_DESKTOP");
-    bool red = atomic_load(&g_recording) >= 0;
+    bool red = atomic_load(&g_recording) >= 0, paused = atomic_load(&g_paused);
     uint8_t ink = desk && strstr(desk, "KDE") && !atomic_load(&g_dark) ? 0x30 : 0xf0;
     GVariantBuilder all;
     g_variant_builder_init(&all, G_VARIANT_TYPE("a(iiay)"));
@@ -427,7 +435,8 @@ static GVariant *icon_pixels(void) {
                 int dx = 2 * x + 1 - n, dy = 2 * y + 1 - n;
                 if (red) {
                     if (dx * dx + dy * dy > n * n * 6 / 10) continue;
-                    memcpy(p, (const uint8_t[]){ 255, 0xff, 0x45, 0x3a }, 4);
+                    bool bar = paused && b >= 6 && a >= 7 && a < 10;
+                    memcpy(p, bar ? (const uint8_t[]){ 255, 255, 255, 255 } : paused ? (const uint8_t[]){ 255, 0xff, 0x95, 0 } : (const uint8_t[]){ 255, 0xff, 0x45, 0x3a }, 4);
                 } else if (corner || (a >= 9 && b >= 9)) {
                     p[0] = 255;
                     p[1] = p[2] = p[3] = ink;
@@ -449,7 +458,7 @@ static GVariant *item_prop(GDBusConnection *c, const char *sender, const char *p
     if (strcmp(name, "ToolTip") == 0) {
         char tip[64] = "Kliq";
         int64_t s = atomic_load(&g_recording);
-        if (s >= 0) g_snprintf(tip, sizeof tip, "Kliq is recording: %d:%02d:%02d", (int)(s / 3600), (int)(s / 60 % 60), (int)(s % 60));
+        if (s >= 0) g_snprintf(tip, sizeof tip, "%s: %d:%02d:%02d", atomic_load(&g_paused) ? "Kliq's recording is paused" : "Kliq is recording", (int)(s / 3600), (int)(s / 60 % 60), (int)(s % 60));
         return g_variant_new("(s@a(iiay)ss)", "", g_variant_new_array(G_VARIANT_TYPE("(iiay)"), NULL, 0), tip, "");
     }
     if (strcmp(name, "ItemIsMenu") == 0) return g_variant_new_boolean(TRUE);
@@ -632,10 +641,11 @@ uint32_t kliq_tray_show(void) {
     return there ? 1u : 0u;
 }
 
-void kliq_tray_recording(int64_t seconds) {
+void kliq_tray_recording(int64_t seconds, uint32_t paused) {
     int64_t was = atomic_exchange(&g_recording, seconds);
-    if (!g_bus || !g_tray_wanted || was == seconds) return;
-    if ((was < 0) != (seconds < 0)) g_dbus_connection_emit_signal(g_bus, NULL, ITEM_PATH, "org.kde.StatusNotifierItem", "NewIcon", NULL, NULL);
+    bool turned = atomic_exchange(&g_paused, paused != 0) != (paused != 0);
+    if (!g_bus || !g_tray_wanted || (was == seconds && !turned)) return;
+    if ((was < 0) != (seconds < 0) || turned) g_dbus_connection_emit_signal(g_bus, NULL, ITEM_PATH, "org.kde.StatusNotifierItem", "NewIcon", NULL, NULL);
     g_dbus_connection_emit_signal(g_bus, NULL, ITEM_PATH, "org.kde.StatusNotifierItem", "NewToolTip", NULL, NULL);
 }
 

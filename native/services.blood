@@ -59,6 +59,18 @@ pub enum Progress {
     Cut
     /// There is no usable file.
     Failed
+    Paused
+    Resumed
+}
+
+/// Whether the microphone can be recorded.
+@derive(Copy, Eq, Show)
+pub enum Mic {
+    /// There is none.
+    Missing
+    /// The user has to allow it first.
+    Locked
+    Ready
 }
 
 /// One line of the tray menu. An empty label draws a separator, and one with id 0 can't be picked.
@@ -146,13 +158,18 @@ pub service Recorder {
     /// The `CAN_*` numbers of what works on this system, added up.
     fn abilities() -> u32
     fn start(what: Target, path: str) -> bool
+    /// `Progress` tells when a pause has begun or ended.
+    fn pause(on: bool)
     fn stop()
     /// Returns when the file is complete, for the end of the program.
     fn wait()
     /// Bytes free on the disk that holds `path`.
     fn free_space(path: str) -> u64
     /// Shows the running time in the tray, or takes it away for `None`.
-    fn show_time(seconds: Option<u64>)
+    fn show_time(seconds: Option<u64>, paused: bool)
+    fn mic() -> Mic
+    /// Shows the system's question about the microphone, or its settings when the answer was no.
+    fn ask_mic()
 }
 
 /// Finds text in images.
@@ -286,6 +303,8 @@ pub layer Desktop.Live: Desktop needs { Sys } {
                     1 => return .Some(.Recording { is: .Started })
                     2 => return .Some(.Recording { is: .Done })
                     3 => return .Some(.Recording { is: .Cut })
+                    5 => return .Some(.Recording { is: .Paused })
+                    6 => return .Some(.Recording { is: .Resumed })
                     _ => return .Some(.Recording { is: .Failed })
                 }
                 EVENT_OCR => return .Some(.TextReady { ticket: ev.id })
@@ -363,20 +382,32 @@ pub layer Desktop.Live: Desktop needs { Sys } {
 pub layer Recorder.Live: Recorder needs { Sys } {
     fn abilities() -> u32 { Sys.record_can() }
     fn start(what: Target, path: str) -> bool { Sys.record_start(what, path) == 0 }
+    fn pause(on: bool) { Sys.record_pause(if on { 1 } else { 0 }) }
     fn stop() { Sys.record_stop() }
     fn wait() { Sys.record_wait() }
     fn free_space(path: str) -> u64 { Sys.free_space(path) }
-    fn show_time(seconds: Option<u64>) { Sys.tray_recording(if seconds is .Some(s) { s.to_i64() } else { -1 }) }
+    fn show_time(seconds: Option<u64>, paused: bool) { Sys.tray_recording(if seconds is .Some(s) { s.to_i64() } else { -1 }, if paused { 1 } else { 0 }) }
+    fn mic() -> Mic {
+        match Sys.mic_access() {
+            0 => .Missing
+            1 => .Locked
+            _ => .Ready
+        }
+    }
+    fn ask_mic() { Sys.mic_ask() }
 }
 
 /// Records nothing, for demonstrations and tests.
 pub layer Recorder.Demo: Recorder {
     fn abilities() -> u32 { 0 }
     fn start(what: Target, path: str) -> bool { false }
+    fn pause(on: bool) {}
     fn stop() {}
     fn wait() {}
     fn free_space(path: str) -> u64 { 0 }
-    fn show_time(seconds: Option<u64>) {}
+    fn show_time(seconds: Option<u64>, paused: bool) {}
+    fn mic() -> Mic { .Missing }
+    fn ask_mic() {}
 }
 
 pub layer Ocr.Live: Ocr needs { Sys } {

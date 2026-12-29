@@ -98,7 +98,7 @@ size_t kliq_win_copy_path(const wchar_t *s, uint8_t *out, size_t cap) {
 #define WM_KLIQ_TRAY (WM_APP + 2)
 #define WM_KLIQ_SHOW_TRAY (WM_APP + 3)
 #define WM_KLIQ_OPEN (WM_APP + 4)  // from a second Kliq, which then ends
-#define WM_KLIQ_RECORDING (WM_APP + 5)  // lParam: seconds, or -1
+#define WM_KLIQ_RECORDING (WM_APP + 5)  // wParam: paused; lParam: seconds, or -1
 #define MENU_BASE 1000u
 #define MAX_ITEMS 64u
 
@@ -114,12 +114,12 @@ static uint32_t g_menu_count;
 HWND kliq_win_host(void) { return g_host; }
 
 static wchar_t g_tip[64] = L"Kliq";  // on the host thread
-static bool g_red;
+static bool g_red, g_paused;
 
-// A red dot in a white ring, which reads on light and dark taskbars.
+// A red dot in a white ring, which reads on light and dark taskbars. Orange with two bars in a pause.
 static HICON red_icon(void) {
-    static HICON icon;
-    if (icon) return icon;
+    static HICON icons[2];
+    if (icons[g_paused]) return icons[g_paused];
     int side = GetSystemMetrics(SM_CXSMICON);
     BITMAPINFO bi = { .bmiHeader = { .biSize = sizeof(BITMAPINFOHEADER), .biWidth = side, .biHeight = -side, .biPlanes = 1, .biBitCount = 32 } };
     uint32_t *px = NULL;
@@ -128,14 +128,15 @@ static HICON red_icon(void) {
         for (int y = 0; y < side; y++) {
             for (int x = 0; x < side; x++) {
                 int dx = 2 * x + 1 - side, dy = 2 * y + 1 - side, d = (dx * dx + dy * dy) * 100 / (side * side);
-                px[y * side + x] = d <= 56 ? 0xffe0312au : d <= 98 ? 0xffffffffu : 0u;
+                bool bar = g_paused && abs(dy) * 100 <= 32 * side && abs(dx) * 100 >= 10 * side && abs(dx) * 100 <= 32 * side;
+                px[y * side + x] = bar ? 0xffffffffu : d <= 56 ? (g_paused ? 0xffff9500u : 0xffe0312au) : d <= 98 ? 0xffffffffu : 0u;
             }
         }
-        icon = CreateIconIndirect(&ii);
+        icons[g_paused] = CreateIconIndirect(&ii);
     }
     if (ii.hbmColor) DeleteObject(ii.hbmColor);
     if (ii.hbmMask) DeleteObject(ii.hbmMask);
-    return icon;
+    return icons[g_paused];
 }
 
 static bool tray_icon(DWORD what) {
@@ -265,9 +266,11 @@ static LRESULT CALLBACK host_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_KLIQ_RECORDING: {
         int64_t s = (int64_t)lp;
         g_red = s >= 0;
+        g_paused = g_red && wp != 0;
+        const wchar_t *say = g_paused ? L"Kliq's recording is paused" : L"Kliq is recording";
         if (s < 0) wcscpy(g_tip, L"Kliq");
-        else if (s < 3600) swprintf(g_tip, 64, L"Kliq is recording: %d:%02d", (int)(s / 60), (int)(s % 60));
-        else swprintf(g_tip, 64, L"Kliq is recording: %d:%02d:%02d", (int)(s / 3600), (int)(s / 60 % 60), (int)(s % 60));
+        else if (s < 3600) swprintf(g_tip, 64, L"%ls: %d:%02d", say, (int)(s / 60), (int)(s % 60));
+        else swprintf(g_tip, 64, L"%ls: %d:%02d:%02d", say, (int)(s / 3600), (int)(s / 60 % 60), (int)(s % 60));
         if (g_tray_on) tray_icon(NIM_MODIFY);
         return 0;
     }
@@ -352,12 +355,14 @@ void kliq_hotkey_clear(uint32_t id) { if (g_host) SendMessageW(g_host, WM_KLIQ_H
 
 uint32_t kliq_tray_show(void) { return g_host && SendMessageW(g_host, WM_KLIQ_SHOW_TRAY, 0, 0) ? 1u : 0u; }
 
-void kliq_tray_recording(int64_t seconds) {
+void kliq_tray_recording(int64_t seconds, uint32_t paused) {
     static int64_t shown = -1;
+    static uint32_t shown_paused;
     if (seconds < 0) kliq_win_leave_out_own(false);
-    if (seconds == shown) return;
+    if (seconds == shown && paused == shown_paused) return;
     shown = seconds;
-    if (g_host) PostMessageW(g_host, WM_KLIQ_RECORDING, 0, (LPARAM)seconds);
+    shown_paused = paused;
+    if (g_host) PostMessageW(g_host, WM_KLIQ_RECORDING, paused, (LPARAM)seconds);
 }
 
 void kliq_tray_reset(void) {

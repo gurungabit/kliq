@@ -14,6 +14,9 @@ pub struct Check {
     /// Kliq scrolls what is in the area by itself.
     pub auto: bool = false
     pub record_display: bool = false
+    /// Also what the microphone hears.
+    pub mic: bool = false
+    priv paused_ns: u64 = 0
     priv step: Step = .Pattern
     /// Nothing happens before this time, so windows can appear or close first.
     priv after_ns: u64 = 0
@@ -421,6 +424,10 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             let area = if c.scroll is .Some(a) { kliq_core.to_pixels(a, d.scale, whole.w, whole.h) } else { whole }
             s.recording = [if c.recorded == 0 { Recording.new(d, .Area, area, can) } else { Recording.new(d, .Display, whole, can) }]
             s.settings.record_sound = true
+            s.settings.record_mic = c.mic
+            s.recording[0].mic = kliq_native.Recorder.mic()
+            if c.mic { c.say("microphone", s.recording[0].hears(s.settings), "${s.recording[0].mic}") }
+            c.paused_ns = 0
             s.jobs.push(.StartRecording)
             c.go(.Recording, 0)
         }
@@ -430,7 +437,16 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
                 c.go(.Done, 0)
                 return true
             }
+            if s.recording[0].phase is .Paused {
+                if c.paused_ns == 0 { c.paused_ns = now }
+                if now - c.paused_ns > 2000 * MS && !s.recording[0].turning { s.jobs.push(.PauseRecording { on: false }) }
+                return true
+            }
             if !(s.recording[0].phase is .Running) { return true }
+            if s.recording[0].seconds() >= 2 && c.paused_ns == 0 {
+                if !s.recording[0].turning { s.jobs.push(.PauseRecording { on: true }) }
+                return true
+            }
             // The reminder is on the screen too, so the video shows whether it stays out.
             s.recording[0].asking = .Some(s.displays[0])
             if s.recording[0].seconds() < 4 { return true }
@@ -440,7 +456,7 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
         .Recorded => {
             let .Some(done) = s.saved else { return true }
             c.recorded += 1
-            c.say("recording ${c.recorded}", done.ended.is_empty() && done.bytes > 1000, "${done.seconds} seconds, ${kliq_core.size_text(done.bytes)}, ${file_name(done.path)}")
+            c.say("recording ${c.recorded}", done.ended.is_empty() && done.bytes > 1000 && done.seconds == 4 && c.paused_ns > 0, "${done.seconds} seconds and a pause, ${kliq_core.size_text(done.bytes)}, ${file_name(done.path)}")
             c.go(if c.recorded == 1 && c.record_display { .Record } else { .Done }, 1500)
         }
         .Done => {

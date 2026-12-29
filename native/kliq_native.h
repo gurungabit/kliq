@@ -107,7 +107,7 @@ void kliq_tray_picture(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h);
 void kliq_tray_group(const uint8_t *label, size_t label_len);
 void kliq_tray_group_end(void);
 // Turns the icon red with the running time next to it, or back to normal for -1.
-void kliq_tray_recording(int64_t seconds);
+void kliq_tray_recording(int64_t seconds, uint32_t paused);
 
 // Clipboard, files and login
 uint32_t kliq_clipboard_png(const uint8_t *png, size_t len);
@@ -130,20 +130,32 @@ uint32_t kliq_login_item_set(uint32_t on);
 #define KLIQ_CAN_RECORD 1u
 #define KLIQ_CAN_RECORD_SOUND 2u  // what the computer plays
 #define KLIQ_CAN_HIDE_OWN 4u      // Kliq's own windows stay out of the picture
+#define KLIQ_CAN_RECORD_MIC 8u
 uint32_t kliq_record_can(void);
 typedef struct KliqRecord {
     uint64_t window;    // follows this window, or 0 for part of a display
     uint32_t display;
     uint32_t x, y, w, h;  // physical pixels of the display, with even sides
-    uint32_t sound;
+    uint32_t sound;       // what the computer plays
+    uint32_t microphone;  // both end up in one track
 } KliqRecord;
 #define KLIQ_RECORD_STARTED 1u
 #define KLIQ_RECORD_DONE 2u    // after kliq_record_stop
 #define KLIQ_RECORD_CUT 3u     // ended by itself, such as when the window closed; the file is complete
 #define KLIQ_RECORD_FAILED 4u  // there is no usable file
+#define KLIQ_RECORD_PAUSED 5u
+#define KLIQ_RECORD_RESUMED 6u
 int32_t kliq_record_start(const KliqRecord *what, const uint8_t *path, size_t len);
+// Leaves out what happens from now on, or goes on. The event says when that is so.
+void kliq_record_pause(uint32_t on);
 void kliq_record_stop(void);
 void kliq_record_wait(void);  // until the file is complete, for a program about to end
+#define KLIQ_MIC_NONE 0u  // there is no microphone
+#define KLIQ_MIC_ASK 1u   // the user has to allow it first
+#define KLIQ_MIC_READY 2u
+uint32_t kliq_mic_access(void);
+// Shows the system's question, or its settings when the answer was no.
+void kliq_mic_ask(void);
 uint64_t kliq_free_space(const uint8_t *path, size_t len);  // bytes free where `path` is
 
 // Text recognition runs in the background; KLIQ_EVENT_OCR says when the text is ready.

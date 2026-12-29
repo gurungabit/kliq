@@ -39,6 +39,8 @@ int32_t kliq_bus_screenshot(uint8_t **rgba, uint32_t *w, uint32_t *h);
 // Asks the user for a screen to record. `fd` is the connection to PipeWire and `node` the stream on
 // it; both live until the session is closed, which also frees its name.
 bool kliq_bus_screencast(int *fd, uint32_t *node, char **session);
+// Another connection for the same screen, without asking again. Returns -1 when that fails.
+int kliq_bus_screencast_again(const char *session);
 void kliq_bus_close_session(char *session);
 // Keeps the computer and its screen from falling asleep.
 typedef struct KliqAwake { uint32_t cookie; char *request; } KliqAwake;

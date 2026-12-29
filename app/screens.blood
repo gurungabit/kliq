@@ -222,7 +222,9 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
     save(dir, "strip-across", mut s, .Strip, strip_size(area, true))
     s.scrolling.clear()
     s.settings.record_sound = true
-    s.recording = [Recording.new(DEMO, .Area, box(200, 200, 3456, 2234), 7)]
+    s.recording = [Recording.new(DEMO, .Area, box(200, 200, 3456, 2234), 15)]
+    s.settings.record_mic = true
+    s.recording[0].mic = .Ready
     save(dir, "record-ready", mut s, .Banner, READY_BAR)
     s.recording[0].phase = .Running
     s.recording[0].now_ns = 754_000_000_000
@@ -230,6 +232,11 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
     save(dir, "record-running", mut s, .Banner, RUNNING_BAR)
     s.recording[0].asking = .Some(DEMO)
     save(dir, "record-reminder", mut s, .Card, CARD)
+    s.recording[0].turn(.Paused, 7_540_000_000_000)
+    save(dir, "record-paused", mut s, .Banner, RUNNING_BAR)
+    let _ = s.recording[0].tick(9_340_000_000_000)
+    s.recording[0].asking = .Some(DEMO)
+    save(dir, "record-paused-reminder", mut s, .Card, CARD)
     s.recording.clear()
     s.saved = .Some(Saved { path: "", seconds: 754, bytes: 240_000_000, ended: "", display: DEMO, until_ns: 0 })
     save(dir, "record-saved", mut s, .Card, CARD)

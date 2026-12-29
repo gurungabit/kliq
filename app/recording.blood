@@ -8,6 +8,7 @@ pub enum Phase {
     Ready
     Starting
     Running
+    Paused
     /// The file is being completed.
     Stopping
 }
@@ -36,8 +37,16 @@ pub struct Recording {
     pub look_ns: u64 = 0
     /// The user put the bar away; the tray icon still shows the time.
     pub quiet: bool = false
+    /// A pause was asked to begin or end, and the recorder hasn't said yet that it did.
+    pub turning: bool = false
+    /// When the pause began, and how many seconds ago that is.
+    pub paused_ns: u64 = 0
+    pub idle: u64 = 0
+    pub mic: kliq_native.Mic = .Missing
     /// When to ask next whether it was forgotten, in seconds, and the display it asks on.
     pub remind_at: u64 = 0
+    /// The same for a pause that was forgotten.
+    pub remind_idle: u64 = 0
     pub asking: Option<kliq_native.Display> = .None
     /// Why Kliq stopped it, when the user didn't.
     pub ended: str = ""
@@ -61,6 +70,8 @@ pub enum RecordMsg {
     Cancel
     Stop
     Sound { on: bool }
+    Mic { on: bool }
+    Pause { on: bool }
     HideBar
     KeepGoing
     Show
@@ -73,24 +84,51 @@ pub fn Recording.new(display: kliq_native.Display, what: Subject, at: kliq_core.
 
 pub fn Recording.seconds(r: Recording) -> u64 { if r.phase is .Ready || r.phase is .Starting { 0 } else { (r.now_ns - r.since_ns) / 1_000_000_000 } }
 
+/// Whether the microphone is recorded: the user wants it and the system allows it.
+pub fn Recording.hears(r: Recording, s: kliq_core.Settings) -> bool { s.record_mic && (r.can & kliq_native.CAN_RECORD_MIC) != 0 && r.mic is .Ready }
+
 /// What the recorder gets.
-pub fn Recording.target(r: Recording, sound: bool) -> kliq_native.Target {
+pub fn Recording.target(r: Recording, s: kliq_core.Settings) -> kliq_native.Target {
     kliq_native.Target {
         window: if r.what is .Window { id } { id } else { 0 }
         display: r.display.id
         x: r.at.x.to_u32(), y: r.at.y.to_u32(), w: r.at.w.to_u32(), h: r.at.h.to_u32()
-        sound: if sound && (r.can & kliq_native.CAN_RECORD_SOUND) != 0 { 1 } else { 0 }
+        sound: if s.record_sound && (r.can & kliq_native.CAN_RECORD_SOUND) != 0 { 1 } else { 0 }
+        microphone: if r.hears(s) { 1 } else { 0 }
     }
 }
 
 /// Moves the clock on. Returns whether the reminder just came up and needs a display.
 pub fn Recording.tick(mut r: Recording, now_ns: u64) -> bool {
+    if r.phase is .Paused {
+        r.idle = (std.num.max(now_ns, r.paused_ns) - r.paused_ns) / 1_000_000_000
+        if r.idle < r.remind_idle { return false }
+        r.remind_idle = kliq_core.next_reminder(r.idle)
+        return true
+    }
     r.now_ns = std.num.max(now_ns, r.since_ns)
     if !(r.phase is .Running) { return false }
     if r.remind_at == 0 { r.remind_at = kliq_core.next_reminder(0) }
     let due = r.seconds() >= r.remind_at
     if due { r.remind_at = kliq_core.next_reminder(r.seconds()) }
     due
+}
+
+/// The recorder has stopped taking anything in, or goes on.
+pub fn Recording.turn(mut r: Recording, to: Phase, now_ns: u64) {
+    if r.phase is .Running && to is .Paused {
+        r.now_ns = std.num.max(now_ns, r.since_ns)
+        r.paused_ns = r.now_ns
+        r.idle = 0
+        r.remind_idle = kliq_core.next_reminder(0)
+    } else if r.phase is .Paused && to is .Running {
+        // The clock goes on where it stood.
+        r.since_ns += std.num.max(now_ns, r.paused_ns) - r.paused_ns
+        r.now_ns = std.num.max(now_ns, r.paused_ns)
+    } else { return }
+    r.phase = to
+    r.turning = false
+    r.asking = .None
 }
 
 /// Whether a window of Kliq's at `at` on display `d` would be in the video.
@@ -100,8 +138,8 @@ priv fn Recording.sees(r: Recording, d: kliq_native.Display, at: kliq_core.Pos, 
     at.x < a.right() && at.x + size.w > a.x && at.y < a.bottom() && at.y + size.h > a.y
 }
 
-pub const READY_BAR: ui.Size = ui.Size { w: 480.0, h: 48.0 }
-pub const RUNNING_BAR: ui.Size = ui.Size { w: 216.0, h: 44.0 }
+pub const READY_BAR: ui.Size = ui.Size { w: 640.0, h: 48.0 }
+pub const RUNNING_BAR: ui.Size = ui.Size { w: 316.0, h: 44.0 }
 pub const CARD: ui.Size = ui.Size { w: 420.0, h: 66.0 }
 
 pub fn Recording.bar_size(r: Recording) -> ui.Size { if r.phase is .Ready { READY_BAR } else { RUNNING_BAR } }
@@ -136,9 +174,10 @@ pub fn App.record_card(s: App) -> Option<(kliq_native.Display, kliq_core.Pos)> {
 priv fn card_at(d: kliq_native.Display) -> kliq_core.Pos { kliq_core.Pos.new(kliq_core.max_f(d.w - CARD.w - 14.0, 0.0), 44.0) }
 
 priv const RED: u32 = 0xff453a
+priv const ORANGE: u32 = 0xff9f0a
 
-priv fn red_dot(mut v: ui.View<RecordMsg>) {
-    let style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(RED, 1.0)), corners: .Circle })
+priv fn status_dot(mut v: ui.View<RecordMsg>, color: u32) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(color, 1.0)), corners: .Circle })
     v.rect("dot", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style })
 }
 
@@ -156,7 +195,7 @@ priv fn red_button(mut v: ui.View<RecordMsg>, label: str, move msg: RecordMsg) {
     v.button_box("red", label, .Hug, .Fixed { pt: 28.0 }, style, move msg)
 }
 
-pub fn draw_record_bar(r: Recording, sound: bool, mut v: ui.View<RecordMsg>) {
+pub fn draw_record_bar(r: Recording, s: kliq_core.Settings, mut v: ui.View<RecordMsg>) {
     let style = capsule(mut v, 0.0)
     v.row("record bar", ui.Box { h: .Fill, style, align: .Center, gap: 8.0, pad: ui.Insets { left: 18.0, right: 9.0 } }) { mut v =>
         match r.phase {
@@ -165,16 +204,24 @@ pub fn draw_record_bar(r: Recording, sound: bool, mut v: ui.View<RecordMsg>) {
                 v.space()
                 if (r.can & kliq_native.CAN_RECORD_SOUND) != 0 {
                     v.text("sound", "Computer sound", text_style(mut v, 13.0, OVER.text()))
-                    switch(mut v, OVER, "switch", "Computer sound", sound, .Sound { on: !sound })
-                    v.spacer("gap", .Fixed { pt: 4.0 }, .Fill)
+                    switch(mut v, OVER, "switch", "Computer sound", s.record_sound, .Sound { on: !s.record_sound })
+                    v.spacer("gap", .Fixed { pt: 6.0 }, .Fill)
+                }
+                if (r.can & kliq_native.CAN_RECORD_MIC) != 0 {
+                    let on = r.hears(s)
+                    v.text("voice", "Microphone", text_style(mut v, 13.0, OVER.text()))
+                    switch(mut v, OVER, "voice switch", "Microphone", on, .Mic { on: !on })
+                    v.spacer("voice gap", .Fixed { pt: 6.0 }, .Fill)
                 }
                 soft_button(mut v, OVER, "cancel", "Cancel", .Cancel)
                 red_button(mut v, "Record", .Start)
             }
-            .Running => {
-                red_dot(mut v)
-                v.text("time", kliq_core.clock_text(r.seconds()), text_style(mut v, 13.0, OVER.text()))
+            .Running | .Paused => {
+                let paused = r.phase is .Paused
+                status_dot(mut v, if paused { ORANGE } else { RED })
+                v.text("time", kliq_core.clock_text(r.seconds()), text_style(mut v, 13.0, if paused { OVER.muted() } else { OVER.text() }))
                 v.space()
+                soft_button(mut v, OVER, "pause", if paused { "Resume" } else { "Pause" }, .Pause { on: !paused })
                 soft_button(mut v, OVER, "hide", "Hide", .HideBar)
                 red_button(mut v, "Stop", .Stop)
             }
@@ -188,23 +235,27 @@ priv fn how_much(seconds: str, bytes: u64) -> str { if bytes == 0 { seconds.clon
 pub fn draw_record_card(s: App, mut v: ui.View<RecordMsg>) {
     let style = v.style(ui.Style { bg: .Some(ui.Color.srgb(28, 28, 30, 0.96)), radius: 16.0, border_w: 0.5, border: .Some(ui.Color.srgb(255, 255, 255, 0.16)) })
     let asking = !s.recording.is_empty() && s.recording[0].asking is .Some(_)
-    let title = "Still recording"
+    let paused = asking && s.recording[0].phase is .Paused
+    let title = if paused { "Still paused" } else { "Still recording" }
     let detail = ""
-    if asking {
+    if paused {
+        detail = "for ${kliq_core.spoken_time(s.recording[0].idle)}"
+    } else if asking {
         detail = how_much(kliq_core.spoken_time(s.recording[0].seconds()), s.recording[0].bytes)
     } else if s.saved is .Some(done) {
         title = if done.ended.is_empty() { "Recording saved" } else { "Recording saved: ${done.ended}" }
         detail = how_much(kliq_core.clock_text(done.seconds), done.bytes)
     }
     v.row("record card", ui.Box { h: .Fill, style, align: .Center, gap: 8.0, pad: ui.Insets { left: 18.0, right: 14.0 } }) { mut v =>
-        if asking { red_dot(mut v) }
+        if asking { status_dot(mut v, if paused { ORANGE } else { RED }) }
         v.col("words", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
             v.text("title", title, strong_style(mut v, 13.0, OVER.text()))
             v.text("detail", detail, text_style(mut v, 12.0, OVER.muted()))
         }
         v.space()
         if asking {
-            soft_button(mut v, OVER, "keep", "Keep going", .KeepGoing)
+            soft_button(mut v, OVER, "keep", if paused { "OK" } else { "Keep going" }, .KeepGoing)
+            if paused { soft_button(mut v, OVER, "resume", "Resume", .Pause { on: false }) }
             red_button(mut v, "Stop", .Stop)
         } else {
             soft_button(mut v, OVER, "ok", "OK", .Dismiss)
@@ -219,6 +270,12 @@ pub fn update_recording(mut s: App, m: RecordMsg) {
             s.settings.record_sound = on
             s.jobs.push(.SaveSettings)
         }
+        .Mic { on } => {
+            s.settings.record_mic = on
+            s.jobs.push(.SaveSettings)
+            if on { s.jobs.push(.AskMic) }
+        }
+        .Pause { on } => s.jobs.push(.PauseRecording { on })
         .Show => {
             if s.saved is .Some(done) { s.jobs.push(.ShowRecording) }
         }
@@ -253,7 +310,7 @@ pub fn start_recording(mut s: App) needs { ui.WindowHost, kliq_native.Capture, k
         "The save folder could not be opened"
     } else if kliq_native.Recorder.free_space(folder) < kliq_core.ROOM_TO_RECORD {
         "The disk is too full to record"
-    } else if !kliq_native.Recorder.start(s.recording[0].target(s.settings.record_sound), path) {
+    } else if !kliq_native.Recorder.start(s.recording[0].target(s.settings), path) {
         "The recording could not start"
     } else { "" }
     if !problem.is_empty() {
@@ -267,6 +324,23 @@ pub fn start_recording(mut s: App) needs { ui.WindowHost, kliq_native.Capture, k
     s.recording[0].since_ns = now
     s.recording[0].now_ns = now
     s.saved = .None
+}
+
+/// Begins or ends a pause. The recorder's answer turns the clock and the bar.
+pub fn pause_recording(mut s: App, on: bool) needs { kliq_native.Recorder } {
+    if s.recording.is_empty() || s.recording[0].turning { return }
+    if !(if on { s.recording[0].phase is .Running } else { s.recording[0].phase is .Paused }) { return }
+    s.recording[0].turning = true
+    kliq_native.Recorder.pause(on)
+}
+
+/// The user turned the microphone on, which may still need the system's permission.
+pub fn ask_mic(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Recorder } {
+    match kliq_native.Recorder.mic() {
+        .Ready => {}
+        .Locked => kliq_native.Recorder.ask_mic()
+        .Missing => tell(mut s, "No microphone found")
+    }
 }
 
 pub fn stop_recording(mut s: App, ended: str) needs { kliq_native.Recorder } {
@@ -285,16 +359,19 @@ pub fn watch_recording(mut s: App) needs { ui.WindowHost, kliq_native.Capture, k
     if s.recording.is_empty() { return }
     let now = ui.WindowHost.now_ns()
     match s.recording[0].phase {
+        // The answer to the question about the microphone can come at any time.
+        .Ready => s.recording[0].mic = kliq_native.Recorder.mic()
         .Starting => {
             // On Wayland the desktop first asks the user which screen to share.
             if now > s.recording[0].since_ns + (if is_linux() { 120 } else { 10 }) * SECOND { stop_recording(mut s, "") }
         }
-        .Running => {
+        .Running | .Paused => {
             if s.recording[0].tick(now) {
                 s.displays = kliq_native.Capture.displays()
                 if !s.displays.is_empty() { s.recording[0].asking = .Some(s.pointer_display()) }
             }
-            kliq_native.Recorder.show_time(.Some(s.recording[0].seconds()))
+            if s.recording[0].phase is .Paused { return }
+            kliq_native.Recorder.show_time(.Some(s.recording[0].seconds()), false)
             if now < s.recording[0].look_ns { return }
             s.recording[0].look_ns = now + 5 * SECOND
             s.recording[0].bytes = size_of(s.recording[0].path)
@@ -319,12 +396,19 @@ pub fn recording_event(mut s: App, is: kliq_native.Progress) needs { ui.WindowHo
             s.recording[0].phase = .Running
             s.recording[0].since_ns = ui.WindowHost.now_ns()
             s.recording[0].now_ns = s.recording[0].since_ns
-            kliq_native.Recorder.show_time(.Some(0))
+            kliq_native.Recorder.show_time(.Some(0), false)
             show_menu(mut s)
         }
         return
     }
-    kliq_native.Recorder.show_time(.None)
+    if is is .Paused || is is .Resumed {
+        let to: Phase = if is is .Paused { .Paused } else { .Running }
+        s.recording[0].turn(to, ui.WindowHost.now_ns())
+        if s.recording[0].phase == to { kliq_native.Recorder.show_time(.Some(s.recording[0].seconds()), to is .Paused) }
+        show_menu(mut s)
+        return
+    }
+    kliq_native.Recorder.show_time(.None, false)
     s.displays = kliq_native.Capture.displays()
     let done = (try s.recording.pop()).ok()
     show_menu(mut s)

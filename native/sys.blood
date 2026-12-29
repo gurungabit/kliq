@@ -61,6 +61,7 @@ pub const CAN_RECORD: u32 = 1
 pub const CAN_RECORD_SOUND: u32 = 2
 /// Kliq's own windows stay out of recordings.
 pub const CAN_HIDE_OWN: u32 = 4
+pub const CAN_RECORD_MIC: u32 = 8
 
 /// What to record: a window, or part of a display in its pixels, with even sides.
 @repr(C) @derive(Copy, Eq)
@@ -72,6 +73,7 @@ pub struct Target {
     pub w: u32
     pub h: u32
     pub sound: u32 = 0
+    pub microphone: u32 = 0
 }
 
 pub extern service Sys {
@@ -103,14 +105,17 @@ pub extern service Sys {
     fn tray_picture(rgba: [u8], w: u32, h: u32) = "kliq_tray_picture"
     fn tray_group(label: [u8]) = "kliq_tray_group"
     fn tray_group_end() = "kliq_tray_group_end"
-    fn tray_recording(seconds: i64) = "kliq_tray_recording"
+    fn tray_recording(seconds: i64, paused: u32) = "kliq_tray_recording"
 
     fn see_through() -> u32 = "kliq_see_through"
     fn leave_out(title: [u8]) = "kliq_leave_out"
     fn record_can() -> u32 = "kliq_record_can"
     fn record_start(what: Target, path: [u8]) -> i32 = "kliq_record_start"
+    fn record_pause(on: u32) = "kliq_record_pause"
     fn record_stop() = "kliq_record_stop"
     fn record_wait() = "kliq_record_wait"
+    fn mic_access() -> u32 = "kliq_mic_access"
+    fn mic_ask() = "kliq_mic_ask"
     fn free_space(path: [u8]) -> u64 = "kliq_free_space"
 
     fn clipboard_png(png: [u8]) -> u32 = "kliq_clipboard_png"

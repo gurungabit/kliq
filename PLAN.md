@@ -8,13 +8,13 @@ A fast screenshot and screen recording app like Shottr, for macOS, Windows and L
 |---|---|
 | macOS | All of version 1 is built. Checked on one Mac with one display; see [Measured](#measured) |
 | Windows | Written. Kliq's C code type-checks for x86-64 and ARM64 (text recognition only against stand-in headers), and Blood compiles the app for it. **Never run** |
-| Linux | Runs in a Debian 13 container on ARM64: X11 on a virtual screen, drawn in software. The self-check, both test suites and recording by mouse and keyboard passed; see [Measured](#measured). The preview card, the live preview, sidebar removal, sideways capture, Auto-scroll, the timer, the circle and the spotlight came later and have not run there. **Not run** on a real Linux computer, on Wayland, or on x86-64, where it only compiles and links |
+| Linux | Runs in a Debian 13 container on ARM64: X11 on a virtual screen, drawn in software. The self-check, both test suites and recording by mouse and keyboard passed; see [Measured](#measured). The self-check there covers the preview card, the live preview, the timer, the microphone and pausing too. Sidebar removal, sideways capture, Auto-scroll, the circle and the spotlight have not run there. **Not run** on a real Linux computer, on Wayland, or on x86-64, where it only compiles and links |
 
 Work is on the local branch `v1`; nothing is pushed or published. README.md has the build steps and the self-check for each platform.
 
 **Next:**
 1. Build and run the self-check on a Windows PC, then fix what it finds. The same on a real Linux desktop, on Wayland above all.
-2. On the Mac, try by hand what a program couldn't press here: shortcuts, Escape, menus, dialogs, dragging a picture into another app from the editor and from the card, Auto-scroll in apps other than Chrome (`--check DIR X,Y,W,H auto` runs it on whatever window is in front there), a second display, and starting and stopping a recording. Not tried yet: a recording of several hours, a disk that really fills up, and closing the lid in the middle.
+2. On the Mac, try by hand what a program couldn't press here: shortcuts, Escape, menus, dialogs, dragging a picture into another app from the editor and from the card, Auto-scroll in apps other than Chrome (`--check DIR X,Y,W,H auto` runs it on whatever window is in front there), a second display, and starting and stopping a recording. Above all the microphone, which only the user can allow (`--check DIR X,Y,W,H mic`), and changing it in the middle, such as by unplugging a headset. Not tried yet: a recording of several hours, a disk that really fills up, and closing the lid in the middle.
 3. Release work, under milestone 7.
 
 ## How it works for the user
@@ -32,7 +32,7 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 | Recent captures | The last 20 in the menu, reopened with their marks editable |
 | Scrolling capture | You scroll, or Kliq does; it stitches the frames into one image, down, up or sideways, leaves out sidebars and shows how it grows |
 | Preview card | Up to three new captures in the corner, for 10 seconds each |
-| Screen recording | Area, window or display to MP4, with the computer's sound if wanted; made for hours, with a reminder that it still runs |
+| Screen recording | Area, window or display to MP4, with the computer's sound, the microphone or both; pause; made for hours, with a reminder that it still runs |
 | Annotate | Arrow, box, circle, line, text, numbered steps, freehand, highlight, spotlight, pixelate, blur, crop, undo/redo |
 | OCR and QR | Select an area, text goes to the clipboard |
 | Pin | Screenshot floats above other windows |
@@ -41,7 +41,7 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 | Output | Copy, save to a chosen folder, PNG or JPEG, drag into another app; from the card, the editor, or straight away |
 | Settings | Hotkeys, what happens after a capture, save folder, format, how long recent captures stay, launch at login |
 
-**Not in version 1:** the microphone, trimming or GIFs of recordings, cloud upload, accounts, gradient backgrounds, object removal, mobile.
+**Not in version 1:** trimming or GIFs of recordings, cloud upload, accounts, gradient backgrounds, object removal, mobile.
 
 ## Where each piece comes from
 
@@ -135,7 +135,11 @@ Decisions:
 - The reminder comes after 10 minutes and then every half hour, and stays until it is answered. It never stops a recording by itself: losing the end of a talk is worse than a long file.
 - There is no button to throw a recording away while it runs, because one wrong click could cost hours.
 - A still screen gets one frame a second. Sound follows its own time stamps, so it can't drift.
-- Only the computer's sound, off at first. The microphone would need another permission.
+- The computer's sound and the microphone are off at first, and both end up in one track, because many players play only the first one. `native/mix.c` adds them up on macOS and Windows by the time each packet was heard, so a missing or late device leaves silence and holds nothing up. A device whose clock runs differently is brought back by making its packets up to 0.4% longer or shorter. On Linux GStreamer's mixer does this.
+- The microphone's switch shows what will happen: it stays off until the system allows it. On macOS it has a capture session of its own and follows the system's choice of microphone, so unplugging a headset doesn't end the recording.
+- A pause takes time out of the recording's clock, for picture and sound alike. The picture that shows when it ends is the first one after it. The microphone keeps running, because starting it again would lose the first words. A forgotten pause brings up the same reminder.
+- `gst-launch-1.0` can't be told to pause. On Linux each stretch is a file, `… part 2.mp4` and so on, and they are joined at the end without encoding again. If that fails, the parts stay.
+- On Linux the computer's clock drives a recording. GStreamer prefers a sound device's clock, and then the picture lost up to 40% of its frames in some runs. The buffers between sound and picture hold 10 seconds, because with one second they once blocked each other for good.
 - Windows uses GDI at 30 frames a second, because Windows.Graphics.Capture draws a yellow border on Windows 10.
 
 **System**
@@ -162,11 +166,13 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | Writing a recent capture | 26 ms for a full-screen photo of 3456 × 2234, about 9.5 MB |
 | Recording for 10 min 40 s, a moving and then still window of 1400 × 1000 with sound | The reminder came at 600 s; sound and picture end within 0.1 s of each other; 190 MB; memory level at 105 to 110 MB; 15% of one core |
 | Kliq killed while recording | The file plays; at most the last 4 seconds or so are missing |
+| Computer sound and a made-up voice, 75 s with dozens of quick pauses | Both in one track without holes. A flash and a beep stay 77 to 106 ms apart from the first second to the last, which is the test player's own delay: written at the same moment, they are 0 ms apart in the file |
+| The microphone itself on macOS | **Not run.** It needs the user's permission. The voice above came in at the point where the microphone's packets do |
 | Quitting, or closing the recorded window | The recording is complete |
 | Colors in a recording | Off by at most 3 of 255 in 24 flat patches |
 | Kliq's bar, reminder and menu bar timer in a recording of the whole display | Not there |
 | Auto-scroll | On a real page in Chrome on which one line goes sideways: found by itself and followed to its end, 1,800 to 3,568 columns. On a long page with a fixed header and sidebar: to the end, 8,262 rows |
-| Tests | 138 pass (73 in `core`, 65 in `app`); `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
+| Tests | 141 pass (73 in `core`, 68 in `app`), and `tests/mix_test.c` for the mixer; `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
 | Disk image | 2.3 MB |
 
 - One later run opened its first overlay in 119 ms, with a video playing and right after a new build; the middle was 47 ms.
@@ -184,7 +190,8 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | Copied pixels | Greys and colors all exact |
 | Recording with real key presses and clicks | Dragged area, clicked window and whole screen; the sound switch, Record and Stop buttons, the shortcut and Escape all work; the size, picture and sound are right |
 | Tray (Xfce panel) | The icon turns red while recording, and its tooltip has the time |
-| Kliq killed while recording | The file is complete |
+| Kliq killed while recording | The file is complete, and each stretch between pauses is a file |
+| Computer sound, microphone and pause | Switches and buttons by mouse; both sounds there from the first 50 ms; picture and sound equally long to 0.02 s, and to 0.08 s with all processors busy, which also leaves short holes in the sound |
 
 It found four faults that compiling could not: the build script stopped on Blood's own compiler flags, killing Kliq cut the last seconds off a recording, the outline was a solid black box without a compositor, and a label in the recording bar wrapped with Linux's font. All are fixed.
 

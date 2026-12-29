@@ -10,7 +10,7 @@ Package {
             c_sources: ["qr.c", "quirc/quirc.c", "quirc/decode.c", "quirc/identify.c", "quirc/version_db.c"]
         }
         macos: Link {
-            c_sources: ["mac/capture_mac.m", "mac/system_mac.m", "mac/tray_mac.m", "mac/ocr_mac.m", "mac/record_mac.m"]
+            c_sources: ["mac/capture_mac.m", "mac/system_mac.m", "mac/tray_mac.m", "mac/ocr_mac.m", "mac/record_mac.m", "mix.c"]
             c_flags: ["-std=c23", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-sign-compare"]
             frameworks: ["AppKit", "ApplicationServices", "AVFoundation", "Carbon", "CoreGraphics", "CoreMedia", "CoreVideo", "Accelerate", "ScreenCaptureKit", "ServiceManagement", "UniformTypeIdentifiers", "Vision"]
         }
@@ -20,9 +20,9 @@ Package {
             libs: ["xcb", "xcb-randr", "xcb-shm", "xcb-composite", "gio-2.0", "gobject-2.0", "glib-2.0", "png16", "m"]
         }
         windows: Link {
-            c_sources: ["win/capture_win.c", "win/system_win.c", "win/ocr_win.c", "win/record_win.c"]
+            c_sources: ["win/capture_win.c", "win/system_win.c", "win/ocr_win.c", "win/record_win.c", "mix.c"]
             c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra", "-Wno-unused-parameter", "-Wno-missing-field-initializers", "-DWIN32_LEAN_AND_MEAN", "-DNOMINMAX", "-DUNICODE", "-D_UNICODE", "-DCOBJMACROS", "-D_CRT_SECURE_NO_WARNINGS"]
-            libs: ["user32", "gdi32", "shell32", "ole32", "oleaut32", "uuid", "advapi32", "dwmapi", "shcore", "shlwapi", "windowscodecs", "runtimeobject", "mfplat", "mfreadwrite", "mfuuid"]
+            libs: ["user32", "gdi32", "shell32", "ole32", "oleaut32", "uuid", "advapi32", "dwmapi", "shcore", "shlwapi", "windowscodecs", "runtimeobject", "mfplat", "mfreadwrite", "mfuuid", "winmm"]
             ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"]
         }
     }

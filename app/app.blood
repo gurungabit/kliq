@@ -78,6 +78,8 @@ pub enum Job {
     CardOutput { id: u32, m: CardMsg }
     StartRecording
     StopRecording
+    PauseRecording { on: bool }
+    AskMic
     WatchRecording
     RecordingNow { is: kliq_native.Progress }
     /// Shows the finished recording in its folder.
@@ -244,7 +246,7 @@ pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
         if strip_at(area, d, size, !is_linux()) is .Some(at) { hud(mut sh, .Strip, "Kliq scrolling preview", d, at, size, true) }
         sh.every("scroll", std.time.millis(30), .ScrollTick)
     }
-    if !s.recording.is_empty() && !(s.recording[0].phase is .Ready) { sh.every("record", std.time.millis(500), .RecordTick) }
+    if !s.recording.is_empty() { sh.every("record", std.time.millis(500), .RecordTick) }
     if s.record_bar() is .Some((d, at)) { hud(mut sh, .Banner, "Kliq recording", d, at, s.recording[0].bar_size(), false) }
     if s.record_card() is .Some((d, at)) {
         hud(mut sh, .Card, "Kliq recording status", d, at, CARD, false)
@@ -306,7 +308,7 @@ pub fn draw(w: Win, s: App, mut v: ui.View<Msg>) {
         .Settings => v.scope("settings", { move m => .Panel { m } }) { mut v => draw_settings(s.panel, s.settings, s.look, mut v) }
         .Banner => {
             if !s.scrolling.is_empty() { v.scope("scrolling", { move m => .Scroll { m } }) { mut v => draw_banner(s.scrolling[0], mut v) } }
-            if !s.recording.is_empty() { v.scope("recording", { move m => .Record { m } }) { mut v => draw_record_bar(s.recording[0], s.settings.record_sound, mut v) } }
+            if !s.recording.is_empty() { v.scope("recording", { move m => .Record { m } }) { mut v => draw_record_bar(s.recording[0], s.settings, mut v) } }
         }
         .Frame => if s.framed() is .Some((_, a)) { draw_frame(ui.Size { w: a.w, h: a.h }, mut v) }
         .Card => v.scope("recording", { move m => .Record { m } }) { mut v => draw_record_card(s, mut v) }
