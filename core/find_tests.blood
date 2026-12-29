@@ -1,0 +1,354 @@
+namespace kliq_core
+
+/// Words as they would be read from a page of text in a font whose letters are 10 by 20 pixels:
+/// one line of text per line, and a tab for a new column. All secrets here are made up.
+priv fn read(text: str) -> Vec<Word> {
+    let out: Vec<Word> = []
+    let line: u64 = 0
+    for row in text.lines() {
+        let x: u64 = 40
+        for part in row.split(" ") {
+            let columns = part.split("\t")
+            for i in 0..columns.len() {
+                if i > 0 { x += 100 }
+                let n: u64 = 0
+                for _ in columns[i].chars() { n += 1 }
+                if n > 0 { out.push(Word { line, at: PxRect { x, y: 40 + line * 30, w: n * 10, h: 20 }, text: columns[i].clone() }) }
+                x += n * 10
+            }
+            x += 6
+        }
+        line += 1
+    }
+    out
+}
+
+/// What is covered in `text`, such as `Email[ann@example.com]`, with `/` between lines.
+priv fn found(text: str) -> str {
+    let words = read(text)
+    let out = ""
+    for f in find_private(words) {
+        if !out.is_empty() { out.push(" ") }
+        out.push("${f.is}".replace("Detail.", ""))
+        out.push("[")
+        for i in 0..f.places.len() {
+            if i > 0 { out.push("/") }
+            let some = false
+            for w in words {
+                if cut(w.at, f.places[i]).is_empty() { continue }
+                if some { out.push(" ") }
+                out.push(w.text)
+                some = true
+            }
+        }
+        out.push("]")
+    }
+    out
+}
+
+priv fn cut(a: PxRect, b: PxRect) -> PxRect {
+    let x = std.num.max(a.x, b.x)
+    let y = std.num.max(a.y, b.y)
+    let right = std.num.min(a.x + a.w, b.x + b.w)
+    let bottom = std.num.min(a.y + a.h, b.y + b.h)
+    PxRect { x, y, w: right - std.num.min(x, right), h: bottom - std.num.min(y, bottom) }
+}
+
+/// Checks a list of texts and what must be covered in them; shows every one that is wrong.
+priv fn check_all(cases: [(str, str)]) -> bool {
+    let good = true
+    for (text, want) in cases {
+        let got = found(text)
+        if got == want { continue }
+        let _ = dbg("${text}  GOT  ${got}  WANT  ${want}")
+        good = false
+    }
+    good
+}
+
+test "emails are found, with what is attached to them" {
+    assert check_all([
+        ("Write to ann@example.com today", "Email[ann@example.com]")
+        ("Email:ann@example.com,", "Email[Email:ann@example.com,]")
+        ("<ann.lee+shop@mail.example.co.uk>", "Email[<ann.lee+shop@mail.example.co.uk>]")
+        ("jürgen@müller.example", "Email[jürgen@müller.example]")
+        ("ann@example.com bob@example.org", "Email[ann@example.com] Email[bob@example.org]")
+        ("o'neil_1@example-site.io.", "Email[o'neil_1@example-site.io.]")
+    ])
+}
+
+test "emails are found through common misreadings" {
+    assert check_all([
+        ("ann©example.com", "Email[ann©example.com]")
+        ("ann@ example.com", "Email[ann@ example.com]")
+        ("ann@example .com now", "Email[ann@example .com]")
+        ("ann@example. com now", "Email[ann@example. com]")
+        ("ann@example com", "Email[ann@example com]")
+        ("ann@examplecom", "Email[ann@examplecom]")
+        ("ann@example,com", "Email[ann@example,com]")
+        ("ann.lee @example.com", "Email[ann.lee @example.com]")
+        ("Email: ann @example.com", "Email[ann @example.com]")
+        ("ann @gmail.com", "Email[ann @gmail.com]")
+        ("Send it to ann.lee@exam\nple.com by noon", "Email[ann.lee@exam/ple.com]")
+    ])
+}
+
+test "what only looks like an email stays" {
+    assert check_all([
+        ("by @someone.example", "")
+        ("Meet @ 5.30pm or @ noon.", "")
+        ("© 2024 Example.com", "")
+        ("©example.com", "")
+        ("icon@2x.png logo@3x.png", "")
+        ("npm install react@18.2.0 @types/node@20.1.0", "")
+        ("git@github.com:ann/tool.git", "")
+        ("root@server and ann@laptop", "")
+        ("Tom @ Work", "")
+    ])
+}
+
+test "card numbers are found in the usual groups" {
+    assert check_all([
+        ("4111 1111 1111 1111", "Card[4111 1111 1111 1111]")
+        ("Card: 4111111111111111 12/27", "Card[4111111111111111]")
+        ("5555-5555-5555-4444", "Card[5555-5555-5555-4444]")
+        ("3782 822463 10005", "Card[3782 822463 10005]")
+        ("3056 930902 5904", "Card[3056 930902 5904]")
+        ("Pay with 6011 1111 1111 1117 now", "Card[6011 1111 1111 1117]")
+        ("2223 0031 2200 3222", "Card[2223 0031 2200 3222]")
+        ("4222222222222", "Card[4222222222222]")
+        ("4111 1111 1111 1111 2 items", "Card[4111 1111 1111 1111]")
+        ("3 4111 1111 1111 1111", "Card[4111 1111 1111 1111]")
+        ("Card 4111 1111\n1111 1111", "Card[4111 1111/1111 1111]")
+    ])
+}
+
+test "card numbers are found through common misreadings" {
+    assert check_all([
+        ("4l11 1111 1I11 1111", "Card[4l11 1111 1I11 1111]")
+        ("5l05 1O51 O510 510O", "Card[5l05 1O51 O510 510O]")
+        ("4111 1111 1711 1111", "Card[4111 1111 1711 1111]")
+        ("41111111 1111 1111", "Card[41111111 1111 1111]")
+        ("4111 1111 1 111 1111", "Card[4111 1111 1 111 1111]")
+    ])
+}
+
+test "other long numbers are no card" {
+    assert check_all([
+        ("4111111111111112", "")
+        ("1735489234123 1735489234124123", "")
+        ("Order 1234567890123452", "")
+        ("978-3-16-148410-0", "")
+        ("2019 2020 2021 2022 2023 2024", "")
+        ("4,111,111,111,111,111", "")
+        ("4111.1111111111 11", "")
+        ("4111\t1111\t1111\t1111", "")
+    ])
+}
+
+test "phone numbers are found in international and national forms" {
+    assert check_all([
+        ("+1 415 555 0134", "Phone[+1 415 555 0134]")
+        ("+1 (415) 555-0134", "Phone[+1 (415) 555-0134]")
+        ("+14155550134", "Phone[+14155550134]")
+        ("+44 (0)20 7946 0958", "Phone[+44 (0)20 7946 0958]")
+        ("+49 30 1234567", "Phone[+49 30 1234567]")
+        ("+33 6 12 34 56 78", "Phone[+33 6 12 34 56 78]")
+        ("+45 12 34 56 78", "Phone[+45 12 34 56 78]")
+        ("+91 98765 43210", "Phone[+91 98765 43210]")
+        ("0049 30 1234567", "Phone[0049 30 1234567]")
+        ("(415) 555-0134", "Phone[(415) 555-0134]")
+        ("(415)555-0134", "Phone[(415)555-0134]")
+        ("415-555-0134", "Phone[415-555-0134]")
+        ("415.555.0134", "Phone[415.555.0134]")
+        ("415 555 0134", "Phone[415 555 0134]")
+        ("1-800-555-0199", "Phone[1-800-555-0199]")
+        ("1 (800) 555-0199", "Phone[1 (800) 555-0199]")
+        ("415-555-0134x12", "Phone[415-555-0134x12]")
+        ("Tel:030/1234567", "Phone[Tel:030/1234567]")
+        ("020 7946 0958", "Phone[020 7946 0958]")
+        ("07700 900123", "Phone[07700 900123]")
+        ("07700900123", "Phone[07700900123]")
+        ("06 12 34 56 78", "Phone[06 12 34 56 78]")
+        ("01.23.45.67.89", "Phone[01.23.45.67.89]")
+        ("044 123 45 67", "Phone[044 123 45 67]")
+        ("(02) 9876 5432", "Phone[(02) 9876 5432]")
+        ("0412 345 678", "Phone[0412 345 678]")
+        ("03-1234-5678", "Phone[03-1234-5678]")
+        ("(11) 91234-5678", "Phone[(11) 91234-5678]")
+        ("138 1234 5678", "Phone[138 1234 5678]")
+        ("612 34 56 78", "Phone[612 34 56 78]")
+        ("8 (912) 345-67-89", "Phone[8 (912) 345-67-89]")
+        ("Phone: 4155550134", "Phone[4155550134]")
+        ("Mobile 612 345 678", "Phone[612 345 678]")
+        ("Phone\n98765 43210", "Phone[98765 43210]")
+        ("Call 415-555-0134, or 415-555-0199.", "Phone[415-555-0134,] Phone[415-555-0199.]")
+        ("+1 415\n555 0134 today", "Phone[+1 415/555 0134]")
+        ("+1 4l5 555 O134", "Phone[+1 4l5 555 O134]")
+    ])
+}
+
+test "dates, times, prices, versions, addresses and plain numbers are no phone" {
+    assert check_all([
+        ("2024-12-29 10:30:15", "")
+        ("29.12.2024 10.30", "")
+        ("01.02.24 12.30.15", "")
+        ("01/02/2024 at 09:15", "")
+        ("01 02 2024 1234", "")
+        ("12-29-2024", "")
+        ("December 29, 2024 10:30", "")
+        ("09:00 - 17:30", "")
+        ("$1,234,567.89", "")
+        ("€415 555 0134", "")
+        ("1 234 567 890", "")
+        ("1,415,555,0134", "")
+        ("Version 10.15.7 build 24C101", "")
+        ("120.0.6099.129", "")
+        ("192.168.100.200", "")
+        ("10.0.0.1:8080", "")
+        ("4155550134", "")
+        ("1735489234", "")
+        ("Order 415-555-0134", "")
+        ("Order no. 0123 4567 89", "")
+        ("#415-555-0134", "")
+        ("INV-415-555-0134", "")
+        ("Ref: 112-1234567-1234567", "")
+        ("ISBN 0306406157", "")
+        ("0123456789", "")
+        ("01 02 03 04 05 06 07", "")
+        ("07 14 09 28 11 40 13", "")
+        ("+12.3456789", "")
+        ("+12 345 678", "")
+        ("+20% and +1,234", "")
+        ("52.520008, 13.404954", "")
+        ("1920 1080 60 24", "")
+        ("65536 32768 16384", "")
+        ("Phone 15 costs 799", "")
+        ("Phone 2024-12-29", "")
+        ("page 12 of 345", "")
+    ])
+}
+
+test "social security numbers are found" {
+    assert check_all([
+        ("SSN 123-45-6789", "Social[123-45-6789]")
+        ("123-45-6789", "Social[123-45-6789]")
+        ("SSN: 123 45 6789", "Social[123 45 6789]")
+        ("SSN 123456789", "Social[123456789]")
+        ("000-45-6789 666-45-6789 923-45-6789 123-00-6789", "")
+        ("123 45 6789", "")
+        ("123456789", "")
+    ])
+}
+
+test "known keys are found" {
+    assert check_all([
+        ("OPENAI_API_KEY=sk-proj-a1B2c3D4e5F6g7H8i9J0k1L2", "Key[OPENAI_API_KEY=sk-proj-a1B2c3D4e5F6g7H8i9J0k1L2]")
+        ("\"ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8\",", "Key[\"ghp_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8\",]")
+        ("github_pat_11ABCDEFG0a1b2c3d4e5f6_A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8S9T0U1V2W3X4Y5Z6a7", "Key[github_pat_11ABCDEFG0a1b2c3d4e5f6_A1B2C3D4E5F6G7H8I9J0K1L2M3N4O5P6Q7R8S9T0U1V2W3X4Y5Z6a7]")
+        ("id AKIAIOSFODNN7EXAMPLE here", "Key[AKIAIOSFODNN7EXAMPLE]")
+        ("xoxb-123456789012-abcdefGHIJKL", "Key[xoxb-123456789012-abcdefGHIJKL]")
+        ("key=AIzaSyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q", "Key[key=AIzaSyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q]")
+        ("Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmN", "Key[eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.dozjgNryP4J3jVmN]")
+        ("https://hooks.slack.com/services/T0A1B2C3D/B0A1B2C3D/a1B2c3D4e5F6g7H8", "Key[https://hooks.slack.com/services/T0A1B2C3D/B0A1B2C3D/a1B2c3D4e5F6g7H8]")
+        ("wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY1a2B", "Key[wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY1a2B]")
+        ("Zk3vR9tQxL2mW8pYb5NcD7hJ", "Key[Zk3vR9tQxL2mW8pYb5NcD7hJ]")
+        ("K7PQR-2MNBV-9XCZL-4WERT-8YUIO", "Key[K7PQR-2MNBV-9XCZL-4WERT-8YUIO]")
+    ])
+}
+
+test "keys are found through misreadings and line ends" {
+    assert check_all([
+        ("AlzaSyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q", "Key[AlzaSyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q]")
+        ("ghp_a1B2c3D4e5F6 g7H8i9J0k1L2m3N4o5P6q7R8 is mine", "Key[ghp_a1B2c3D4e5F6 g7H8i9J0k1L2m3N4o5P6q7R8]")
+        ("KEY=sk-a1B2c3D4e5F6g7H8\ni9J0k1L2m3N4 works", "Key[KEY=sk-a1B2c3D4e5F6g7H8/i9J0k1L2m3N4]")
+        ("Use sk-a1B2c3D4e5F6g7H8\nand never share it", "Key[sk-a1B2c3D4e5F6g7H8]")
+        ("token: eyJhbGciOiJIUzI1NiJ9\n.eyJzdWIiOiIxMjM0In0\n.dozjgNryP4J3jVmN", "Key[eyJhbGciOiJIUzI1NiJ9/.eyJzdWIiOiIxMjM0In0/.dozjgNryP4J3jVmN]")
+        ("Zk3vR9tQxL2mW8p\nYb5NcD7hJq4T", "Key[Zk3vR9tQxL2mW8p/Yb5NcD7hJq4T]")
+        ("A=sk-a1B2c3D4e5F6g7H8\nB=sk-b1B2c3D4e5F6g7H8", "Key[A=sk-a1B2c3D4e5F6g7H8] Key[B=sk-b1B2c3D4e5F6g7H8]")
+    ])
+}
+
+test "a label makes a key of what would stay otherwise" {
+    assert check_all([
+        ("API key: 9f86d081884c7d659a2feaa0c55ad015", "Key[9f86d081884c7d659a2feaa0c55ad015]")
+        ("API key\n9f86d081884c7d659a2feaa0c55ad015", "Key[9f86d081884c7d659a2feaa0c55ad015]")
+        ("accessToken=\"550e8400-e29b-41d4-a716-446655440000\"", "Key[accessToken=\"550e8400-e29b-41d4-a716-446655440000\"]")
+        ("DB_PASSWORD=hunter2!x", "Key[DB_PASSWORD=hunter2!x]")
+        ("Password: hunter2!x", "Key[hunter2!x]")
+        ("postgres://admin:hunter2@localhost:5432/shop", "Key[postgres://admin:hunter2@localhost:5432/shop]")
+        ("https://example.com/cb?state=1&access_token=a1b2c3d4e5", "Key[https://example.com/cb?state=1&access_token=a1b2c3d4e5]")
+    ])
+}
+
+test "a private key is covered from its first line to its last" {
+    let body = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASC\nZk3vR9tQxL2mW8pYb5NcD7hJq4TzV6sK\nBxa7Qw=="
+    let whole = "[-----BEGIN PRIVATE KEY-----/MIIEvQIBADANBgkqhkiG9w0BAQEFAASC/Zk3vR9tQxL2mW8pYb5NcD7hJq4TzV6sK/BxA7Qw==/-----END PRIVATE KEY-----]"
+    assert check_all([
+        ("-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----\nSave the file", "Key${whole.replace("BxA7", "Bxa7")}")
+        ("-----BEGIN RSA PRIVATE KEY-----\n${body}\nSave the file", "Key[-----BEGIN RSA PRIVATE KEY-----/MIIEvQIBADANBgkqhkiG9w0BAQEFAASC/Zk3vR9tQxL2mW8pYb5NcD7hJq4TzV6sK/Bxa7Qw==]")
+        ("Notes\n${body}\n-----END PRIVATE KEY-----", "Key[MIIEvQIBADANBgkqhkiG9w0BAQEFAASC/Zk3vR9tQxL2mW8pYb5NcD7hJq4TzV6sK/Bxa7Qw==/-----END PRIVATE KEY-----]")
+        ("Never paste a private key into a chat", "")
+    ])
+}
+
+test "ordinary technical text is no key" {
+    assert check_all([
+        ("/usr/local/lib/python3.11/site-packages/numpy/core/_multiarray_umath.so", "")
+        ("~/Library/Application Support/Kliq/Recent", "")
+        ("C:\\Users\\Ann\\AppData\\Local\\Programs\\Python311\\python.exe", "")
+        ("src/components/UserProfile2/IndexPage.test.tsx", "")
+        ("https://example.com/blog/2024/12/how-to-build-2-apps-in-3-days?page=2#top", "")
+        ("docs.google.com/document/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit", "")
+        ("commit 260741f8b5a1c3d9e7f0a2b4c6d8e0f1a3b5c7d9", "")
+        ("550e8400-e29b-41d4-a716-446655440000", "")
+        ("sha256:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08", "")
+        ("\"integrity\": \"sha512-Zk3vR9tQxL2mW8pYb5NcD7hJq4TzV6sKBxa7Qw==\"", "")
+        ("getUserNameFromDatabaseConnectionPool2", "")
+        ("kCGImageAlphaNoneSkipLast VNRequestTextRecognitionLevelAccurate", "")
+        ("IMG_20241229_102030-1a2b3c4d5e6f7a8b.png", "")
+        ("my-app-deployment-7d9f8b6c5d-x2k4p", "")
+        ("Screenshot-2024-12-29T10-20-30Z-final-version", "")
+        ("x86_64-apple-darwin23.5.0-release", "")
+        ("the sk-learn-tutorials-for-beginners page", "")
+        ("eyjafjallajokull", "")
+        ("Password: required", "")
+        ("The key to a good night: rest", "")
+        ("Sort key: createdAt", "")
+        ("token count 1234567", "")
+    ])
+}
+
+test "a card number with wide gaps is one find even when it was read as four lines" {
+    let words: Vec<Word> = []
+    for i in 0..4u64 { words.push(Word { line: i, at: PxRect { x: 40 + i * 66, y: 40 + i % 2, w: 40, h: 20 }, text: "4111 1111 1111 1111".split(" ")[i].clone() }) }
+    let all = find_private(words)
+    assert all.len() == 1 && all[0].is == .Card
+    assert all[0].places == [PxRect { x: 40, y: 40, w: 238, h: 21 }]
+}
+
+test "a cover is a little larger than the words and stays in the picture" {
+    let at = PxRect { x: 40, y: 40, w: 100, h: 50 }
+    assert cover_of(at, 400, 300) == PxRect { x: 32, y: 34, w: 116, h: 62 }
+    assert cover_of(PxRect { x: 1, y: 0, w: 99, h: 20 }, 100, 20) == PxRect { x: 0, y: 0, w: 100, h: 20 }
+}
+
+test "no words and strange words are harmless" {
+    assert find_private([]).is_empty()
+    for text in ["@", "©", "+", "(", "()", "a@", "@a.b", "sk-", "=", "0", "-----", "eyJ", "ghp_", "http://", "x@y@z.com", "((((+", "。、", "：：@：："] { let _ = find_private(read(text)) }
+    let odd = Word { line: 0, at: PxRect { x: 0, y: 0, w: 0, h: 0 }, text: "ann@example.com" }
+    assert find_private([move odd]).len() == 1
+}
+
+test "what macOS really read of made-up lines is found or left" {
+    assert check_all([
+        ("GITHUB=ghp_а1В2с3D4e5F6g7H8¡9J0k1L2m3N4o5P6q7R8", "Key[GITHUB=ghp_а1В2с3D4e5F6g7H8¡9J0k1L2m3N4o5P6q7R8]")
+        ("GITHUB=ghp_a1B2c3D4e5F6g7H819J0K1L2m3N405P6q7R8", "Key[GITHUB=ghp_a1B2c3D4e5F6g7H819J0K1L2m3N405P6q7R8]")
+        ("commit 260741f8b5a1c3d9e7f0a2b4c6d8eOf1a3b5c7d9", "")
+        ("commit 260741f8b5a1c3d9e7f0a2b4c6d8e0fla3b5c7d9", "")
+        ("/usı/local/lib/python3.11/site-packages", "")
+        ("Total $1,234, 567.89 for 415 items", "")
+        ("Пишите: анна@example.com, спасибо", "Email[анна@example.com,]")
+        ("Срочно оплатите счёт до пятницы", "")
+    ])
+}

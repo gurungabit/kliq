@@ -1,0 +1,499 @@
+/// Keys and tokens in the words of a picture: by how they start, by the label before them, and by
+/// looking random.
+///
+/// Left alone on purpose: git hashes, checksums and other plain hexadecimal text, UUIDs, file paths
+/// and the random parts of web addresses. They are everywhere on a developer's screen and rarely
+/// secret. A label such as “API key:” before one is enough to cover it.
+namespace kliq_core
+
+/// How a known kind of key starts and how many characters at least follow.
+priv struct Known {
+    start: str
+    most: u64 = 1000
+    least: u64
+}
+
+priv const KNOWN: [Known; 38] = [
+    Known { start: "sk-", least: 16 }
+    Known { start: "sk_live_", least: 12 }
+    Known { start: "sk_test_", least: 12 }
+    Known { start: "rk_live_", least: 12 }
+    Known { start: "rk_test_", least: 12 }
+    Known { start: "whsec_", least: 16 }
+    Known { start: "ghp_", least: 36, most: 36 }
+    Known { start: "gho_", least: 36, most: 36 }
+    Known { start: "ghu_", least: 36, most: 36 }
+    Known { start: "ghs_", least: 36, most: 36 }
+    Known { start: "ghr_", least: 36, most: 76 }
+    Known { start: "github_pat_", least: 50, most: 82 }
+    Known { start: "glpat-", least: 20 }
+    Known { start: "AKIA", least: 16, most: 16 }
+    Known { start: "ASIA", least: 16, most: 16 }
+    Known { start: "xoxb-", least: 12 }
+    Known { start: "xoxa-", least: 12 }
+    Known { start: "xoxp-", least: 12 }
+    Known { start: "xoxr-", least: 12 }
+    Known { start: "xoxs-", least: 12 }
+    Known { start: "xoxe-", least: 12 }
+    Known { start: "xapp-", least: 12 }
+    Known { start: "AIza", least: 35, most: 35 }
+    Known { start: "ya29.", least: 20 }
+    Known { start: "GOCSPX-", least: 20 }
+    Known { start: "eyJ", least: 17 }
+    Known { start: "npm_", least: 36, most: 36 }
+    Known { start: "pypi-", least: 40 }
+    Known { start: "hf_", least: 30 }
+    Known { start: "SG.", least: 30 }
+    Known { start: "shpat_", least: 32 }
+    Known { start: "dop_v1_", least: 40 }
+    Known { start: "lin_api_", least: 30 }
+    Known { start: "figd_", least: 30 }
+    Known { start: "gsk_", least: 40 }
+    Known { start: "AGE-SECRET-KEY-", least: 40 }
+    Known { start: "hooks.slack.com/services/", least: 20 }
+    Known { start: "discord.com/api/webhooks/", least: 20 }
+]
+
+/// The share of a random text's characters that must be of another kind than the one before.
+priv const RANDOM_TURNS: f32 = 0.22
+/// Shorter texts look random too often.
+priv const RANDOM_LONG: u64 = 24
+
+/// A place in the page's words.
+@derive(Copy)
+priv struct WordAt { row: u64, word: u64 }
+
+priv fn text_at(p: Page, s: WordAt) -> [u32] {
+    let (a, b) = p.rows[s.row].spans[s.word]
+    p.rows[s.row].text.view_of()[a..b]
+}
+
+priv fn is_key_char(c: u32) -> bool { is_alnum(c) || is_one_of(c, "-_.+/=") }
+
+/// Letters that a reader mixes up count as the same, so that `AlzaSy` still starts like `AIzaSy`.
+priv fn look_alike(c: u32) -> u32 {
+    match c {
+        'I' | 'l' | '1' | '|' => 'l'
+        'O' | 'o' | '0' => 'o'
+        'J' => 'j'
+        _ => c
+    }
+}
+
+priv fn find_keys(page: Page, mut hits: Vec<Hit>) {
+    for r in 0..page.rows.len() {
+        let w: u64 = 0
+        while w < page.rows[r].words.len() {
+            let found = key_at(page, WordAt { row: r, word: w })
+            w += 1
+            if found.is_empty() { continue }
+            let words: Vec<u64> = []
+            for s in found {
+                words.push(page.rows[s.row].words[s.word])
+                if s.row == r && s.word >= w { w = s.word + 1 }
+            }
+            hits.push(Hit { is: .Key, words: move words })
+        }
+    }
+}
+
+/// The words of the key that starts in the word at `s`; none when there is no key.
+priv fn key_at(page: Page, s: WordAt) -> Vec<WordAt> {
+    let text = text_at(page, s)
+    for i in 0..text.len() {
+        if i > 0 && is_alnum(text[i - 1]) { continue }
+        for k in KNOWN {
+            if !starts_like(text[i..], k.start) { continue }
+            let found = known_key(page, s, i + k.start.len(), k)
+            if !found.is_empty() { return found }
+        }
+    }
+    if is_labelled(page, s, text) || is_link_with_secret(text) || has_random_part(text) { return with_rest(page, s, tail_of(text).len(), 1000) }
+    // Cut in two by the end of the line, each half may be too short to tell.
+    let half = tail_of(text)
+    if half.len() < 10 || turns(half) < 3 || is_path(text) { return [] }
+    let .Some(next) = next_below(page, s) else { return [] }
+    let rest = text_at(page, next)
+    if turns(rest) < 3 { return [] }
+    let whole: Vec<u32> = []
+    for c in half { whole.push(c) }
+    for c in rest { whole.push(c) }
+    if !has_random_part(whole) { return [] }
+    let out: Vec<WordAt> = [s]
+    for t in with_rest(page, next, whole.len(), 1000) { out.push(t) }
+    out
+}
+
+priv fn starts_like(text: [u32], start: str) -> bool {
+    if text.len() < start.len() { return false }
+    for i in 0..start.len() { if look_alike(text[i]) != look_alike(start.byte(i).to_u32()) { return false } }
+    true
+}
+
+/// The key of kind `k` whose body starts at `from` of the word at `s`. A space that was read into
+/// it, or the end of the line, may part it.
+priv fn known_key(page: Page, s: WordAt, from: u64, k: Known) -> Vec<WordAt> {
+    let text = text_at(page, s)
+    let end = from
+    while end < text.len() && is_key_char(text[end]) { end += 1 }
+    let body: Vec<u32> = []
+    for c in text[from..end] { body.push(c) }
+    let out: Vec<WordAt> = [s]
+    let at = s
+    while end == text_at(page, at).len() && body.len() < k.least {
+        let next = next_beside(page, at) ?? next_below(page, at) ?? at
+        if next.word == at.word && next.row == at.row { break }
+        let more = text_at(page, next)
+        end = 0
+        while end < more.len() && is_key_char(more[end]) { end += 1 }
+        if end == 0 || is_plain_word(more[..end]) { break }
+        for c in more[..end] { body.push(c) }
+        out.push(next)
+        at = next
+    }
+    // One or two characters are easily lost in reading.
+    if body.len() + 2 + k.least / 10 < k.least || !is_mixed(body) && body.len() != k.most { return [] }
+    if end < text_at(page, at).len() || body.len() >= k.most { return out }
+    let last = (try out.pop()).ok() ?? s
+    for t in with_rest(page, last, body.len(), k.most) { out.push(t) }
+    out
+}
+
+/// The word at `s` and those a key that ends with it goes on in: right beside it after a space that
+/// isn't there, or in the next line. `have` of at most `most` characters are known.
+priv fn with_rest(page: Page, s: WordAt, have: u64, most: u64) -> Vec<WordAt> {
+    let out: Vec<WordAt> = [s]
+    let at = s
+    let n = have
+    while n < most {
+        let text = text_at(page, at)
+        if !is_key_char(text[text.len() - 1]) { break }
+        let near = next_beside(page, at)
+        let .Some(next) = (if near is .Some(_) { near } else { next_below(page, at) }) else { break }
+        let more = text_at(page, next)
+        let end: u64 = 0
+        while end < more.len() && is_key_char(more[end]) { end += 1 }
+        // Text of its own, such as `NAME=value` or the next key of a list.
+        if end + 2 < more.len() || is_setting(more) || starts_known(more) || is_path(more) { break }
+        let odd = turns(more[..end])
+        if near is .Some(_) { if end < 8 || odd < 3 { break } } else if odd == 0 || end > 6 && odd < 2 { break }
+        out.push(next)
+        n += end
+        at = next
+    }
+    out
+}
+
+/// The next word of the row, when it stands close.
+priv fn next_beside(p: Page, s: WordAt) -> Option<WordAt> {
+    let row = p.rows[s.row]
+    if s.word + 1 >= row.words.len() { return .None }
+    let (_, end) = row.spans[s.word]
+    if row.text[end] == ' ' { .Some(WordAt { row: s.row, word: s.word + 1 }) } else { .None }
+}
+
+/// The first word of the row below, when the word at `s` is the last of its row.
+priv fn next_below(p: Page, s: WordAt) -> Option<WordAt> {
+    if s.word + 1 < p.rows[s.row].words.len() { return .None }
+    let .Some(next) = p.below[s.row] else { return .None }
+    .Some(WordAt { row: next, word: 0 })
+}
+
+priv fn starts_known(text: [u32]) -> bool {
+    for k in KNOWN { if starts_like(text, k.start) { return true } }
+    false
+}
+
+/// `NAME=value`, or `name: value` in one word.
+priv fn is_setting(text: [u32]) -> bool {
+    for i in 1..text.len() {
+        if (text[i] == '=' || text[i] == ':') && i + 1 < text.len() && text[i + 1] != '=' { return true }
+    }
+    false
+}
+
+/// The characters of a key at the end of the word.
+priv fn tail_of(text: [u32]) -> [u32] {
+    let i = text.len()
+    while i > 0 && is_key_char(text[i - 1]) { i -= 1 }
+    text[i..]
+}
+
+/// `word`, `Word` or `WORD`.
+priv fn is_plain_word(text: [u32]) -> bool {
+    for i in 0..text.len() {
+        if is_letter(text[i]) && (i < 2 || is_upper(text[i]) == is_upper(text[i - 1])) || i + 1 == text.len() && is_one_of(text[i], ".-") { continue }
+        return false
+    }
+    text.len() < 2 || !(is_lower(text[0]) && is_upper(text[1]))
+}
+
+/// Has a digit or a capital among small letters, as every key has.
+priv fn is_mixed(text: [u32]) -> bool {
+    let digits: u64 = 0
+    let letters: u64 = 0
+    for c in text {
+        if is_digit(c) { digits += 1 }
+        if is_letter(c) { letters += 1 }
+    }
+    digits > 0 && letters + digits >= 8 || turns(text) >= 4
+}
+
+/// How often a digit follows a letter, a letter a digit, or a capital a small letter. Words written
+/// together have few such places, random text has many.
+priv fn turns(text: [u32]) -> u64 {
+    let n: u64 = 0
+    for i in 1..text.len() {
+        let (a, b) = (text[i - 1], text[i])
+        if is_digit(a) && is_letter(b) || is_letter(a) && is_digit(b) || is_lower(a) && is_upper(b) { n += 1 }
+    }
+    n
+}
+
+/// Plain hexadecimal, with one letter in ten read for the 0 or 1 it looks like.
+priv fn is_hex(text: [u32]) -> bool {
+    let upper = false
+    let lower = false
+    let misread: u64 = 0
+    for c in text {
+        if is_one_of(c, "OolI") {
+            misread += 1
+            continue
+        }
+        if !(is_digit(c) || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') { return false }
+        if is_upper(c) { upper = true }
+        if is_lower(c) { lower = true }
+    }
+    !(upper && lower) && misread * 10 <= text.len()
+}
+
+/// Starts like a place on a disk.
+priv fn is_path(text: [u32]) -> bool {
+    let i: u64 = 0
+    while i < text.len() && is_one_of(text[i], "\"'(<`") { i += 1 }
+    let a = char_at(text, i)
+    a == '/' || a == '~' || a == '\\' || a == '.' && is_one_of(char_at(text, i + 1), "./") || is_letter(a) && char_at(text, i + 1) == ':' && is_one_of(char_at(text, i + 2), "\\/")
+}
+
+/// Starts like a web address, with `https://` or without.
+priv fn is_link(text: [u32]) -> bool {
+    let dotted = false
+    for i in 0..text.len() {
+        if text[i] == ':' && char_at(text, i + 1) == '/' && char_at(text, i + 2) == '/' { return true }
+        if text[i] == '.' && is_letter(char_at(text, i + 1)) && is_letter(char_at(text, i + 2)) { dotted = true }
+        if text[i] == '/' { return dotted }
+    }
+    false
+}
+
+/// Whether a part of the word is long and looks random.
+priv fn has_random_part(text: [u32]) -> bool {
+    if text.len() < RANDOM_LONG || is_path(text) || is_link(text) { return false }
+    let i: u64 = 0
+    while i < text.len() {
+        if !is_key_char(text[i]) {
+            i += 1
+            continue
+        }
+        let start = i
+        while i < text.len() && is_key_char(text[i]) { i += 1 }
+        if is_random(text[start..i]) && !is_checksum(text, start) { return true }
+    }
+    false
+}
+
+/// `sha512-…` and `sha256:…` say themselves that they are no secret.
+priv fn is_checksum(text: [u32], start: u64) -> bool {
+    for name in ["sha1", "sha256", "sha384", "sha512", "md5"] {
+        if text.len() > start + name.len() && says(text[start..start + name.len()], name) && is_one_of(text[start + name.len()], "-:") { return true }
+        if start > name.len() && says(text[start - 1 - name.len()..start - 1], name) { return true }
+    }
+    false
+}
+
+/// Whether text without any separator but those of keys is random. Its parts between slashes and
+/// dots are judged on their own, except when all of it is long enough and has no dot.
+priv fn is_random(text: [u32]) -> bool {
+    let start: u64 = 0
+    let dots = false
+    for i in 0..text.len() + 1 {
+        if i < text.len() && text[i] == '.' { dots = true }
+        if i < text.len() && !is_one_of(text[i], "./=") { continue }
+        if is_random_run(text[start..i]) { return true }
+        start = i + 1
+    }
+    !dots && text.len() >= 36 && !is_hex(text) && has_all_kinds(text) && turns(text).to_f32() >= text.len().to_f32() * RANDOM_TURNS
+}
+
+priv fn has_digit(text: [u32]) -> bool {
+    for c in text { if is_digit(c) { return true } }
+    false
+}
+
+priv fn has_all_kinds(text: [u32]) -> bool {
+    let (digits, small, large) = (false, false, false)
+    for c in text {
+        if is_digit(c) { digits = true }
+        if is_lower(c) { small = true }
+        if is_upper(c) { large = true }
+    }
+    digits && small && large
+}
+
+/// Judges a text of letters, digits, `-`, `_` and `+`. Pieces that are plain hexadecimal, as in the
+/// names of builds and containers, don't count.
+priv fn is_random_run(text: [u32]) -> bool {
+    if text.len() < RANDOM_LONG { return false }
+    if is_licence(text) { return true }
+    let start: u64 = 0
+    let odd: u64 = 0
+    let longest: u64 = 0
+    let long: u64 = 0
+    for i in 0..text.len() + 1 {
+        if i < text.len() && is_alnum(text[i]) { continue }
+        let piece = text[start..i]
+        start = i + 1
+        long += piece.len()
+        if piece.len() >= 6 && is_hex(piece) { continue }
+        odd += turns(piece)
+        longest = std.num.max(longest, piece.len())
+    }
+    longest >= 14 && odd.to_f32() >= long.to_f32() * RANDOM_TURNS && has_digit(text)
+}
+
+/// `ABCDE-12345-FGHIJ-67890-KLMNO`
+priv fn is_licence(text: [u32]) -> bool {
+    if text.len() != 29 { return false }
+    for i in 0..29u64 {
+        if i % 6 == 5 { if text[i] != '-' { return false } } else if !is_upper(text[i]) && !is_digit(text[i]) { return false }
+    }
+    turns(text) >= 3
+}
+
+/// Whether a label such as “API key:” stands before a value that could be one. This is what finds
+/// hexadecimal keys and passwords.
+priv fn is_labelled(page: Page, s: WordAt, text: [u32]) -> bool {
+    if is_link(text) || is_path(text) { return false }
+    let end = text.len()
+    while end > 0 && is_one_of(text[end - 1], "\"'`,;)>.") { end -= 1 }
+    let start = end
+    while start > 0 && !is_one_of(text[start - 1], ":\"'`(<") && !(text[start - 1] == '=' && start < end) { start -= 1 }
+    let value = text[start..end]
+    if value.is_empty() { return false }
+    let (from, _) = page.rows[s.row].spans[s.word]
+    match label_before(page, s.row, from + start) {
+        .Secret => {
+            let digits: u64 = 0
+            for c in value {
+                if !is_key_char(c) { return false }
+                if is_digit(c) { digits += 1 }
+            }
+            value.len() >= 16 && digits >= 2 && turns(value) >= 3
+        }
+        .Password => value.len() >= 6 && !is_plain_word(value) && is_one_of(sign_before(page, s, from + start), ":=")
+        _ => false
+    }
+}
+
+/// The last sign before `start` that is no space or quote.
+priv fn sign_before(page: Page, s: WordAt, start: u64) -> u32 {
+    let i = start
+    while i > 0 && is_one_of(page.rows[s.row].text[i - 1], " \t\"'`") { i -= 1 }
+    char_before(page.rows[s.row].text, i)
+}
+
+/// A web address with a name and password in it, or with a secret among its values.
+priv fn is_link_with_secret(text: [u32]) -> bool {
+    if !is_link(text) { return false }
+    let name: u64 = 0
+    let host = false
+    for i in 0..text.len() {
+        if text[i] == '/' && i > 0 && text[i - 1] == '/' {
+            host = true
+            name = i + 1
+        } else if text[i] == '/' {
+            host = false
+        } else if text[i] == '@' && host {
+            // `https://name:password@`
+            for c in text[name..i] { if c == ':' { return true } }
+            return false
+        }
+        if is_one_of(text[i], "?&#;") { name = i + 1 }
+        if text[i] != '=' || name > i { continue }
+        let end = i + 1
+        while end < text.len() && !is_one_of(text[end], "&#;") { end += 1 }
+        let (label, _) = label_in(text[name..i], i - name)
+        if (label is .Secret || label is .Password) && end - i > 6 && !is_plain_word(text[i + 1..end]) { return true }
+    }
+    false
+}
+
+// Private keys
+
+/// The most lines a private key in text form takes; the longest usual one has about 55.
+priv const BLOCK_LINES: u64 = 120
+
+/// Everything from `BEGIN PRIVATE KEY` to its `END`, or as far as the lines look like a key.
+priv fn find_key_blocks(page: Page, mut hits: Vec<Hit>) {
+    let done: Vec<bool> = Vec.filled(page.rows.len(), false)
+    for r in 0..page.rows.len() {
+        if done[r] { continue }
+        let begins = is_key_edge(page.rows[r], "begin")
+        if !begins && !is_key_edge(page.rows[r], "end") { continue }
+        let rows = block_from(page, r, begins)
+        let words: Vec<u64> = []
+        for i in rows {
+            done[i] = true
+            for w in page.rows[i].words { words.push(w) }
+        }
+        hits.push(Hit { is: .Key, words: move words })
+    }
+}
+
+/// `-----BEGIN RSA PRIVATE KEY-----`, however its dashes and spaces were read.
+priv fn is_key_edge(row: Row, edge: str) -> bool {
+    let all = letters_of(row)
+    find_text(all, edge) is .Some(a) && find_text(all, "privatekey") is .Some(b) && b > a
+}
+
+/// The letters of a row as small ones, without anything between them.
+priv fn letters_of(row: Row) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for c in row.text { if is_letter(c) { out.push(if is_upper(c) { c + 32 } else { c }) } }
+    out
+}
+
+priv fn find_text(text: Vec<u32>, what: str) -> Option<u64> {
+    if text.len() < what.len() { return .None }
+    for i in 0..text.len() - what.len() + 1 { if says(text.view_of()[i..i + what.len()], what) { return .Some(i) } }
+    .None
+}
+
+/// The rows of the block with row `r` as its first or its last, from top to bottom.
+priv fn block_from(page: Page, r: u64, down: bool) -> Vec<u64> {
+    let out: Vec<u64> = [r]
+    let sure: u64 = 1
+    let at = r
+    while out.len() < BLOCK_LINES {
+        let .Some(next) = (if down { page.below[at] } else { page.above[at] }) else { break }
+        out.push(next)
+        at = next
+        if is_key_edge(page.rows[next], if down { "end" } else { "begin" }) {
+            sure = out.len()
+            break
+        }
+        if out.len() == sure + 1 && is_key_row(page.rows[next]) { sure = out.len() }
+    }
+    let kept: Vec<u64> = []
+    for i in 0..sure { kept.push(out[if down { i } else { sure - 1 - i }]) }
+    kept
+}
+
+/// A line of a key's text, or one of the notes above it.
+priv fn is_key_row(row: Row) -> bool {
+    let all = letters_of(row)
+    if find_text(all, "proctype") is .Some(_) || find_text(all, "dekinfo") is .Some(_) { return true }
+    for c in row.text { if !is_key_char(c) && c != ' ' { return false } }
+    let n = row.text.len()
+    n >= 20 && row.words.len() < 4 && turns(row.text) * 12 >= n || n < 20 && !is_plain_word(row.text) && turns(row.text) > 0 || row.text[n - 1] == '='
+}

@@ -47,3 +47,31 @@ test "spotlights dim everything but their insides, once" {
     d.undo()
     assert d.base() == d.image
 }
+
+test "a cover leaves nothing of what it hides" {
+    let a = test_card(120, 60)
+    let b = test_card(120, 60)
+    let word = PxRect { x: 40, y: 20, w: 50, h: 20 }
+    b.fill_rect(word, 0xffffffff)
+    let at = cover_of(word, 120, 60)
+    a.cover(at, 0x8e8e93)
+    b.cover(at, 0x8e8e93)
+    // Two pictures that differ only in the word are the same picture now.
+    assert a == b
+    for y in word.y..word.y + word.h { for x in word.x..word.x + word.w { assert a.at(x, y) == 0x8e8e93ff } }
+    let was = test_card(120, 60)
+    assert a.at(at.x, at.y) == was.at(at.x, at.y) && a.at(at.x - 1, 30) == was.at(at.x - 1, 30)
+}
+
+test "words of every size are out of a cover's round corners, also at the edges of the picture" {
+    for h in 4..90u64 {
+        for x in [0u64, 1, 9, 60] {
+            let word = PxRect { x, y: x, w: h * 2, h }
+            let a = Raster.filled(260, 160, 0xffffffff)
+            a.cover(cover_of(word, 260, 160), 0)
+            let left: u64 = 0
+            for j in word.y..word.y + h { for i in word.x..word.x + word.w { if a.at(i, j) != 0xff { left += 1 } } }
+            assert left == 0
+        }
+    }
+}

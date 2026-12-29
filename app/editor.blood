@@ -124,6 +124,8 @@ pub struct Editor {
     /// Pixels changed, so the textures need a new upload.
     pub stale: bool = true
     pub closing: bool = false
+    /// Its picture is being read for private details.
+    pub hiding: bool = false
     /// The moment that names it among the recent captures; 0 when it is not one of them.
     pub kept: u64 = 0
 }
@@ -155,9 +157,9 @@ pub enum EditMsg {
     LetGo
 }
 
-/// What to do with the finished picture.
+/// What to do with the finished picture; `Hide` covers the private details in it first.
 @derive(Copy, Eq, Show)
-pub enum Output { Copy, Save, SaveAs, Pin, Text, Drag }
+pub enum Output { Copy, Save, SaveAs, Pin, Text, Drag, Hide }
 
 pub fn Editor.new(id: u32, move image: kliq_core.Raster, display: kliq_native.Display) -> Editor {
     Editor { id, doc: kliq_core.Document.new(move image), display, scale: display.scale }
@@ -396,6 +398,14 @@ pub fn Editor.finish_text(mut e: Editor) {
     if text.trim().is_empty() { return }
     let size = e.text_size()
     e.doc.add(kliq_core.Mark { shape: .Text { at, text: move text, size }, color: e.color, width: 0.0 })
+}
+
+/// Covers the private details among `words`, read from the part of the picture that starts at `x`,
+/// `y`. Returns how many were not covered yet.
+pub fn Editor.hide(mut e: Editor, words: Vec<kliq_core.Word>, x: u64, y: u64) -> u64 {
+    let n = e.doc.cover(kliq_core.find_private(words), x, y)
+    if n > 0 { e.stale = true }
+    n
 }
 
 /// Everything except `Do`, which needs the operating system. The app removes a closing editor.
