@@ -17,5 +17,11 @@ wchar_t *kliq_win_wide_path(const uint8_t *bytes, size_t len);
 size_t kliq_win_copy_text(const wchar_t *s, uint8_t *out, size_t cap);
 // The same for a path, with forward slashes, which Windows accepts everywhere Kliq uses them.
 size_t kliq_win_copy_path(const wchar_t *s, uint8_t *out, size_t cap);
+// The place of a display on the desktop; false when it isn't there any more.
+bool kliq_win_monitor(uint32_t id, RECT *px);
+// The visible frame of a window.
+bool kliq_win_window_rect(HWND hwnd, RECT *r);
+// Keeps all of Kliq's windows out of every capture, also those that open later, or stops that.
+void kliq_win_leave_out_own(bool on);
 // The hidden window whose thread owns the hotkeys and the tray icon.
 HWND kliq_win_host(void);

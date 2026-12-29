@@ -70,6 +70,16 @@ static MonitorList monitors(void) {
     return list;
 }
 
+bool kliq_win_monitor(uint32_t id, RECT *px) {
+    MonitorList list = monitors();
+    for (uint32_t i = 0; i < list.count; i++) {
+        if (list.items[i].id != id) continue;
+        *px = list.items[i].px;
+        return true;
+    }
+    return false;
+}
+
 // Displays keep their physical corner and only their extent is scaled, which is the convention
 // of the UI toolkit's window origins on Windows.
 size_t kliq_displays(KliqDisplay *out, size_t cap) {
@@ -97,7 +107,7 @@ size_t kliq_displays(KliqDisplay *out, size_t cap) {
 }
 
 // The visible frame of a window: GetWindowRect alone includes an invisible resize border.
-static bool window_rect(HWND hwnd, RECT *r) {
+bool kliq_win_window_rect(HWND hwnd, RECT *r) {
     if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, r, sizeof *r))) return true;
     return GetWindowRect(hwnd, r) != FALSE;
 }
@@ -115,7 +125,7 @@ static BOOL CALLBACK add_window(HWND hwnd, LPARAM ctx) {
     DWORD cloaked = 0;
     DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
     RECT r;
-    if (cloaked != 0 || !window_rect(hwnd, &r) || r.right - r.left < 40 || r.bottom - r.top < 40) return TRUE;
+    if (cloaked != 0 || !kliq_win_window_rect(hwnd, &r) || r.right - r.left < 40 || r.bottom - r.top < 40) return TRUE;
     // The monitor holding the window's centre decides which scale applies.
     POINT mid = { (r.left + r.right) / 2, (r.top + r.bottom) / 2 };
     const Monitor *m = NULL;
@@ -206,7 +216,7 @@ void kliq_frames_release(void) {
     g_frame_count = 0;
 }
 
-// Kliq's own windows are left out of scrolling captures and put back for normal ones.
+// Kliq's own windows are left out of scrolling captures and recordings, and put back for normal captures.
 typedef struct Affinity { DWORD want; bool changed; } Affinity;
 static BOOL CALLBACK set_affinity(HWND hwnd, LPARAM ctx) {
     Affinity *a = (Affinity *)ctx;
@@ -215,10 +225,28 @@ static BOOL CALLBACK set_affinity(HWND hwnd, LPARAM ctx) {
     if (SetWindowDisplayAffinity(hwnd, a->want)) a->changed = true;
     return TRUE;
 }
+static bool g_leave_out;
 static void hide_own_windows(bool hide) {
+    hide = hide || g_leave_out;  // a screenshot during a recording must not put them in the video
     Affinity a = { .want = hide ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE };
     EnumThreadWindows(GetCurrentThreadId(), set_affinity, (LPARAM)&a);
     if (a.changed) DwmFlush();  // the change shows up with the next composed frame
+}
+
+// Runs before a window of this thread handles a message, so a new one is left out before it shows.
+static LRESULT CALLBACK before_message(int code, WPARAM wp, LPARAM lp) {
+    const CWPSTRUCT *m = (const CWPSTRUCT *)lp;
+    bool shows = code >= 0 && ((m->message == WM_SHOWWINDOW && m->wParam) || (m->message == WM_WINDOWPOSCHANGING && (((const WINDOWPOS *)m->lParam)->flags & SWP_SHOWWINDOW)));
+    if (shows && GetAncestor(m->hwnd, GA_ROOT) == m->hwnd) SetWindowDisplayAffinity(m->hwnd, WDA_EXCLUDEFROMCAPTURE);
+    return CallNextHookEx(NULL, code, wp, lp);
+}
+
+void kliq_win_leave_out_own(bool on) {
+    static HHOOK hook;
+    if (on && !hook) hook = SetWindowsHookExW(WH_CALLWNDPROC, before_message, NULL, GetCurrentThreadId());
+    if (!on && hook) { UnhookWindowsHookEx(hook); hook = NULL; }
+    g_leave_out = on;
+    hide_own_windows(on);
 }
 
 int32_t kliq_capture(void) {
@@ -243,7 +271,7 @@ int32_t kliq_capture_window(uint64_t id) {
     kliq_frames_release();
     HWND hwnd = (HWND)(uintptr_t)id;
     RECT outer, seen;
-    if (!IsWindow(hwnd) || !GetWindowRect(hwnd, &outer) || !window_rect(hwnd, &seen)) return KLIQ_ERR_FAILED;
+    if (!IsWindow(hwnd) || !GetWindowRect(hwnd, &outer) || !kliq_win_window_rect(hwnd, &seen)) return KLIQ_ERR_FAILED;
     if (!IntersectRect(&seen, &seen, &outer)) return KLIQ_ERR_FAILED;
     Canvas c;
     if (!canvas_open(&c, outer.right - outer.left, outer.bottom - outer.top)) return KLIQ_ERR_FAILED;

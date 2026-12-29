@@ -77,6 +77,20 @@ static float ui_scale(void) {
     return scale;
 }
 
+bool kliq_linux_monitor(uint32_t id, int32_t *left, int32_t *top, uint32_t *px_w, uint32_t *px_h) {
+    MonitorList list = monitors();
+    for (uint32_t i = 0; i < list.count; i++) {
+        const Monitor *m = &list.items[i];
+        if (m->id != id) continue;
+        *left = m->x;
+        *top = m->y;
+        *px_w = (uint32_t)lroundf((float)m->w * g_ratio);
+        *px_h = (uint32_t)lroundf((float)m->h * g_ratio);
+        return true;
+    }
+    return false;
+}
+
 size_t kliq_displays(KliqDisplay *out, size_t cap) {
     if (!kliq_linux_x()) return 0;
     MonitorList list = monitors();

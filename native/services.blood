@@ -42,6 +42,19 @@ pub enum Event {
     LookChanged
     /// The user started Kliq again while it was running.
     OpenedAgain
+    Recording { is: Progress }
+}
+
+/// What became of the recording.
+@derive(Copy, Eq, Show)
+pub enum Progress {
+    Started
+    /// Stopped as asked; the file is complete.
+    Done
+    /// Ended by itself, such as when the window closed; the file is complete.
+    Cut
+    /// There is no usable file.
+    Failed
 }
 
 /// One line of the tray menu. An empty label draws a separator, and one with id 0 can't be picked.
@@ -105,6 +118,20 @@ pub service Desktop {
     fn show_in_dock(on: bool)
     /// Whether the system uses a dark appearance.
     fn is_dark() -> bool
+}
+
+/// Records the screen to an MP4. `Event.Recording` tells how it goes.
+pub service Recorder {
+    /// The `CAN_*` numbers of what works on this system, added up.
+    fn abilities() -> u32
+    fn start(what: Target, path: str) -> bool
+    fn stop()
+    /// Returns when the file is complete, for the end of the program.
+    fn wait()
+    /// Bytes free on the disk that holds `path`.
+    fn free_space(path: str) -> u64
+    /// Shows the running time in the tray, or takes it away for `None`.
+    fn show_time(seconds: Option<u64>)
 }
 
 /// Finds text in images.
@@ -230,6 +257,12 @@ pub layer Desktop.Live: Desktop needs { Sys } {
                 EVENT_DISPLAYS => return .Some(.DisplaysChanged)
                 EVENT_LOOK => return .Some(.LookChanged)
                 EVENT_OPEN => return .Some(.OpenedAgain)
+                EVENT_RECORD => match ev.id {
+                    1 => return .Some(.Recording { is: .Started })
+                    2 => return .Some(.Recording { is: .Done })
+                    3 => return .Some(.Recording { is: .Cut })
+                    _ => return .Some(.Recording { is: .Failed })
+                }
                 EVENT_OCR => return .Some(.TextReady { ticket: ev.id })
                 _ => {}
             }
@@ -290,6 +323,25 @@ pub layer Desktop.Live: Desktop needs { Sys } {
     fn drag_file(path: str) -> bool { Sys.drag_file(path) != 0 }
     fn show_in_dock(on: bool) { Sys.app_listed(if on { 1 } else { 0 }) }
     fn is_dark() -> bool { Sys.dark() != 0 }
+}
+
+pub layer Recorder.Live: Recorder needs { Sys } {
+    fn abilities() -> u32 { Sys.record_can() }
+    fn start(what: Target, path: str) -> bool { Sys.record_start(what, path) == 0 }
+    fn stop() { Sys.record_stop() }
+    fn wait() { Sys.record_wait() }
+    fn free_space(path: str) -> u64 { Sys.free_space(path) }
+    fn show_time(seconds: Option<u64>) { Sys.tray_recording(if seconds is .Some(s) { s.to_i64() } else { -1 }) }
+}
+
+/// Records nothing, for demonstrations and tests.
+pub layer Recorder.Demo: Recorder {
+    fn abilities() -> u32 { 0 }
+    fn start(what: Target, path: str) -> bool { false }
+    fn stop() {}
+    fn wait() {}
+    fn free_space(path: str) -> u64 { 0 }
+    fn show_time(seconds: Option<u64>) {}
 }
 
 pub layer Ocr.Live: Ocr needs { Sys } {

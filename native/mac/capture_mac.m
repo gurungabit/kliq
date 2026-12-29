@@ -79,10 +79,9 @@ size_t kliq_windows(KliqWindow *out, size_t cap) {
     }
 }
 
-static SCShareableContent *shareable(bool fresh, int32_t *err);
 void kliq_mac_warm_up(void) {
     int32_t err = KLIQ_OK;
-    if (kliq_capture_allowed()) (void)shareable(false, &err);
+    if (kliq_capture_allowed()) (void)kliq_mac_shareable(false, &err);
 }
 
 uint32_t kliq_capture_allowed(void) { return CGPreflightScreenCaptureAccess() ? 1u : 0u; }
@@ -108,7 +107,7 @@ static NSString *screens_key(void) {
     return key;
 }
 
-static SCShareableContent *shareable(bool fresh, int32_t *err) {
+SCShareableContent *kliq_mac_shareable(bool fresh, int32_t *err) {
     NSString *key = screens_key();
     if (!fresh && g_content && [key isEqualToString:g_content_key]) return g_content;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
@@ -154,7 +153,7 @@ int32_t kliq_capture(void) {
         kliq_frames_release();
         if (!kliq_capture_allowed()) return KLIQ_ERR_PERMISSION;
         int32_t err = KLIQ_ERR_FAILED;
-        SCShareableContent *content = shareable(false, &err);
+        SCShareableContent *content = kliq_mac_shareable(false, &err);
         if (!content) return err;
         NSMutableArray<SCContentFilter *> *filters = [NSMutableArray array];
         NSMutableArray<NSNumber *> *ids = [NSMutableArray array];
@@ -201,7 +200,7 @@ int32_t kliq_capture_window(uint64_t wid) {
         kliq_frames_release();
         if (!kliq_capture_allowed()) return KLIQ_ERR_PERMISSION;
         int32_t err = KLIQ_ERR_FAILED;
-        SCShareableContent *content = shareable(true, &err);
+        SCShareableContent *content = kliq_mac_shareable(true, &err);
         if (!content) return err;
         for (SCWindow *win in content.windows) {
             if (win.windowID != (CGWindowID)wid) continue;
@@ -278,7 +277,7 @@ size_t kliq_frame_copy(uint32_t index, uint8_t *out, size_t cap) {
     return copy_rgba(g_frames[index].pixels, g_frames[index].colours, out, cap);
 }
 
-static NSArray<SCRunningApplication *> *own_app(SCShareableContent *content) {
+NSArray<SCRunningApplication *> *kliq_mac_own_app(SCShareableContent *content) {
     for (SCRunningApplication *app in content.applications) if (app.processID == getpid()) return @[ app ];
     return @[];
 }
@@ -288,13 +287,13 @@ int32_t kliq_capture_area(uint32_t display, uint32_t x, uint32_t y, uint32_t w, 
         if (!kliq_capture_allowed()) return KLIQ_ERR_PERMISSION;
         if (w == 0 || h == 0 || cap < (size_t)w * h * 4) return KLIQ_ERR_FAILED;
         int32_t err = KLIQ_ERR_FAILED;
-        SCShareableContent *content = shareable(false, &err);
+        SCShareableContent *content = kliq_mac_shareable(false, &err);
         // Kliq's own scrolling controls can sit over the area, so leave this app out. A list made
         // before Kliq had a window on screen doesn't know it.
-        NSArray<SCRunningApplication *> *own = own_app(content);
+        NSArray<SCRunningApplication *> *own = kliq_mac_own_app(content);
         if (content && own.count == 0) {
-            content = shareable(true, &err);
-            own = own_app(content);
+            content = kliq_mac_shareable(true, &err);
+            own = kliq_mac_own_app(content);
         }
         if (!content) return err;
         for (SCDisplay *d in content.displays) {

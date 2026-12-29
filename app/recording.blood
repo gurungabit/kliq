@@ -1,0 +1,346 @@
+/// Screen recording: what is recorded, the bar that starts and stops it, and the reminder that it
+/// still runs. None of it may show up in the video.
+namespace kliq
+
+@derive(Copy, Eq, Show)
+pub enum Phase {
+    /// Waiting for the Record button.
+    Ready
+    Starting
+    Running
+    /// The file is being completed.
+    Stopping
+}
+
+@derive(Copy, Eq, Show)
+pub enum Subject {
+    Area
+    Window { id: u64 }
+    Display
+}
+
+pub struct Recording {
+    pub display: kliq_native.Display
+    pub what: Subject
+    /// The recorded part of that display in its pixels.
+    pub at: kliq_core.PxRect
+    /// The recorder's `CAN_*` numbers.
+    pub can: u32
+    pub phase: Phase = .Ready
+    pub path: str = ""
+    /// When the phase began. While it runs, that is when the video begins.
+    pub since_ns: u64 = 0
+    pub now_ns: u64 = 0
+    /// The size of the file, looked up now and then.
+    pub bytes: u64 = 0
+    pub look_ns: u64 = 0
+    /// The user put the bar away; the tray icon still shows the time.
+    pub quiet: bool = false
+    /// When to ask next whether it was forgotten, in seconds, and the display it asks on.
+    pub remind_at: u64 = 0
+    pub asking: Option<kliq_native.Display> = .None
+    /// Why Kliq stopped it, when the user didn't.
+    pub ended: str = ""
+}
+
+/// A finished recording, shown until the user has seen it.
+pub struct Saved {
+    pub path: str
+    pub seconds: u64
+    pub bytes: u64
+    /// Why it ended, when the user didn't stop it.
+    pub ended: str
+    pub display: kliq_native.Display
+    /// 0 stays until it's dismissed.
+    pub until_ns: u64
+}
+
+@derive(Copy)
+pub enum RecordMsg {
+    Start
+    Cancel
+    Stop
+    Sound { on: bool }
+    HideBar
+    KeepGoing
+    Show
+    Dismiss
+}
+
+pub fn Recording.new(display: kliq_native.Display, what: Subject, at: kliq_core.PxRect, can: u32) -> Recording {
+    Recording { display, what, at: at.even(), can }
+}
+
+pub fn Recording.seconds(r: Recording) -> u64 { if r.phase is .Ready || r.phase is .Starting { 0 } else { (r.now_ns - r.since_ns) / 1_000_000_000 } }
+
+/// What the recorder gets.
+pub fn Recording.target(r: Recording, sound: bool) -> kliq_native.Target {
+    kliq_native.Target {
+        window: if r.what is .Window { id } { id } else { 0 }
+        display: r.display.id
+        x: r.at.x.to_u32(), y: r.at.y.to_u32(), w: r.at.w.to_u32(), h: r.at.h.to_u32()
+        sound: if sound && (r.can & kliq_native.CAN_RECORD_SOUND) != 0 { 1 } else { 0 }
+    }
+}
+
+/// Moves the clock on. Returns whether the reminder just came up and needs a display.
+pub fn Recording.tick(mut r: Recording, now_ns: u64) -> bool {
+    r.now_ns = std.num.max(now_ns, r.since_ns)
+    if !(r.phase is .Running) { return false }
+    if r.remind_at == 0 { r.remind_at = kliq_core.next_reminder(0) }
+    let due = r.seconds() >= r.remind_at
+    if due { r.remind_at = kliq_core.next_reminder(r.seconds()) }
+    due
+}
+
+/// Whether a window of Kliq's at `at` on display `d` would be in the video.
+priv fn Recording.sees(r: Recording, d: kliq_native.Display, at: kliq_core.Pos, size: ui.Size) -> bool {
+    if (r.can & kliq_native.CAN_HIDE_OWN) != 0 || d.id != r.display.id { return false }
+    let a = points_of(r.at, d)
+    at.x < a.right() && at.x + size.w > a.x && at.y < a.bottom() && at.y + size.h > a.y
+}
+
+pub const READY_BAR: ui.Size = ui.Size { w: 430.0, h: 48.0 }
+pub const RUNNING_BAR: ui.Size = ui.Size { w: 216.0, h: 44.0 }
+pub const CARD: ui.Size = ui.Size { w: 420.0, h: 66.0 }
+
+pub fn Recording.bar_size(r: Recording) -> ui.Size { if r.phase is .Ready { READY_BAR } else { RUNNING_BAR } }
+
+/// Where the bar goes, or `None` when it's put away or would be in the video.
+pub fn App.record_bar(s: App) -> Option<(kliq_native.Display, kliq_core.Pos)> {
+    if s.recording.is_empty() || s.recording[0].quiet { return .None }
+    let r = s.recording[0]
+    let size = r.bar_size()
+    let at = if r.what is .Area { beside(points_of(r.at, r.display), r.display, size) } else { above_dock(r.display, size) }
+    if r.phase is .Ready || !r.sees(r.display, at, size) { return .Some((r.display, at)) }
+    for d in s.displays { if d.id != r.display.id { return .Some((d, above_dock(d, size))) } }
+    // Better in the video than no way to see that it runs.
+    if s.has_tray { .None } else { .Some((r.display, at)) }
+}
+
+priv fn above_dock(d: kliq_native.Display, size: ui.Size) -> kliq_core.Pos { kliq_core.Pos.new((d.w - size.w) / 2.0, d.h - size.h - 142.0) }
+
+/// Where the reminder or the finished recording goes: the top right corner, unless the video would
+/// show it there.
+pub fn App.record_card(s: App) -> Option<(kliq_native.Display, kliq_core.Pos)> {
+    let asking: Option<kliq_native.Display> = if s.recording.is_empty() { .None } else { s.recording[0].asking }
+    let on = match asking {
+        .Some(d) => d
+        .None => if s.saved is .Some(done) { done.display } else { return .None }
+    }
+    if s.recording.is_empty() || !s.recording[0].sees(on, card_at(on), CARD) { return .Some((on, card_at(on))) }
+    for d in s.displays { if d.id != on.id && !s.recording[0].sees(d, card_at(d), CARD) { return .Some((d, card_at(d))) } }
+    .None
+}
+
+priv fn card_at(d: kliq_native.Display) -> kliq_core.Pos { kliq_core.Pos.new(kliq_core.max_f(d.w - CARD.w - 14.0, 0.0), 44.0) }
+
+priv const RED: u32 = 0xff453a
+
+priv fn red_dot(mut v: ui.View<RecordMsg>) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(RED, 1.0)), corners: .Circle })
+    v.rect("dot", ui.Box { w: .Fixed { pt: 10.0 }, h: .Fixed { pt: 10.0 }, style })
+}
+
+/// The red button that starts or stops.
+priv fn red_button(mut v: ui.View<RecordMsg>, label: str, move msg: RecordMsg) {
+    let style = v.style(ui.Style {
+        font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM, align: .Center }
+        color: .Some(ui.Color.srgb(255, 255, 255, 1.0))
+        bg: .Some(ui.Color.srgb(224, 49, 42, 1.0))
+        hover_bg: .Some(ui.Color.srgb(240, 66, 58, 1.0))
+        pressed_bg: .Some(ui.Color.srgb(190, 36, 30, 1.0))
+        corners: .Capsule
+        pad: ui.Insets.xy(14.0, 4.0)
+    })
+    v.button_box("red", label, .Hug, .Fixed { pt: 28.0 }, style, move msg)
+}
+
+pub fn draw_record_bar(r: Recording, sound: bool, mut v: ui.View<RecordMsg>) {
+    let style = capsule(mut v, 0.0)
+    v.row("record bar", ui.Box { h: .Fill, style, align: .Center, gap: 8.0, pad: ui.Insets { left: 18.0, right: 9.0 } }) { mut v =>
+        match r.phase {
+            .Ready => {
+                v.text("size", "${r.at.w} × ${r.at.h}", text_style(mut v, 13.0, OVER.muted()))
+                v.space()
+                if (r.can & kliq_native.CAN_RECORD_SOUND) != 0 {
+                    v.text("sound", "Computer sound", text_style(mut v, 13.0, OVER.text()))
+                    switch(mut v, OVER, "switch", "Computer sound", sound, .Sound { on: !sound })
+                    v.spacer("gap", .Fixed { pt: 4.0 }, .Fill)
+                }
+                soft_button(mut v, OVER, "cancel", "Cancel", .Cancel)
+                red_button(mut v, "Record", .Start)
+            }
+            .Running => {
+                red_dot(mut v)
+                v.text("time", kliq_core.clock_text(r.seconds()), text_style(mut v, 13.0, OVER.text()))
+                v.space()
+                soft_button(mut v, OVER, "hide", "Hide", .HideBar)
+                red_button(mut v, "Stop", .Stop)
+            }
+            _ => v.text("wait", if r.phase is .Starting { "Starting…" } else { "Saving…" }, text_style(mut v, 13.0, OVER.muted()))
+        }
+    }
+}
+
+priv fn how_much(seconds: str, bytes: u64) -> str { if bytes == 0 { seconds.clone() } else { "${seconds}, ${kliq_core.size_text(bytes)}" } }
+
+pub fn draw_record_card(s: App, mut v: ui.View<RecordMsg>) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.srgb(28, 28, 30, 0.96)), radius: 16.0, border_w: 0.5, border: .Some(ui.Color.srgb(255, 255, 255, 0.16)) })
+    let asking = !s.recording.is_empty() && s.recording[0].asking is .Some(_)
+    let title = "Still recording"
+    let detail = ""
+    if asking {
+        detail = how_much(kliq_core.spoken_time(s.recording[0].seconds()), s.recording[0].bytes)
+    } else if s.saved is .Some(done) {
+        title = if done.ended.is_empty() { "Recording saved" } else { "Recording saved: ${done.ended}" }
+        detail = how_much(kliq_core.clock_text(done.seconds), done.bytes)
+    }
+    v.row("record card", ui.Box { h: .Fill, style, align: .Center, gap: 8.0, pad: ui.Insets { left: 18.0, right: 14.0 } }) { mut v =>
+        if asking { red_dot(mut v) }
+        v.col("words", ui.Box { w: .Hug, h: .Hug, gap: 2.0 }) { mut v =>
+            v.text("title", title, strong_style(mut v, 13.0, OVER.text()))
+            v.text("detail", detail, text_style(mut v, 12.0, OVER.muted()))
+        }
+        v.space()
+        if asking {
+            soft_button(mut v, OVER, "keep", "Keep going", .KeepGoing)
+            red_button(mut v, "Stop", .Stop)
+        } else {
+            soft_button(mut v, OVER, "ok", "OK", .Dismiss)
+            main_button(mut v, OVER, "show", "Show", .Show)
+        }
+    }
+}
+
+pub fn update_recording(mut s: App, m: RecordMsg) {
+    match m {
+        .Sound { on } => {
+            s.settings.record_sound = on
+            s.jobs.push(.SaveSettings)
+        }
+        .Show => {
+            if s.saved is .Some(done) { s.jobs.push(.ShowRecording) }
+        }
+        .Dismiss => s.saved = .None
+        .Start => s.jobs.push(.StartRecording)
+        .Cancel => if !s.recording.is_empty() && s.recording[0].phase is .Ready { s.recording.clear() }
+        .Stop => s.jobs.push(.StopRecording)
+        .HideBar => if !s.recording.is_empty() { s.recording[0].quiet = true }
+        .KeepGoing => if !s.recording.is_empty() { s.recording[0].asking = .None }
+    }
+}
+
+priv const SECOND: u64 = 1_000_000_000
+
+/// Removes what a crash left of a file that was being completed; the recording itself is next to it.
+priv fn clean_up(folder: str) needs { std.sys.Fs } {
+    let names = try std.sys.Fs.list(folder)
+    let .Ok(all) = move names else { return }
+    for entry in all {
+        let name = entry.name
+        if name.starts_with(".Kliq ") && name.ends_with(".mp4.part") { let _ = (try std.sys.Fs.remove("${folder}/${name}")).ok() }
+    }
+}
+
+/// Starts what the bar shows.
+pub fn start_recording(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Recorder, std.sys.Fs } {
+    if s.recording.is_empty() || !(s.recording[0].phase is .Ready) { return }
+    let path = new_path(s, "mp4")
+    let folder = save_folder(s)
+    clean_up(folder)
+    let problem = if (try std.sys.Fs.make_dir_all(folder)) is .Err(_) {
+        "The save folder could not be opened"
+    } else if kliq_native.Recorder.free_space(folder) < kliq_core.ROOM_TO_RECORD {
+        "The disk is too full to record"
+    } else if !kliq_native.Recorder.start(s.recording[0].target(s.settings.record_sound), path) {
+        "The recording could not start"
+    } else { "" }
+    if !problem.is_empty() {
+        s.recording.clear()
+        tell(mut s, problem)
+        return
+    }
+    let now = ui.WindowHost.now_ns()
+    s.recording[0].path = path
+    s.recording[0].phase = .Starting
+    s.recording[0].since_ns = now
+    s.recording[0].now_ns = now
+    s.saved = .None
+}
+
+pub fn stop_recording(mut s: App, ended: str) needs { kliq_native.Recorder } {
+    if s.recording.is_empty() || s.recording[0].phase is .Ready || s.recording[0].phase is .Stopping { return }
+    // Before the first picture there is nothing to keep.
+    let seconds = s.recording[0].seconds()
+    s.recording[0].ended = ended.clone()
+    s.recording[0].asking = .None
+    if seconds == 0 { s.recording[0].since_ns = s.recording[0].now_ns }
+    s.recording[0].phase = .Stopping
+    kliq_native.Recorder.stop()
+}
+
+/// Runs twice a second: the clock, the file, the disk and the reminder.
+pub fn watch_recording(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Recorder, std.sys.Fs } {
+    if s.recording.is_empty() { return }
+    let now = ui.WindowHost.now_ns()
+    match s.recording[0].phase {
+        .Starting => {
+            // On Wayland the desktop first asks the user which screen to share.
+            if now > s.recording[0].since_ns + (if is_linux() { 120 } else { 10 }) * SECOND { stop_recording(mut s, "") }
+        }
+        .Running => {
+            if s.recording[0].tick(now) {
+                s.displays = kliq_native.Capture.displays()
+                if !s.displays.is_empty() { s.recording[0].asking = .Some(s.pointer_display()) }
+            }
+            kliq_native.Recorder.show_time(.Some(s.recording[0].seconds()))
+            if now < s.recording[0].look_ns { return }
+            s.recording[0].look_ns = now + 5 * SECOND
+            s.recording[0].bytes = size_of(s.recording[0].path)
+            if kliq_native.Recorder.free_space(s.recording[0].path) < kliq_core.ROOM_TO_RECORD { stop_recording(mut s, "the disk is almost full") }
+        }
+        _ => {}
+    }
+}
+
+priv fn size_of(path: str) -> u64 needs { std.sys.Fs } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(st) => st.len
+        .Err(_) => 0
+    }
+}
+
+/// The recorder reported something.
+pub fn recording_event(mut s: App, is: kliq_native.Progress) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Recorder, std.sys.Fs } {
+    if s.recording.is_empty() { return }
+    if is is .Started {
+        if s.recording[0].phase is .Starting {
+            s.recording[0].phase = .Running
+            s.recording[0].since_ns = ui.WindowHost.now_ns()
+            s.recording[0].now_ns = s.recording[0].since_ns
+            kliq_native.Recorder.show_time(.Some(0))
+            show_menu(mut s)
+        }
+        return
+    }
+    kliq_native.Recorder.show_time(.None)
+    s.displays = kliq_native.Capture.displays()
+    let done = (try s.recording.pop()).ok()
+    show_menu(mut s)
+    let .Some(r) = move done else { return }
+    if is is .Failed || s.displays.is_empty() {
+        tell(mut s, "Nothing could be recorded")
+        return
+    }
+    let ended = if !r.ended.is_empty() || !(is is .Cut) { r.ended.clone() } else if r.what is .Window { .. } { "the window closed" } else { "it was interrupted" }
+    s.saved = .Some(Saved {
+        path: r.path.clone()
+        seconds: r.seconds()
+        bytes: size_of(r.path)
+        // What the user didn't do stays on the screen until they have seen it.
+        until_ns: if ended.is_empty() { ui.WindowHost.now_ns() + 8 * SECOND } else { 0 }
+        ended
+        display: s.pointer_display()
+    })
+}

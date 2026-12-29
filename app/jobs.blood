@@ -25,6 +25,7 @@ pub fn queue_event(mut s: App, e: kliq_native.Event) {
         .TextReady { .. } => s.jobs.push(.TextReady)
         .LookChanged => s.jobs.push(.ReadLook)
         .OpenedAgain => s.jobs.push(.ShowSettings)
+        .Recording { is } => s.jobs.push(.RecordingNow { is })
     }
 }
 
@@ -35,7 +36,7 @@ priv fn start_action(mut s: App, index: u32, pressed_ns: u64) {
 }
 
 /// Shows a short message on the display with the pointer.
-priv fn tell(mut s: App, text: str) needs { kliq_native.Capture, ui.WindowHost } {
+pub fn tell(mut s: App, text: str) needs { kliq_native.Capture, ui.WindowHost } {
     s.displays = kliq_native.Capture.displays()
     if s.displays.is_empty() { return }
     s.notice = .Some(Notice { text: text.clone(), until_ns: ui.WindowHost.now_ns() + NOTICE_NS, display: s.pointer_display() })
@@ -46,6 +47,7 @@ pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs 
     kliq_native.Capture
     kliq_native.Desktop
     kliq_native.Ocr
+    kliq_native.Recorder
     std.sys.Fs
     std.sys.Clock
 } {
@@ -80,6 +82,14 @@ pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs 
             show_menu(mut s)
         }
         .WatchScroll => watch_scroll(mut s)
+        .StartRecording => start_recording(mut s)
+        .StopRecording => stop_recording(mut s, "")
+        .WatchRecording => watch_recording(mut s)
+        .RecordingNow { is } => recording_event(mut s, is)
+        .ShowRecording => {
+            if s.saved is .Some(done) { kliq_native.Desktop.reveal(done.path) }
+            s.saved = .None
+        }
         .FinishScroll => {
             let done = (try s.scrolling.pop()).ok()
             if move done is .Some(sc) {
@@ -150,7 +160,7 @@ pub fn settings_path() -> str needs { kliq_native.Desktop } { "${kliq_native.Des
 /// Pictures dragged into other apps.
 pub fn drag_folder() -> str needs { kliq_native.Desktop } { "${kliq_native.Desktop.config_dir()}/Dragged" }
 
-priv fn save_folder(s: App) -> str needs { kliq_native.Desktop } {
+pub fn save_folder(s: App) -> str needs { kliq_native.Desktop } {
     if s.settings.folder.is_empty() { kliq_native.Desktop.pictures_dir() } else { s.settings.folder.clone() }
 }
 
@@ -162,7 +172,9 @@ priv fn write_file(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.
 }
 
 /// Everything that has to be written before Kliq ends.
-pub fn finish(mut s: App) needs { std.sys.Fs, std.sys.Clock, kliq_native.Desktop } {
+pub fn finish(mut s: App) needs { std.sys.Fs, std.sys.Clock, kliq_native.Desktop, kliq_native.Recorder } {
+    stop_recording(mut s, "")
+    if !s.recording.is_empty() && s.recording[0].phase is .Stopping { kliq_native.Recorder.wait() }
     while !s.editors.is_empty() { s.leave(0) }
     write_down(mut s)
 }
@@ -246,8 +258,10 @@ pub fn apply_hotkeys(mut s: App) needs { kliq_native.Desktop } {
 
 pub fn show_menu(mut s: App) needs { kliq_native.Desktop } {
     let items: Vec<kliq_native.MenuItem> = []
+    let running = !s.recording.is_empty() && s.recording[0].phase is .Running
     for a in kliq_core.ACTIONS {
-        items.push(kliq_native.MenuItem { id: MENU_ACTIONS + a.index().to_u32(), label: a.title(), keys: s.settings.hotkey(a) })
+        let label = if running && a is .Record { "Stop recording" } else { a.title() }
+        items.push(kliq_native.MenuItem { id: MENU_ACTIONS + a.index().to_u32(), label, keys: s.settings.hotkey(a) })
     }
     items.push(kliq_native.MenuItem {})
     if !(s.settings.keep is .Off) || !s.recent.is_empty() { items.push(recent_line(s)) }
@@ -258,18 +272,30 @@ pub fn show_menu(mut s: App) needs { kliq_native.Desktop } {
     s.has_tray = kliq_native.Desktop.show_tray(items)
 }
 
-priv fn start(mut s: App, mut r: ui.app.Runner<Win, Msg>, a: kliq_core.Action) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop } {
+priv fn start(mut s: App, mut r: ui.app.Runner<Win, Msg>, a: kliq_core.Action) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Recorder } {
+    if a is .Record && !s.recording.is_empty() {
+        s.jobs.push(if s.recording[0].phase is .Ready { .StartRecording } else { .StopRecording })
+        return
+    }
     if s.overlay.is_open() {
         s.close_overlay()
         return
     }
     if !s.scrolling.is_empty() { return }
+    if a is .Scroll && !s.recording.is_empty() {
+        tell(mut s, "Stop the recording first")
+        return
+    }
+    if a is .Record && (kliq_native.Recorder.abilities() & kliq_native.CAN_RECORD) == 0 {
+        tell(mut s, if is_linux() { "Install GStreamer to record the screen" } else { "This system can't record the screen" })
+        return
+    }
     if !kliq_native.Capture.allowed() {
         kliq_native.Capture.request()
         show_settings(mut s)
         return
     }
-    if s.settings.after is .Edit && !(a is .Text || a is .Measure) && !s.has_room() {
+    if s.settings.after is .Edit && !(a is .Text || a is .Measure || a is .Record) && !s.has_room() {
         tell(mut s, "Close a screenshot first")
         return
     }
@@ -279,6 +305,7 @@ priv fn start(mut s: App, mut r: ui.app.Runner<Win, Msg>, a: kliq_core.Action) n
         .Window => try open_overlay(mut s, mut r, .Window)
         .Text => try open_overlay(mut s, mut r, .Text)
         .Scroll => try open_overlay(mut s, mut r, .Scroll)
+        .Record => try open_overlay(mut s, mut r, .Record)
         .Measure => try open_overlay(mut s, mut r, .Measure)
         .Display => try edit_display(mut s)
     }
@@ -386,15 +413,28 @@ priv fn deliver(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_nat
 }
 
 /// Acts on what was picked in the overlay, then closes it.
-priv fn take(mut s: App, picked: Picked) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr } {
+priv fn take(mut s: App, picked: Picked) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr, kliq_native.Recorder } {
     if !s.overlay.is_open() { return }
     let purpose = s.overlay.purpose
+    if purpose is .Record {
+        let can = kliq_native.Recorder.abilities()
+        let ready = match picked {
+            .Area { pane, at } => Recording.new(s.overlay.panes[pane].display, .Area, at, can)
+            .Window { pane, id, at } => Recording.new(s.overlay.panes[pane].display, .Window { id }, at, can)
+            .Display { pane } | .Point { pane, .. } => Recording.new(s.overlay.panes[pane].display, .Display, s.overlay.panes[pane].shot.bounds(), can)
+        }
+        s.close_overlay()
+        if !ready.at.is_empty() { s.recording = [move ready] }
+        return
+    }
     match picked {
         .Point { pane, x, y } => {
             let color = kliq_core.hex(s.overlay.panes[pane].shot.at(x, y))
             s.close_overlay()
             tell(mut s, if kliq_native.Desktop.copy_text(color) { "Copied ${color}" } else { "Could not copy the color" })
         }
+        // Only a recording takes a whole display.
+        .Display { .. } => {}
         .Window { pane, id, at } => {
             let display = s.overlay.panes[pane].display
             // Without what covers it if the system can; else what the frozen screen shows.
@@ -469,16 +509,15 @@ priv fn write_picture(picture: kliq_core.Raster, path: str, format: kliq_core.Fo
     }
 }
 
-priv fn file_name(path: str) -> str {
+pub fn file_name(path: str) -> str {
     match try path.rfind("/") {
         .Ok(cut) => path[cut + 1..].clone()
         .Err(_) => path.clone()
     }
 }
 
-/// Saves to the chosen folder under a name nothing else has, and returns that name.
-priv fn save_new(s: App, picture: kliq_core.Raster) -> Option<str> needs { kliq_native.Desktop, std.sys.Fs } {
-    let ending = s.settings.format.extension()
+/// A path in the chosen folder that nothing else has.
+pub fn new_path(s: App, ending: str) -> str needs { kliq_native.Desktop, std.sys.Fs } {
     let stem = "${save_folder(s)}/Kliq ${kliq_native.Desktop.file_stamp()}"
     let path = "${stem}.${ending}"
     let n: u64 = 2
@@ -486,6 +525,12 @@ priv fn save_new(s: App, picture: kliq_core.Raster) -> Option<str> needs { kliq_
         path = "${stem} ${n}.${ending}"
         n += 1
     }
+    path
+}
+
+/// Saves to the chosen folder and returns the name of the file.
+priv fn save_new(s: App, picture: kliq_core.Raster) -> Option<str> needs { kliq_native.Desktop, std.sys.Fs } {
+    let path = new_path(s, s.settings.format.extension())
     if write_picture(picture, path, s.settings.format) { .Some(file_name(path)) } else { .None }
 }
 

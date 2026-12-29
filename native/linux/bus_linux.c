@@ -6,6 +6,7 @@
 // context of their own, so they work from any thread.
 #include "kliq_linux.h"
 #include <gio/gio.h>
+#include <gio/gunixfdlist.h>
 #include <png.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -24,7 +25,7 @@ static _Atomic bool g_dark;
 static bool g_shortcuts;
 
 // Action names for `--do`, in the order of the app's actions.
-static const char *const ACTIONS[] = { "area", "repeat", "window", "display", "text", "scroll", "measure" };
+static const char *const ACTIONS[] = { "area", "repeat", "window", "display", "text", "scroll", "record", "measure" };
 
 static void act(const char *what) {
     for (uint32_t i = 0; i < G_N_ELEMENTS(ACTIONS); i++) {
@@ -147,6 +148,92 @@ int32_t kliq_bus_screenshot(uint8_t **rgba, uint32_t *w, uint32_t *h) {
     return code;
 }
 
+// Recording
+
+void kliq_bus_close_session(char *session) {
+    GVariant *r = call(PORTAL, session, "org.freedesktop.portal.Session", "Close", NULL, 3000);
+    if (r) g_variant_unref(r);
+    g_free(session);
+}
+
+bool kliq_bus_screencast(int *fd, uint32_t *node, char **session) {
+    static const char iface[] = "org.freedesktop.portal.ScreenCast";
+    GVariantBuilder o;
+    g_variant_builder_init(&o, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add(&o, "{sv}", "session_handle_token", g_variant_new_string("kliqcast"));
+    GVariant *r = portal(iface, "CreateSession", args_new(), &o, 10);
+    *session = NULL;
+    if (!r) return false;
+    g_variant_lookup(r, "session_handle", "s", session);
+    g_variant_unref(r);
+    if (!*session) return false;
+
+    g_variant_builder_init(&o, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add(&o, "{sv}", "types", g_variant_new_uint32(1));        // whole screens
+    g_variant_builder_add(&o, "{sv}", "cursor_mode", g_variant_new_uint32(2));  // drawn into the picture
+    GPtrArray *args = args_new();
+    g_ptr_array_add(args, g_variant_new_object_path(*session));
+    r = portal(iface, "SelectSources", args, &o, 10);
+    if (!r) return false;
+    g_variant_unref(r);
+
+    // Here the desktop shows its own window.
+    g_variant_builder_init(&o, G_VARIANT_TYPE_VARDICT);
+    args = args_new();
+    g_ptr_array_add(args, g_variant_new_object_path(*session));
+    g_ptr_array_add(args, g_variant_new_string(""));
+    r = portal(iface, "Start", args, &o, 110);
+    if (!r) return false;
+    GVariant *streams = g_variant_lookup_value(r, "streams", G_VARIANT_TYPE("a(ua{sv})"));
+    bool got = streams && g_variant_n_children(streams) > 0;
+    if (got) g_variant_get_child(streams, 0, "(u@a{sv})", node, NULL);
+    if (streams) g_variant_unref(streams);
+    g_variant_unref(r);
+    if (!got) return false;
+
+    GUnixFDList *fds = NULL;
+    g_variant_builder_init(&o, G_VARIANT_TYPE_VARDICT);
+    r = g_dbus_connection_call_with_unix_fd_list_sync(g_bus, PORTAL, PORTAL_PATH, iface, "OpenPipeWireRemote",
+        g_variant_new("(oa{sv})", *session, &o), G_VARIANT_TYPE("(h)"), G_DBUS_CALL_FLAGS_NONE, 10000, NULL, &fds, NULL, NULL);
+    if (r) {
+        gint32 at = 0;
+        g_variant_get(r, "(h)", &at);
+        *fd = fds ? g_unix_fd_list_get(fds, at, NULL) : -1;
+        g_variant_unref(r);
+    }
+    if (fds) g_object_unref(fds);
+    return *fd >= 0;
+}
+
+// Desktops differ in which of the two they have; asking both does no harm.
+KliqAwake kliq_bus_stay_awake(void) {
+    KliqAwake a = { 0 };
+    GVariant *r = call("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver", "Inhibit",
+        g_variant_new("(ss)", "Kliq", "Recording the screen"), 3000);
+    if (r) {
+        if (g_variant_is_of_type(r, G_VARIANT_TYPE("(u)"))) g_variant_get(r, "(u)", &a.cookie);
+        g_variant_unref(r);
+    }
+    GVariantBuilder o;
+    g_variant_builder_init(&o, G_VARIANT_TYPE_VARDICT);
+    g_variant_builder_add(&o, "{sv}", "reason", g_variant_new_string("Recording the screen"));
+    r = call(PORTAL, PORTAL_PATH, "org.freedesktop.portal.Inhibit", "Inhibit", g_variant_new("(sua{sv})", "", 4u | 8u, &o), 3000);  // suspend, idle
+    if (r) {
+        if (g_variant_is_of_type(r, G_VARIANT_TYPE("(o)"))) g_variant_get(r, "(o)", &a.request);
+        g_variant_unref(r);
+    }
+    return a;
+}
+
+void kliq_bus_may_sleep(KliqAwake *a) {
+    GVariant *r = a->cookie ? call("org.freedesktop.ScreenSaver", "/org/freedesktop/ScreenSaver", "org.freedesktop.ScreenSaver", "UnInhibit", g_variant_new("(u)", a->cookie), 3000) : NULL;
+    if (r) g_variant_unref(r);
+    r = a->request ? call(PORTAL, a->request, "org.freedesktop.portal.Request", "Close", NULL, 3000) : NULL;
+    if (r) g_variant_unref(r);
+    g_free(a->request);
+    *a = (KliqAwake){ 0 };
+}
+
 // Global shortcuts
 
 #define MAX_KEYS 16u
@@ -193,7 +280,7 @@ static void bind_all(const Shortcut *keys, uint32_t n) {
         uint32_t m = keys[i].mods;
         trigger = g_strdup_printf("%s%s%s%s%s", m & KLIQ_MOD_CTRL ? "CTRL+" : "", m & KLIQ_MOD_ALT ? "ALT+" : "",
             m & KLIQ_MOD_SHIFT ? "SHIFT+" : "", m & KLIQ_MOD_CMD ? "LOGO+" : "", key);
-        static const char *const names[] = { "Capture an area", "Repeat the last area", "Capture a window", "Capture a display", "Copy text", "Scrolling capture", "Measure" };
+        static const char *const names[] = { "Capture an area", "Repeat the last area", "Capture a window", "Capture a display", "Copy text", "Scrolling capture", "Record the screen", "Measure" };
         GVariantBuilder d;
         g_variant_builder_init(&d, G_VARIANT_TYPE_VARDICT);
         g_variant_builder_add(&d, "{sv}", "description", g_variant_new_string(keys[i].id < G_N_ELEMENTS(names) ? names[keys[i].id] : "Kliq"));
@@ -286,6 +373,7 @@ static uint32_t g_menu_count, g_revision = 1, g_group;
 static GMutex g_menu_mu;
 static bool g_tray_wanted, g_item_there;
 static _Atomic bool g_menu_dirty;
+static _Atomic int64_t g_recording = -1;  // seconds, or -1
 
 static const char ITEM_XML[] =
     "<node><interface name='org.kde.StatusNotifierItem'>"
@@ -298,7 +386,7 @@ static const char ITEM_XML[] =
     "<method name='SecondaryActivate'><arg type='i' direction='in'/><arg type='i' direction='in'/></method>"
     "<method name='ContextMenu'><arg type='i' direction='in'/><arg type='i' direction='in'/></method>"
     "<method name='Scroll'><arg type='i' direction='in'/><arg type='s' direction='in'/></method>"
-    "<signal name='NewIcon'/><signal name='NewStatus'><arg type='s'/></signal>"
+    "<signal name='NewIcon'/><signal name='NewToolTip'/><signal name='NewStatus'><arg type='s'/></signal>"
     "</interface></node>";
 
 static const char MENU_XML[] =
@@ -319,10 +407,12 @@ static const char MENU_XML[] =
 
 static const char APP_XML[] = "<node><interface name='" APP_ID "'><method name='Do'><arg type='s' direction='in'/></method></interface></node>";
 
-// Four corners around a dot, the same idea as the icon on macOS, as big-endian ARGB.
+// Four corners around a dot, the same idea as the icon on macOS, as big-endian ARGB. A recording
+// shows a large red dot.
 static GVariant *icon_pixels(void) {
     // Only KDE's light panels are light; GNOME's bar is dark either way.
     const char *desk = g_getenv("XDG_CURRENT_DESKTOP");
+    bool red = atomic_load(&g_recording) >= 0;
     uint8_t ink = desk && strstr(desk, "KDE") && !atomic_load(&g_dark) ? 0x30 : 0xf0;
     GVariantBuilder all;
     g_variant_builder_init(&all, G_VARIANT_TYPE("a(iiay)"));
@@ -333,8 +423,12 @@ static GVariant *icon_pixels(void) {
             for (int x = 0; x < n; x++) {
                 int u = x / k, v = y / k, a = u < 11 ? u : 21 - u, b = v < 11 ? v : 21 - v;  // folded onto one corner
                 bool corner = (a >= 3 && b >= 3) && ((a < 5 && b < 8) || (b < 5 && a < 8));
-                if (corner || (a >= 9 && b >= 9)) {
-                    uint8_t *p = px + (y * n + x) * 4;
+                uint8_t *p = px + (y * n + x) * 4;
+                int dx = 2 * x + 1 - n, dy = 2 * y + 1 - n;
+                if (red) {
+                    if (dx * dx + dy * dy > n * n * 6 / 10) continue;
+                    memcpy(p, (const uint8_t[]){ 255, 0xff, 0x45, 0x3a }, 4);
+                } else if (corner || (a >= 9 && b >= 9)) {
                     p[0] = 255;
                     p[1] = p[2] = p[3] = ink;
                 }
@@ -352,7 +446,12 @@ static GVariant *item_prop(GDBusConnection *c, const char *sender, const char *p
     if (strcmp(name, "Title") == 0) return g_variant_new_string("Kliq");
     if (strcmp(name, "Status") == 0) return g_variant_new_string("Active");
     if (strcmp(name, "IconPixmap") == 0) return icon_pixels();
-    if (strcmp(name, "ToolTip") == 0) return g_variant_new("(s@a(iiay)ss)", "", g_variant_new_array(G_VARIANT_TYPE("(iiay)"), NULL, 0), "Kliq", "");
+    if (strcmp(name, "ToolTip") == 0) {
+        char tip[64] = "Kliq";
+        int64_t s = atomic_load(&g_recording);
+        if (s >= 0) g_snprintf(tip, sizeof tip, "Kliq is recording: %d:%02d:%02d", (int)(s / 3600), (int)(s / 60 % 60), (int)(s % 60));
+        return g_variant_new("(s@a(iiay)ss)", "", g_variant_new_array(G_VARIANT_TYPE("(iiay)"), NULL, 0), tip, "");
+    }
     if (strcmp(name, "ItemIsMenu") == 0) return g_variant_new_boolean(TRUE);
     if (strcmp(name, "Menu") == 0) return g_variant_new_object_path(MENU_PATH);
     return g_variant_new_string("");
@@ -531,6 +630,13 @@ uint32_t kliq_tray_show(void) {
         g_variant_unref(r);
     }
     return there ? 1u : 0u;
+}
+
+void kliq_tray_recording(int64_t seconds) {
+    int64_t was = atomic_exchange(&g_recording, seconds);
+    if (!g_bus || !g_tray_wanted || was == seconds) return;
+    if ((was < 0) != (seconds < 0)) g_dbus_connection_emit_signal(g_bus, NULL, ITEM_PATH, "org.kde.StatusNotifierItem", "NewIcon", NULL, NULL);
+    g_dbus_connection_emit_signal(g_bus, NULL, ITEM_PATH, "org.kde.StatusNotifierItem", "NewToolTip", NULL, NULL);
 }
 
 static gboolean menu_changed(gpointer data) {

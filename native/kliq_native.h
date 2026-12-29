@@ -47,6 +47,8 @@ typedef struct KliqEvent {
 #define KLIQ_EVENT_OCR 4u       // id: the ticket kliq_ocr_start returned
 #define KLIQ_EVENT_OPEN 6u      // the user started Kliq again while it was running
 
+#define KLIQ_EVENT_RECORD 7u    // id: one of KLIQ_RECORD_STARTED to KLIQ_RECORD_FAILED
+
 #define KLIQ_MOD_CMD 1u
 #define KLIQ_MOD_SHIFT 2u
 #define KLIQ_MOD_ALT 4u
@@ -98,6 +100,8 @@ void kliq_tray_picture(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h);
 // Items between these two go into a submenu called `label`.
 void kliq_tray_group(const uint8_t *label, size_t label_len);
 void kliq_tray_group_end(void);
+// Turns the icon red with the running time next to it, or back to normal for -1.
+void kliq_tray_recording(int64_t seconds);
 
 // Clipboard, files and login
 uint32_t kliq_clipboard_png(const uint8_t *png, size_t len);
@@ -113,6 +117,28 @@ size_t kliq_file_stamp(uint8_t *out, size_t cap);  // local time as 2026-01-31 a
 size_t kliq_time_text(uint64_t ms, uint8_t *out, size_t cap);
 uint32_t kliq_login_item(void);
 uint32_t kliq_login_item_set(uint32_t on);
+
+// Recording to an MP4, one at a time. Everything happens on other threads: KLIQ_EVENT_RECORD says
+// when it runs and when the file is complete. The file is readable up to its last few seconds even
+// when the program dies.
+#define KLIQ_CAN_RECORD 1u
+#define KLIQ_CAN_RECORD_SOUND 2u  // what the computer plays
+#define KLIQ_CAN_HIDE_OWN 4u      // Kliq's own windows stay out of the picture
+uint32_t kliq_record_can(void);
+typedef struct KliqRecord {
+    uint64_t window;    // follows this window, or 0 for part of a display
+    uint32_t display;
+    uint32_t x, y, w, h;  // physical pixels of the display, with even sides
+    uint32_t sound;
+} KliqRecord;
+#define KLIQ_RECORD_STARTED 1u
+#define KLIQ_RECORD_DONE 2u    // after kliq_record_stop
+#define KLIQ_RECORD_CUT 3u     // ended by itself, such as when the window closed; the file is complete
+#define KLIQ_RECORD_FAILED 4u  // there is no usable file
+int32_t kliq_record_start(const KliqRecord *what, const uint8_t *path, size_t len);
+void kliq_record_stop(void);
+void kliq_record_wait(void);  // until the file is complete, for a program about to end
+uint64_t kliq_free_space(const uint8_t *path, size_t len);  // bytes free where `path` is
 
 // Text recognition runs in the background; KLIQ_EVENT_OCR says when the text is ready.
 uint32_t kliq_ocr_start(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h);

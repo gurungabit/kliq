@@ -1,6 +1,6 @@
 # Kliq plan
 
-A fast screenshot app like Shottr, for macOS, Windows and Linux. Written in Blood 0.0.26. Free, as a direct download.
+A fast screenshot and screen recording app like Shottr, for macOS, Windows and Linux. Written in Blood 0.0.26. Free, as a direct download.
 
 ## Status (29 December 2026, version 0.1.0)
 
@@ -14,7 +14,7 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 
 **Next:**
 1. Build and run the self-check on a Windows PC and a Linux machine, then fix what it finds.
-2. On the Mac, try by hand what a program couldn't press here: shortcuts, Escape, menus, dialogs, dragging a picture into another app, a second display.
+2. On the Mac, try by hand what a program couldn't press here: shortcuts, Escape, menus, dialogs, dragging a picture into another app, a second display, and starting and stopping a recording. Not tried yet: a recording of several hours, a disk that really fills up, and closing the lid in the middle.
 3. Release work, under milestone 7.
 
 ## How it works for the user
@@ -22,6 +22,7 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 1. Kliq sits in the menu bar or system tray.
 2. A hotkey freezes the screen. You drag an area, click a window, or take the whole display.
 3. The capture opens in a small editor. Mark it up, then copy, save or pin it.
+4. A recording starts from a small bar and ends from there, the menu bar or the same hotkey.
 
 ## Version 1
 
@@ -30,6 +31,7 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 | Capture | Area, last area again, window, full display; multiple displays and mixed scaling |
 | Recent captures | The last 20 in the menu, reopened with their marks editable |
 | Scrolling capture | You scroll, Kliq stitches the frames into one image |
+| Screen recording | Area, window or display to MP4, with the computer's sound if wanted; made for hours, with a reminder that it still runs |
 | Annotate | Arrow, box, line, text, numbered steps, freehand, highlight, pixelate, blur, crop, undo/redo |
 | OCR and QR | Select an area, text goes to the clipboard |
 | Pin | Screenshot floats above other windows |
@@ -38,7 +40,7 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 | Output | Copy, save to a chosen folder, PNG or JPEG, drag into another app; copy or save without the editor |
 | Settings | Hotkeys, what happens after a capture, save folder, format, how long recent captures stay, launch at login |
 
-**Not in version 1:** screen recording, cloud upload, accounts, gradient backgrounds, object removal, automatic scrolling, mobile.
+**Not in version 1:** the microphone, trimming or GIFs of recordings, cloud upload, accounts, gradient backgrounds, object removal, automatic scrolling, mobile.
 
 ## Where each piece comes from
 
@@ -52,6 +54,7 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 | Screen capture | ScreenCaptureKit | GDI | X11; the Screenshot portal on Wayland |
 | Window without what covers it | ScreenCaptureKit | PrintWindow | X Composite; not on Wayland |
 | Global hotkeys | Carbon | RegisterHotKey | X11 key grab; the GlobalShortcuts portal on Wayland |
+| Screen recording | ScreenCaptureKit and AVAssetWriter | GDI, WASAPI and Media Foundation | GStreamer, installed by the user; the ScreenCast portal on Wayland |
 | Tray | NSStatusItem | Shell_NotifyIcon | StatusNotifierItem with dbusmenu |
 | Image clipboard | NSPasteboard | PNG and a bitmap | X11 selection, served by Kliq while it runs |
 | Dialogs | NSSavePanel | IFileDialog | FileChooser portal |
@@ -76,7 +79,7 @@ kliq/
 Decisions:
 
 - **Freeze first, then select.** Capture every display, then show that image in a full-screen overlay. The magnifier, ruler and color picker all read the frozen pixels, so they behave the same on every OS.
-- **OS features are Blood services.** `app` asks for `Capture`, `Desktop` and `Ocr`, and tests provide fakes, so most of the app can be tested without a screen.
+- **OS features are Blood services.** `app` asks for `Capture`, `Desktop`, `Recorder` and `Ocr`, and tests provide fakes, so most of the app can be tested without a screen.
 - **Edits don't change the original.** A document is the captured image plus a list of annotations, which makes undo simple.
 - **One renderer.** Export draws the document through the same UI renderer as the editor, off screen, so the saved file matches what you saw.
 - **Scrolling capture is manual.** Kliq grabs frames while you scroll and matches overlapping rows. It needs no permission to control other apps.
@@ -110,6 +113,16 @@ Decisions:
 - The picture is written right after the editor opens, as QOI rather than PNG: 25 ms instead of several hundred for a full-screen photo.
 - A capture is written down again when its editor closes or Kliq quits. A crash loses the marks of open editors, not the pictures.
 
+**Screen recording**
+- The file is written in pieces that each carry their own index, so a crash costs a few seconds and not the recording. At the end macOS and Linux turn it into an ordinary MP4; on Windows it stays in pieces.
+- On macOS the pieces come from AVAssetWriter's segment output. `movieFragmentInterval` promises the same but failed at random with sound, with error -16341, after 10 to 90 seconds.
+- Kliq's bar, frame and reminder stay out of the video. Since macOS 26 Control Center draws every app's menu bar icon, so Kliq finds that one window by its place and leaves it out by itself.
+- The reminder comes after 10 minutes and then every half hour, and stays until it is answered. It never stops a recording by itself: losing the end of a talk is worse than a long file.
+- There is no button to throw a recording away while it runs, because one wrong click could cost hours.
+- A still screen gets one frame a second. Sound follows its own time stamps, so it can't drift.
+- Only the computer's sound, off at first. The microphone would need another permission.
+- Windows uses GDI at 30 frames a second, because Windows.Graphics.Capture draws a yellow border on Windows 10.
+
 **System**
 - Kliq is in the Dock only while an editor or Settings is open; otherwise it lives in the menu bar.
 - Starting Kliq while it runs opens Settings in the running one.
@@ -129,10 +142,16 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | Off-screen export at 3456 × 2234 | Every pixel exact |
 | Scrolling capture | 600 rows grew to about 2,090; every row matched the real page |
 | Writing a recent capture | 26 ms for a full-screen photo of 3456 × 2234, about 9.5 MB |
-| Tests | 81 pass (45 in `core`, 36 in `app`); `blood check` and `blood lint` are clean |
-| Disk image | 1.8 MB |
+| Recording for 10 min 40 s, a moving and then still window of 1400 × 1000 with sound | The reminder came at 600 s; sound and picture end within 0.1 s of each other; 190 MB; memory level at 105 to 110 MB; 15% of one core |
+| Kliq killed while recording | The file plays; at most the last 4 seconds or so are missing |
+| Quitting, or closing the recorded window | The recording is complete |
+| Colors in a recording | Off by at most 3 of 255 in 24 flat patches |
+| Kliq's bar, reminder and menu bar timer in a recording of the whole display | Not there |
+| Tests | 90 pass (48 in `core`, 42 in `app`); `blood check` and `blood lint` are clean |
+| Disk image | 2.3 MB |
 
 - The time starts when Kliq gets the request, not when the key goes down: pressing keys from a program needs a permission this work didn't have. `Kliq --timing` prints the time for real key presses.
+- The recording rows come from a copy of the app with a test driver, on made-up pictures and a quiet tone.
 - One early run took 186 ms with a macOS dialog open, before Kliq prepared the capture system at start.
 - The color difference comes from the display: a wide-gamut screen holds sRGB colors rounded to 8 bits in its own color space, and converting back can't undo that. On an sRGB display there should be none.
 
@@ -161,7 +180,7 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 **Yes, keep it.** The parts that could have ruled it out all work on macOS: the overlay, its speed, exact export and floating windows. The app is small and one codebase covers three systems.
 
 The costs seen so far:
-- The system parts are C and Objective-C, about 4,100 lines. They sit behind one plain C interface that another language could reuse.
+- The system parts are C and Objective-C, about 5,300 lines. They sit behind one plain C interface that another language could reuse.
 - The toolkit has gaps to work around: no crosshair pointer, 16 windows, and windows that need an explicit redraw after background work.
 - Few people know Blood, and it changes between releases, so the version stays pinned.
 

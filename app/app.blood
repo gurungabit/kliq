@@ -12,6 +12,8 @@ pub enum Win {
     Banner
     Frame
     Notice
+    /// The reminder of a running recording, or the finished one.
+    Card
 }
 
 pub enum Msg {
@@ -26,6 +28,10 @@ pub enum Msg {
     Panel { m: PanelMsg }
     Scroll { m: ScrollMsg }
     ScrollTick
+    WholeDisplay
+    Record { m: RecordMsg }
+    RecordTick
+    SavedOver
     NoticeOver
     Tidy
 }
@@ -51,6 +57,12 @@ pub enum Job {
     Tidy
     WatchScroll
     FinishScroll
+    StartRecording
+    StopRecording
+    WatchRecording
+    RecordingNow { is: kliq_native.Progress }
+    /// Shows the finished recording in its folder.
+    ShowRecording
     TextReady
     Rearrange
     ReadLook
@@ -91,6 +103,9 @@ pub struct App {
     pub recent_dir: str = ""
     /// At most one scrolling capture runs.
     pub scrolling: Vec<Scrolling> = []
+    /// At most one recording, from the moment its area is picked.
+    pub recording: Vec<Recording> = []
+    pub saved: Option<Saved> = .None
     pub panel: Panel = Panel {}
     pub notice: Option<Notice> = .None
     pub jobs: Vec<Job> = []
@@ -107,8 +122,8 @@ pub struct App {
 
 pub fn overlay_title(pane: u64) -> str { "Kliq overlay ${pane}" }
 
-/// The window loop handles at most 16 windows; four are Kliq's own small ones.
-pub fn App.has_room(s: App) -> bool { s.displays.len() + s.editors.len() + s.pins.len() + 4 < 16 }
+/// The window loop handles at most 16 windows; five are Kliq's own small ones.
+pub fn App.has_room(s: App) -> bool { s.displays.len() + s.editors.len() + s.pins.len() + 5 < 16 }
 
 /// Kliq is in the Dock only while it has an ordinary window; pins and the overlay don't count.
 pub fn App.in_dock(s: App) -> bool { s.panel.open || !s.editors.is_empty() }
@@ -196,32 +211,40 @@ pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
     }
     if !s.scrolling.is_empty() {
         let d = s.scrolling[0].display
-        let frame = s.scrolling[0].area().grown(4.0)
-        let frame_size = ui.Size { w: frame.w, h: frame.h }
-        sh.window_with(.Frame, "Kliq scroll area", ui.app.WindowSpec {
-            kind: .OverlayHud { size: frame_size, origin: .Some(window_origin(d, kliq_core.Pos.new(frame.x + d.x, frame.y + d.y), frame_size, is_mac())), ignores_mouse: true }
-            motion: .Instant
-        })
-        sh.window_with(.Banner, "Kliq scrolling capture", ui.app.WindowSpec {
-            // A see-through window that never takes the keyboard from the app being scrolled.
-            kind: .OverlayHud { size: BANNER, origin: .Some(window_origin(d, s.scrolling[0].banner_at().moved(d.x, d.y), BANNER, is_mac())) }
-            motion: .Instant
-        })
+        hud(mut sh, .Banner, "Kliq scrolling capture", d, beside(points_of(s.scrolling[0].at, d), d, BANNER), BANNER, false)
         sh.every("scroll", std.time.millis(90), .ScrollTick)
     }
+    if !s.recording.is_empty() && !(s.recording[0].phase is .Ready) { sh.every("record", std.time.millis(500), .RecordTick) }
+    if s.record_bar() is .Some((d, at)) { hud(mut sh, .Banner, "Kliq recording", d, at, s.recording[0].bar_size(), false) }
+    if s.record_card() is .Some((d, at)) {
+        hud(mut sh, .Card, "Kliq recording status", d, at, CARD, false)
+        if s.saved is .Some(done) && done.until_ns > 0 { sh.at("saved", done.until_ns, .SavedOver) }
+    }
+    if s.framed() is .Some((d, a)) { hud(mut sh, .Frame, "Kliq area", d, kliq_core.Pos.new(a.x, a.y), ui.Size { w: a.w, h: a.h }, true) }
     if s.notice is .Some(n) {
         let size = ui.Size { w: notice_width(n.text), h: NOTICE_H }
-        let at = kliq_core.Pos.new(n.display.x + (n.display.w - size.w) / 2.0, n.display.y + n.display.h - 130.0)
-        sh.window_with(.Notice, "Kliq notice", ui.app.WindowSpec {
-            kind: .OverlayHud { size, origin: .Some(window_origin(n.display, at, size, is_mac())), ignores_mouse: true }
-            motion: .Instant
-        })
+        hud(mut sh, .Notice, "Kliq notice", n.display, kliq_core.Pos.new((n.display.w - size.w) / 2.0, n.display.h - 130.0), size, true)
         sh.at("notice", n.until_ns, .NoticeOver)
     }
     if s.checking { sh.every("check", std.time.millis(20), .Wake) }
     if !s.recent.is_empty() { sh.every("recent", std.time.seconds(1800), .Tidy) }
     // Windows has no descriptor to wait on, so events are fetched on a timer there.
     if s.wake_fd is .Some(fd) { sh.fd(fd, .Wake) } else { sh.every("events", std.time.millis(20), .Wake) }
+}
+
+/// A see-through window at `at` on display `d` that never takes the keyboard from another app.
+priv fn hud(mut sh: ui.app.Shell<Win, Msg>, w: Win, title: str, d: kliq_native.Display, at: kliq_core.Pos, size: ui.Size, ignores_mouse: bool) {
+    sh.window_with(w, title, ui.app.WindowSpec {
+        kind: .OverlayHud { size, origin: .Some(window_origin(d, at.moved(d.x, d.y), size, is_mac())), ignores_mouse }
+        motion: .Instant
+    })
+}
+
+/// The outline around the scrolled or recorded area.
+priv fn App.framed(s: App) -> Option<(kliq_native.Display, kliq_core.Area)> {
+    if !s.scrolling.is_empty() { return .Some((s.scrolling[0].display, points_of(s.scrolling[0].at, s.scrolling[0].display).grown(4.0))) }
+    if s.recording.is_empty() || !(s.recording[0].what is .Area) { return .None }
+    .Some((s.recording[0].display, points_of(s.recording[0].at, s.recording[0].display).grown(4.0)))
 }
 
 pub fn draw(w: Win, s: App, mut v: ui.View<Msg>) {
@@ -240,13 +263,10 @@ pub fn draw(w: Win, s: App, mut v: ui.View<Msg>) {
         .Settings => v.scope("settings", { move m => .Panel { m } }) { mut v => draw_settings(s.panel, s.settings, s.look, mut v) }
         .Banner => {
             if !s.scrolling.is_empty() { v.scope("scrolling", { move m => .Scroll { m } }) { mut v => draw_banner(s.scrolling[0], mut v) } }
+            if !s.recording.is_empty() { v.scope("recording", { move m => .Record { m } }) { mut v => draw_record_bar(s.recording[0], s.settings.record_sound, mut v) } }
         }
-        .Frame => {
-            if !s.scrolling.is_empty() {
-                let a = s.scrolling[0].area().grown(4.0)
-                draw_frame(ui.Size { w: a.w, h: a.h }, mut v)
-            }
-        }
+        .Frame => if s.framed() is .Some((_, a)) { draw_frame(ui.Size { w: a.w, h: a.h }, mut v) }
+        .Card => v.scope("recording", { move m => .Record { m } }) { mut v => draw_record_card(s, mut v) }
         .Notice => if s.notice is .Some(n) { draw_notice(n.text, mut v) }
     }
 }
@@ -281,6 +301,10 @@ pub fn update(mut s: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             .Cancel => s.scrolling.clear()
         }
         .ScrollTick => s.jobs.push(.WatchScroll)
+        .WholeDisplay => if s.overlay.is_open() { s.jobs.push(.Take { picked: s.overlay.whole_display() }) }
+        .Record { m: choice } => update_recording(mut s, choice)
+        .RecordTick => s.jobs.push(.WatchRecording)
+        .SavedOver => s.saved = .None
         .NoticeOver => s.notice = .None
         .Tidy => s.jobs.push(.Tidy)
     }

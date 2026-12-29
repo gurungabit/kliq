@@ -64,6 +64,49 @@ void kliq_tray_picture(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h) 
     }
 }
 
+// Since macOS 26 Control Center draws the icons of all apps. The icon's own window has no usable
+// number, but it has the same place and size; on other displays the distance to the right edge.
+NSSet<NSNumber *> *kliq_mac_tray_windows(void) {
+    NSMutableSet<NSNumber *> *found = [NSMutableSet set];
+    NSWindow *mine = g_tray.item.button.window;
+    if (!mine.screen) return found;
+    CGFloat from_right = NSMaxX(mine.screen.frame) - NSMaxX(mine.frame);
+    for (NSDictionary *info in CFBridgingRelease(CGWindowListCopyWindowInfo(kCGWindowListOptionAll, kCGNullWindowID))) {
+        CGRect r;
+        if ([info[(id)kCGWindowLayer] intValue] != kCGStatusWindowLevel) continue;
+        if (!CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)info[(id)kCGWindowBounds], &r) || fabs(r.size.width - mine.frame.size.width) > 1) continue;
+        for (NSScreen *s in NSScreen.screens)
+            if (fabs(NSMaxX(s.frame) - CGRectGetMaxX(r) - from_right) <= 1) [found addObject:info[(id)kCGWindowNumber]];
+    }
+    return found;
+}
+
+void kliq_tray_recording(int64_t seconds) {
+    @autoreleasepool {
+        NSStatusBarButton *b = g_tray.item.button;
+        if (!b) return;
+        static NSImage *normal;
+        if (!normal) normal = b.image;
+        if (seconds < 0) {
+            b.image = normal;
+            b.title = @"";
+            g_tray.item.length = NSSquareStatusItemLength;
+            b.toolTip = @"Kliq";
+            return;
+        }
+        if (b.image == normal) {
+            NSImage *dot = [NSImage imageWithSystemSymbolName:@"record.circle.fill" accessibilityDescription:@"Kliq is recording"];
+            b.image = [dot imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPaletteColors:@[ NSColor.whiteColor, NSColor.systemRedColor ]]];
+            b.imagePosition = NSImageLeading;
+            b.font = [NSFont monospacedDigitSystemFontOfSize:NSFont.systemFontSize weight:NSFontWeightRegular];
+            g_tray.item.length = NSVariableStatusItemLength;
+            b.toolTip = @"Kliq is recording";
+        }
+        long long h = seconds / 3600, m = seconds / 60 % 60, s = seconds % 60;
+        b.title = h > 0 ? [NSString stringWithFormat:@" %lld:%02lld:%02lld", h, m, s] : [NSString stringWithFormat:@" %lld:%02lld", m, s];
+    }
+}
+
 void kliq_tray_item(uint32_t id, const uint8_t *label, size_t label_len, uint32_t key, uint32_t mods, uint32_t checked) {
     @autoreleasepool {
         if (!g_tray) return;

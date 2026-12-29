@@ -33,7 +33,7 @@ pub enum PanelMsg {
 }
 
 /// Tall enough for what it shows: without the permission, only that and the shortcuts.
-pub fn settings_size(p: Panel) -> ui.Size { ui.Size { w: 460.0, h: if p.allowed { 672.0 } else { 544.0 } } }
+pub fn settings_size(p: Panel) -> ui.Size { ui.Size { w: 460.0, h: if p.allowed { 713.0 } else { 585.0 } } }
 
 pub fn recorder_id() -> ui.Id { ui.key("settings").child("page") }
 

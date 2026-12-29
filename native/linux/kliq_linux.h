@@ -28,11 +28,22 @@ uint32_t kliq_linux_prop(xcb_window_t w, xcb_atom_t name, uint32_t *out, uint32_
 // True in a Wayland session.
 bool kliq_linux_wayland(void);
 
+// A display's corner on the X11 desktop and its size in the pixels Kliq captures.
+bool kliq_linux_monitor(uint32_t id, int32_t *left, int32_t *top, uint32_t *px_w, uint32_t *px_h);
+
 // The desktop bus (bus_linux.c). `ask` is what this start was asked to do, or NULL. Returns false
 // when another Kliq is running; that one then gets the request.
 bool kliq_bus_start(const char *ask);
 // A picture of all displays from the Screenshot portal, freed by the caller.
 int32_t kliq_bus_screenshot(uint8_t **rgba, uint32_t *w, uint32_t *h);
+// Asks the user for a screen to record. `fd` is the connection to PipeWire and `node` the stream on
+// it; both live until the session is closed, which also frees its name.
+bool kliq_bus_screencast(int *fd, uint32_t *node, char **session);
+void kliq_bus_close_session(char *session);
+// Keeps the computer and its screen from falling asleep.
+typedef struct KliqAwake { uint32_t cookie; char *request; } KliqAwake;
+KliqAwake kliq_bus_stay_awake(void);
+void kliq_bus_may_sleep(KliqAwake *a);
 // Global shortcuts through the portal; false when this desktop has none.
 bool kliq_bus_has_shortcuts(void);
 void kliq_bus_shortcut(uint32_t id, uint32_t key, uint32_t mods);  // key 0 clears

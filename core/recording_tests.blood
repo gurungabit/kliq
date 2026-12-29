@@ -1,0 +1,23 @@
+namespace kliq_core
+
+test "a recording's clock and size read naturally" {
+    assert clock_text(0) == "0:00" && clock_text(67) == "1:07" && clock_text(3599) == "59:59"
+    assert clock_text(3600) == "1:00:00" && clock_text(36005) == "10:00:05"
+    assert spoken_time(600) == "10 minutes" && spoken_time(3600) == "1 hour" && spoken_time(5460) == "1 hour 31 minutes"
+    assert size_text(999) == "0 KB" && size_text(240500000) == "240 MB" && size_text(1290000000) == "1.2 GB"
+}
+
+test "reminders come after ten minutes and then every half hour" {
+    let at: Vec<u64> = []
+    let t: u64 = 0
+    for _ in 0..5u64 {
+        t = next_reminder(t)
+        at.push(t)
+    }
+    assert at == [600, 1800, 3600, 5400, 7200]
+}
+
+test "a recorded area has even sides" {
+    assert PxRect { x: 3, y: 5, w: 101, h: 51 }.even() == PxRect { x: 3, y: 5, w: 100, h: 50 }
+    assert PxRect { x: 3, y: 5, w: 1, h: 51 }.even().is_empty()
+}

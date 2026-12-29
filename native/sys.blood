@@ -55,6 +55,24 @@ pub const EVENT_DISPLAYS: u32 = 3
 pub const EVENT_OCR: u32 = 4
 pub const EVENT_LOOK: u32 = 5
 pub const EVENT_OPEN: u32 = 6
+pub const EVENT_RECORD: u32 = 7
+
+pub const CAN_RECORD: u32 = 1
+pub const CAN_RECORD_SOUND: u32 = 2
+/// Kliq's own windows stay out of recordings.
+pub const CAN_HIDE_OWN: u32 = 4
+
+/// What to record: a window, or part of a display in its pixels, with even sides.
+@repr(C) @derive(Copy, Eq)
+pub struct Target {
+    pub window: u64 = 0
+    pub display: u32
+    pub x: u32
+    pub y: u32
+    pub w: u32
+    pub h: u32
+    pub sound: u32 = 0
+}
 
 pub extern service Sys {
     fn start() -> i32 = "kliq_start"
@@ -85,6 +103,13 @@ pub extern service Sys {
     fn tray_picture(rgba: [u8], w: u32, h: u32) = "kliq_tray_picture"
     fn tray_group(label: [u8]) = "kliq_tray_group"
     fn tray_group_end() = "kliq_tray_group_end"
+    fn tray_recording(seconds: i64) = "kliq_tray_recording"
+
+    fn record_can() -> u32 = "kliq_record_can"
+    fn record_start(what: Target, path: [u8]) -> i32 = "kliq_record_start"
+    fn record_stop() = "kliq_record_stop"
+    fn record_wait() = "kliq_record_wait"
+    fn free_space(path: [u8]) -> u64 = "kliq_free_space"
 
     fn clipboard_png(png: [u8]) -> u32 = "kliq_clipboard_png"
     fn clipboard_text(text: [u8]) -> u32 = "kliq_clipboard_text"

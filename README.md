@@ -1,6 +1,6 @@
 # Kliq
 
-A free, fast screenshot app for macOS, Windows and Linux, written in [Blood](https://github.com/anomalyco/blood) 0.0.26. The design, what was measured and what is left are in [PLAN.md](PLAN.md).
+A free, fast screenshot and screen recording app for macOS, Windows and Linux, written in [Blood](https://github.com/anomalyco/blood) 0.0.26. The design, what was measured and what is left are in [PLAN.md](PLAN.md).
 
 **State:** works on macOS. The Windows and Linux versions are written but have never run.
 
@@ -16,11 +16,18 @@ Kliq lives in the menu bar or system tray. The shortcuts can be changed in Setti
 | ⇧⌘1 | Capture the display with the pointer |
 | ⇧⌘7 | Copy text or a QR code from an area |
 | ⇧⌘8 | Scrolling capture |
+| ⌥⇧⌘R | Record the screen; the same keys start and stop |
 | ⇧⌘9 | Measure distances and pick a color |
 
 Escape cancels. A capture opens in the editor, where you mark it up, then copy, save or pin it. To put it into another app, drag the picture button next to the tools. Settings can also have Kliq copy or save each capture straight away, without the editor.
 
 **Recent captures** in the menu holds the last 20 for a week and opens them with their marks still editable. They stay on this computer, in a folder only you can read, and include the original pixels under anything you blurred or cut off. Settings changes how long they stay or turns them off; turning them off deletes them.
+
+**Recording** takes an area, a window or, with Return, the whole screen, with the computer's sound if you like, and saves an MP4 in the save folder. The microphone is not recorded.
+
+- While it runs, the menu bar shows a red icon with the time. Kliq asks after 10 minutes, and then every half hour, whether you meant to keep going. On macOS and Windows none of this is in the video.
+- The computer stays awake. When less than 1 GB is free, Kliq stops and saves what it has.
+- If Kliq or the computer crashes, the file still plays, up to the last few seconds.
 
 ## macOS
 
@@ -42,7 +49,7 @@ pwsh -File scripts\build-windows.ps1
 build\windows\Kliq\Kliq.exe
 ```
 
-Copying text needs a Windows language with text recognition, which most have.
+Copying text needs a Windows language with text recognition, which most have. Recording needs Media Foundation, which the N editions of Windows lack until you add the Media Feature Pack. A recorded window is taken from the screen, so anything in front of it is in the video too.
 
 ## Linux
 
@@ -56,10 +63,12 @@ CLANG=clang-19 WGPU_NATIVE=/path/to/unpacked/wgpu-native scripts/build-linux.sh
 tar -xf dist/kliq-*.tar.gz -C /tmp && /tmp/kliq-*/install.sh
 ```
 
+Recording needs GStreamer 1.18 or newer; on Debian or Ubuntu `sudo apt install gstreamer1.0-tools gstreamer1.0-plugins-{base,good,bad,ugly} gstreamer1.0-libav gstreamer1.0-pipewire`. Linux can't leave Kliq's own windows out of a video, so they go beside the recorded area or on another display. When the whole of a single display is recorded, only the red tray icon shows that it runs, and there is no reminder. A recorded window is the part of the screen where it was at the start.
+
 What differs by desktop:
 
-- **Wayland:** Kliq's windows run through XWayland. Reading the screen and shortcuts go through the desktop's portals, which ask for your approval. Window picking and scrolling capture are not available.
-- **No shortcut portal** (GNOME before 48): add shortcuts in the desktop's keyboard settings that run `kliq --do area`, or `repeat`, `window`, `display`, `text`, `measure`.
+- **Wayland:** Kliq's windows run through XWayland. Reading the screen and shortcuts go through the desktop's portals, which ask for your approval. Window picking and scrolling capture are not available, and the desktop asks which screen to share for each recording: pick the one with your area.
+- **No shortcut portal** (GNOME before 48): add shortcuts in the desktop's keyboard settings that run `kliq --do area`, or `repeat`, `window`, `display`, `text`, `record`, `measure`.
 - **No tray** (plain GNOME): start Kliq again to open Settings, or right-click its icon in the app menu.
 
 ## Checking a build
@@ -80,6 +89,8 @@ mkdir C:\Temp\kliq-check
 Start-Process -Wait build\windows\Kliq\Kliq.exe -ArgumentList '--check','C:/Temp/kliq-check' -RedirectStandardError C:\Temp\kliq-check\report.txt
 Get-Content C:\Temp\kliq-check\report.txt
 ```
+
+To check scrolling and recording as well, add an area of the first display as `X,Y,W,H` in points, with something in it that scrolls slowly by itself. It keeps a 4-second video of that area; with `display` after it, also one of the whole screen, which shows whatever is on it.
 
 Then try by hand what it can't press or see: the shortcuts, Escape, the tray menu, both dialogs, dragging a pin, a second display with another scale, and unplugging a display.
 

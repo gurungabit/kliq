@@ -10,5 +10,12 @@ size_t kliq_mac_copy_text(NSString *s, uint8_t *out, size_t cap);
 NSString *kliq_mac_text(const uint8_t *bytes, size_t len);
 // The Carbon key code that types neutral key `key` on the current layout, or UINT32_MAX.
 uint32_t kliq_mac_key_code(uint32_t key);
+// What can be captured now, or nil and an error.
+@class SCShareableContent, SCRunningApplication;
+SCShareableContent *kliq_mac_shareable(bool fresh, int32_t *err);
+// Kliq itself, when it has a window on the screen.
+NSArray<SCRunningApplication *> *kliq_mac_own_app(SCShareableContent *content);
+// The windows that show the menu bar icon, one on each display. They belong to the system.
+NSSet<NSNumber *> *kliq_mac_tray_windows(void);
 // Lists the displays ahead of time, so that the first capture is as quick as the rest.
 void kliq_mac_warm_up(void);

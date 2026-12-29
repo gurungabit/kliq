@@ -6,6 +6,7 @@ test "settings survive a round trip" {
     s.format = .Jpeg
     s.close_on_copy = true
     s.after = .Both
+    s.record_sound = true
     s.keep = .Month
     s.last = .Some(Spot { display: 7, at: PxRect { x: 1, y: 2, w: 3, h: 4 } })
     assert s.set_hotkey(.Area, Hotkey.none()) is .None

@@ -1,15 +1,17 @@
 /// `kliq --check DIR` runs the real app through its main jobs on the real screen and prints what
 /// passed, so each platform can be checked with one command. It uses the clipboard and saves its
-/// pictures, which show only Kliq's own test pattern, in DIR.
+/// pictures, which show only Kliq's own test pattern, in DIR. Scrolling and recording are checked
+/// only on an area given for it; `display` after the area records the whole first display too.
 namespace kliq
 
 @derive(Copy, Eq, Show)
-priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Read, Reading, Scroll, Scrolling, Done }
+priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Read, Reading, Scroll, Scrolling, Record, Recording, Recorded, Done }
 
 pub struct Check {
     pub dir: str
     /// Part of another app's window that scrolls by itself, in points on the first display.
     pub scroll: Option<kliq_core.Area> = .None
+    pub record_display: bool = false
     priv step: Step = .Pattern
     /// Nothing happens before this time, so windows can appear or close first.
     priv after_ns: u64 = 0
@@ -21,6 +23,7 @@ pub struct Check {
     priv had_settings: bool = false
     /// The user's settings file, put back at the end.
     priv settings_text: str = ""
+    priv recorded: u64 = 0
     priv marks: Vec<kliq_core.Mark> = []
 }
 
@@ -101,7 +104,7 @@ priv fn Check.own_window(mut c: Check, s: App, name: str, want: ui.Size) -> kliq
 }
 
 /// One turn. Returns false when everything has run.
-pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr, std.sys.Stdio, std.sys.Fs } {
+pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr, kliq_native.Recorder, std.sys.Stdio, std.sys.Fs } {
     let now = kliq_native.Desktop.now_ns()
     if now < c.after_ns { return true }
     let late = c.until_ns > 0 && now > c.until_ns
@@ -272,7 +275,7 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
         }
         .Scroll => {
             let .Some(a) = c.scroll else {
-                std.sys.Stdio.eprintln("skip  scrolling: no area given")
+                std.sys.Stdio.eprintln("skip  scrolling and recording: no area given")
                 c.go(.Done, 0)
                 return true
             }
@@ -298,7 +301,42 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             s.scrolling.clear()
             s.editors.push(Editor.new(s.new_id(), move picture, s.displays[0]))
             s.jobs.push(.Output { id: s.editors[0].id, what: .Save })
-            c.go(.Done, 700)
+            c.go(.Record, 700)
+        }
+        .Record => {
+            s.editors.clear()
+            let can = kliq_native.Recorder.abilities()
+            if (can & kliq_native.CAN_RECORD) == 0 {
+                std.sys.Stdio.eprintln("skip  recording: not available here")
+                c.go(.Done, 0)
+                return true
+            }
+            let d = s.displays[0]
+            let whole = kliq_core.PxRect { x: 0, y: 0, w: d.px_w.to_u64(), h: d.px_h.to_u64() }
+            let area = if c.scroll is .Some(a) { kliq_core.to_pixels(a, d.scale, whole.w, whole.h) } else { whole }
+            s.recording = [if c.recorded == 0 { Recording.new(d, .Area, area, can) } else { Recording.new(d, .Display, whole, can) }]
+            s.settings.record_sound = true
+            s.jobs.push(.StartRecording)
+            c.go(.Recording, 0)
+        }
+        .Recording => {
+            if s.recording.is_empty() {
+                c.say("recording", false, if s.notice is .Some(n) { n.text.clone() } else { "did not start" })
+                c.go(.Done, 0)
+                return true
+            }
+            if !(s.recording[0].phase is .Running) { return true }
+            // The reminder is on the screen too, so the video shows whether it stays out.
+            s.recording[0].asking = .Some(s.displays[0])
+            if s.recording[0].seconds() < 4 { return true }
+            s.jobs.push(.StopRecording)
+            c.go(.Recorded, 0)
+        }
+        .Recorded => {
+            let .Some(done) = s.saved else { return true }
+            c.recorded += 1
+            c.say("recording ${c.recorded}", done.ended.is_empty() && done.bytes > 1000, "${done.seconds} seconds, ${kliq_core.size_text(done.bytes)}, ${file_name(done.path)}")
+            c.go(if c.recorded == 1 && c.record_display { .Record } else { .Done }, 1500)
         }
         .Done => {
             let back = if c.had_settings { try std.sys.Fs.write_atomic(settings_path(), c.settings_text) } else { try std.sys.Fs.remove(settings_path()) }

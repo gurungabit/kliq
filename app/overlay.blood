@@ -12,6 +12,8 @@ pub enum Purpose {
     Text
     /// Mark the area a scrolling capture will watch.
     Scroll
+    /// Pick what to record: an area, a window, or the whole display.
+    Record
     /// Measure gaps and pick colours.
     Measure
 }
@@ -53,6 +55,7 @@ pub enum Picked {
     Area { pane: u64, at: kliq_core.PxRect }
     Window { pane: u64, id: u64, at: kliq_core.PxRect }
     Point { pane: u64, x: u64, y: u64 }
+    Display { pane: u64 }
 }
 
 /// Drags shorter than this many points count as a click.
@@ -81,7 +84,7 @@ pub fn Overlay.dragged(o: Overlay, pane: u64) -> Option<kliq_core.Area> {
 
 priv fn Overlay.takes_areas(o: Overlay) -> bool { !(o.purpose is .Window) }
 
-priv fn Overlay.takes_windows(o: Overlay) -> bool { o.purpose is .Shot || o.purpose is .Window }
+priv fn Overlay.takes_windows(o: Overlay) -> bool { o.purpose is .Shot || o.purpose is .Window || o.purpose is .Record }
 
 /// The area to leave bright on `pane`: the drag, or the window a click would take.
 pub fn Overlay.bright(o: Overlay, pane: u64) -> Option<kliq_core.Area> {
@@ -91,9 +94,13 @@ pub fn Overlay.bright(o: Overlay, pane: u64) -> Option<kliq_core.Area> {
     if at != pane { return .None }
     match o.window_at(pane, p) {
         .Some((_, a)) => .Some(a)
-        .None => .None
+        // A click beside every window records the whole display.
+        .None => if o.purpose is .Record { .Some(kliq_core.Area { x: 0.0, y: 0.0, w: o.panes[pane].display.w, h: o.panes[pane].display.h }) } else { .None }
     }
 }
+
+/// The display with the pointer, or the first one.
+pub fn Overlay.whole_display(o: Overlay) -> Picked { .Display { pane: if o.pointer is .Some((pane, _)) { pane } else { 0 } } }
 
 pub fn Overlay.move_to(mut o: Overlay, pane: u64, p: kliq_core.Pos) {
     // A drag belongs to the display it started on, even when the pointer leaves it.
@@ -133,7 +140,7 @@ pub fn Overlay.release(mut o: Overlay, p: kliq_core.Pos) -> Option<Picked> {
         return .Some(.Point { pane: g.pane, x, y })
     }
     if !o.takes_windows() { return .None }
-    let .Some((id, a)) = o.window_at(g.pane, p) else { return .None }
+    let .Some((id, a)) = o.window_at(g.pane, p) else { return if o.purpose is .Record { .Some(.Display { pane: g.pane }) } else { .None } }
     .Some(.Window { pane: g.pane, id, at: kliq_core.to_pixels(a, d.scale, shot_w, shot_h) })
 }
 
@@ -144,6 +151,7 @@ priv fn Purpose.hint(p: Purpose) -> str {
         .Window => "Click a window"
         .Text => "Drag over text or a QR code"
         .Scroll => "Drag over the part that scrolls"
+        .Record => "Drag an area, click a window, or press Return for the whole screen"
         .Measure => "Click to copy the color, drag to measure"
     }
 }
@@ -207,6 +215,7 @@ pub fn draw_overlay(o: Overlay, pane: u64, mut v: ui.View<Msg>) {
         }
     }
     v.key(.Escape, ui.Mods {}, .CloseOverlay)
+    if o.purpose is .Record { v.key(.Enter, ui.Mods {}, .WholeDisplay) }
     if o.purpose is .Measure {
         v.key(.Left, ui.Mods {}, .Nudge { dx: -1.0, dy: 0.0 })
         v.key(.Right, ui.Mods {}, .Nudge { dx: 1.0, dy: 0.0 })

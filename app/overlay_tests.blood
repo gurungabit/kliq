@@ -47,6 +47,18 @@ test "text and scrolling need an area" {
     }
 }
 
+test "a recording takes an area, a window or the whole display" {
+    let o = overlay(.Record)
+    o.press(0, at(10.0, 10.0))
+    assert o.release(at(60.0, 60.0)) is .Some(.Area { .. })
+    o.press(1, at(20.0, 20.0))
+    assert o.release(at(20.0, 20.0)) is .Some(.Window { id: 11, .. })
+    assert o.whole_display() == .Display { pane: 1 }
+    o.windows.clear()
+    o.press(0, at(20.0, 20.0))
+    assert o.release(at(20.0, 20.0)) == .Some(.Display { pane: 0 })
+}
+
 test "window capture ignores drags" {
     let o = overlay(.Window)
     o.press(0, at(10.0, 10.0))

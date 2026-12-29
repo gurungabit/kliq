@@ -10,10 +10,11 @@ pub enum Action {
     Display
     Text
     Scroll
+    Record
     Measure
 }
 
-pub const ACTIONS: [Action; 7] = [.Area, .Repeat, .Window, .Display, .Text, .Scroll, .Measure]
+pub const ACTIONS: [Action; 8] = [.Area, .Repeat, .Window, .Display, .Text, .Scroll, .Record, .Measure]
 
 pub fn Action.index(a: Action) -> u64 {
     match a {
@@ -23,7 +24,8 @@ pub fn Action.index(a: Action) -> u64 {
         .Display => 3
         .Text => 4
         .Scroll => 5
-        .Measure => 6
+        .Record => 6
+        .Measure => 7
     }
 }
 
@@ -35,6 +37,7 @@ pub fn Action.title(a: Action) -> str {
         .Display => "Capture full display"
         .Text => "Copy text or QR code"
         .Scroll => "Scrolling capture"
+        .Record => "Record the screen"
         .Measure => "Ruler and color picker"
     }
 }
@@ -48,6 +51,7 @@ priv fn Action.key(a: Action) -> str {
         .Display => "hotkey.display"
         .Text => "hotkey.text"
         .Scroll => "hotkey.scroll"
+        .Record => "hotkey.record"
         .Measure => "hotkey.measure"
     }
 }
@@ -156,16 +160,19 @@ pub struct Settings {
     pub close_on_copy: bool = false
     pub after: After = .Edit
     pub keep: Keep = .Week
+    /// Recordings include what the computer plays.
+    pub record_sound: bool = false
     /// The area captured last, for “Repeat last area”.
     pub last: Option<Spot> = .None
 }
 
-/// Shift with the main modifier and a digit. macOS keeps 3, 4 and 5 for its own screenshots.
+/// Shift with the main modifier and a digit, and Alt with R for recording. macOS keeps 3, 4 and 5
+/// for its own screenshots.
 pub fn Settings.defaults(mac: bool) -> Settings {
     let mods = MOD_SHIFT | (if mac { MOD_CMD } else { MOD_CTRL })
     let hotkeys: Vec<Hotkey> = []
-    let digits: [u32; 7] = ['2', '0', '6', '1', '7', '8', '9']
-    for key in digits { hotkeys.push(Hotkey { key, mods }) }
+    let keys: [u32; 8] = ['2', '0', '6', '1', '7', '8', 'R', '9']
+    for key in keys { hotkeys.push(Hotkey { key, mods: if key == 'R' { mods | MOD_ALT } else { mods } }) }
     Settings { hotkeys: move hotkeys }
 }
 
@@ -190,6 +197,7 @@ pub fn Settings.to_json(s: Settings) -> str {
     m.insert("close_on_copy", if s.close_on_copy { "yes" } else { "no" })
     m.insert("after", s.after.key())
     m.insert("keep_days", "${s.keep.days()}")
+    m.insert("record_sound", if s.record_sound { "yes" } else { "no" })
     if s.last is .Some(spot) { m.insert("last_area", spot.to_text()) }
     std.json.encode(m)
 }
@@ -215,6 +223,7 @@ pub fn Settings.from_json(text: str, mac: bool) -> Settings {
     if m.lookup_str("folder") is .Some(f) { s.folder = f }
     if m.lookup_str("format") is .Some(f) { s.format = Format.of_path(".${f}", .Png) }
     if m.lookup_str("close_on_copy") is .Some(t) { s.close_on_copy = t == "yes" }
+    if m.lookup_str("record_sound") is .Some(t) { s.record_sound = t == "yes" }
     if m.lookup_str("after") is .Some(t) { for a in AFTERS { if a.key() == t { s.after = a } } }
     if m.lookup_str("keep_days") is .Some(t) { for k in KEEPS { if "${k.days()}" == t { s.keep = k } } }
     if m.lookup_str("last_area") is .Some(t) { s.last = Spot.parse(t) }

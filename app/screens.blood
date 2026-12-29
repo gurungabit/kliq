@@ -133,14 +133,14 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
     save(dir, "editor-crop", mut with_editor(move cropping), editor, size)
 
     let screen = ui.Size { w: DEMO.w, h: DEMO.h }
-    for purpose in [Purpose.Shot, Purpose.Measure] {
+    for purpose in [Purpose.Shot, Purpose.Measure, Purpose.Record] {
         let s = sample_app()
         s.overlay = Overlay {
             purpose
             panes: [Pane { display: DEMO, shot: sample_page(2560, 1600) }]
             windows: [kliq_native.DesktopWindow { id: 7, x: 820.0, y: 50.0, w: 420.0, h: 180.0 }]
         }
-        let name = if purpose is .Shot { "overlay" } else { "ruler" }
+        let name = if purpose is .Shot { "overlay" } else if purpose is .Record { "record" } else { "ruler" }
         let pane: Win = .Overlay { pane: 0 }
         s.overlay.move_to(0, at(400.0, 330.0))
         save(dir, "${name}-start", mut s, pane, screen)
@@ -162,6 +162,21 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
     save(dir, "scrolling", mut s, .Banner, BANNER)
     s.scrolling[0].lost = true
     save(dir, "scrolling-lost", mut s, .Banner, BANNER)
+    s.scrolling.clear()
+    s.settings.record_sound = true
+    s.recording = [Recording.new(DEMO, .Area, box(200, 200, 1280, 720), 7)]
+    save(dir, "record-ready", mut s, .Banner, READY_BAR)
+    s.recording[0].phase = .Running
+    s.recording[0].now_ns = 754_000_000_000
+    s.recording[0].bytes = 240_000_000
+    save(dir, "record-running", mut s, .Banner, RUNNING_BAR)
+    s.recording[0].asking = .Some(DEMO)
+    save(dir, "record-reminder", mut s, .Card, CARD)
+    s.recording.clear()
+    s.saved = .Some(Saved { path: "", seconds: 754, bytes: 240_000_000, ended: "", display: DEMO, until_ns: 0 })
+    save(dir, "record-saved", mut s, .Card, CARD)
+    s.saved = .Some(Saved { path: "", seconds: 7540, bytes: 2_400_000_000, ended: "the disk is almost full", display: DEMO, until_ns: 0 })
+    save(dir, "record-ended", mut s, .Card, CARD)
     s.pins.push(Pin.new(1, sample_page(900, 520), DEMO))
     save(dir, "pin", mut s, .Pin { id: 1 }, s.pins[0].size())
     s.notice = .Some(Notice { text: "Text copied", until_ns: 0, display: DEMO })
