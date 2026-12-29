@@ -142,7 +142,7 @@ priv fn on_screen(d: kliq_native.Display, a: kliq_core.Area) -> kliq_core.Raster
 }
 
 /// Says why saving a part failed and goes on without it.
-priv fn Check.trim_failed(mut c: Check, mut s: App) -> bool needs { kliq_native.Clips, kliq_native.Desktop, std.sys.Stdio } {
+priv fn Check.trim_failed(mut c: Check, mut s: App) -> bool needs { kliq_native.Desktop, std.sys.Stdio } {
     if s.trim.is_empty() || s.trim[0].problem.is_empty() { return false }
     c.say("${c.step}", false, s.trim[0].problem)
     s.jobs.push(.Trim { what: .Close })
@@ -151,7 +151,7 @@ priv fn Check.trim_failed(mut c: Check, mut s: App) -> bool needs { kliq_native.
 }
 
 /// One turn. Returns false when everything has run.
-pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, kliq_native.Ocr, kliq_native.Recorder, std.sys.Stdio, std.sys.Fs } {
+pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr, kliq_native.Recorder, std.sys.Stdio, std.sys.Fs } {
     let now = kliq_native.Desktop.now_ns()
     if now < c.after_ns { return true }
     let late = c.until_ns > 0 && now > c.until_ns
