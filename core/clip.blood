@@ -1,0 +1,109 @@
+/// Cutting a recording: the part that stays, its times as text, and the pictures of the film strip.
+namespace kliq_core
+
+/// A part can't get shorter than this.
+pub const SHORTEST_MS: u64 = 500
+
+@derive(Copy, Eq, Show)
+pub enum Edge { Start, End }
+
+/// The part of a recording between two moments, in milliseconds.
+@derive(Copy, Eq, Show)
+pub struct Part {
+    pub from: u64
+    pub to: u64
+    /// How long the whole recording is.
+    pub long: u64
+}
+
+pub fn Part.whole(long: u64) -> Part { Part { from: 0, to: long, long } }
+
+pub fn Part.is_whole(p: Part) -> bool { p.from == 0 && p.to == p.long }
+
+/// Whether there is anything to cut off.
+pub fn Part.can_shrink(p: Part) -> bool { p.long > SHORTEST_MS }
+
+pub fn Part.at(p: Part, e: Edge) -> u64 { if e is .Start { p.from } else { p.to } }
+
+/// Puts an edge as near to `ms` as the other edge and the recording allow.
+pub fn Part.put(mut p: Part, e: Edge, ms: i64) {
+    if !p.can_shrink() { return }
+    let to = std.num.max(ms, 0).to_u64()
+    match e {
+        .Start => p.from = std.num.min(to, p.to - SHORTEST_MS)
+        .End => p.to = std.num.clamp(to, p.from + SHORTEST_MS, p.long)
+    }
+}
+
+/// The first or the last picture that stays.
+pub fn Part.picture(p: Part, e: Edge) -> u64 { if e is .Start { p.from } else { std.num.max(p.to, 1) - 1 } }
+
+/// A moment as a clock shows it, with tenths of a second: 0:07.2.
+pub fn moment_text(ms: u64) -> str { "${clock_text(ms / 1000)}.${ms / 100 % 10}" }
+
+/// The length as the difference of the two moments that are shown, so that the sum is right.
+pub fn Part.length_text(p: Part) -> str { moment_text((p.to / 100 - p.from / 100) * 100) }
+
+/// How many pictures the film strip has, and the size each is asked for with, in pixels.
+@derive(Copy, Eq, Show)
+pub struct Film {
+    pub count: u64
+    pub w: u32
+    pub h: u32
+}
+
+priv const FEWEST_PICTURES: f32 = 6.0
+priv const MOST_PICTURES: f32 = 40.0
+
+/// The film strip of a recording of `w` by `h` pixels on `room_w` by `room_h` pixels. Each picture
+/// covers its place, so that a very wide or tall recording fills the strip too.
+pub fn Film.of(w: u32, h: u32, room_w: f32, room_h: f32) -> Film {
+    let vw = max_f(w.to_f32(), 1.0)
+    let vh = max_f(h.to_f32(), 1.0)
+    let n = round_up(clamp_f(room_w / (room_h * vw / vh), FEWEST_PICTURES, MOST_PICTURES))
+    let k = min_f(max_f(room_w / n.to_f32() / vw, room_h / vh), 1.0)
+    Film { count: n, w: round_up(vw * k).to_u32(), h: round_up(vh * k).to_u32() }
+}
+
+/// The moment in the middle of the place of picture `i`.
+pub fn Film.moment(f: Film, i: u64, long: u64) -> u64 { long * (2 * i + 1) / (2 * f.count) }
+
+/// Rounds up, but not for the dust that dividing leaves.
+pub fn round_up(x: f32) -> u64 { (x + 0.98).to_u64() }
+
+/// Whether a picture of `w` by `h` answers a request to fit `max_w` by `max_h`.
+pub fn answers(w: u32, h: u32, max_w: u32, max_h: u32) -> bool {
+    w <= max_w && h <= max_h && (w + w / 8 + 2 >= max_w || h + h / 8 + 2 >= max_h)
+}
+
+/// The path of a trimmed recording without number and ending: “trimmed” is added once.
+pub fn trimmed_stem(path: str) -> str {
+    let stem = without_ending(path)
+    if (try stem.rfind(TRIMMED)) is .Ok(at) {
+        let rest = stem[at + TRIMMED.len()..].clone()
+        let n: Option<u64> = try std.num.parse_u64(rest.trim())
+        if rest.is_empty() || rest.starts_with(" ") && n is .Some(_) { return stem[0..at + TRIMMED.len()].clone() }
+    }
+    "${stem}${TRIMMED}"
+}
+
+priv const TRIMMED: str = " trimmed"
+
+pub fn is_trimmed(path: str) -> bool { trimmed_stem(path).len() <= without_ending(path).len() }
+
+/// A path without “.mp4”.
+pub fn without_ending(path: str) -> str { if path.ends_with(".mp4") { path[0..path.len() - 4].clone() } else { path.clone() } }
+
+/// The names of Kliq's recordings among `names`, newest first, `most` at most.
+pub fn recordings_in(names: Vec<str>, most: u64) -> Vec<str> {
+    let found: Vec<str> = []
+    for name in names { if name.starts_with("Kliq ") && name.ends_with(".mp4") { found.push(name.clone()) } }
+    found.sort()
+    let out: Vec<str> = []
+    let i = found.len()
+    while i > 0 && out.len() < most {
+        i -= 1
+        out.push(found[i].clone())
+    }
+    out
+}
