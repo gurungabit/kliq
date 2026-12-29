@@ -23,6 +23,8 @@ pub service Capture {
     fn request()
     fn open_settings()
     fn displays() -> Vec<Display>
+    /// Whether windows can be see-through; some small Linux desktops draw them solid.
+    fn see_through() -> bool
     fn windows() -> Vec<DesktopWindow>
     /// Every display, frozen at the same moment.
     fn freeze() -> Vec<Shot> fails { CaptureError }
@@ -172,6 +174,7 @@ priv fn read_frame(index: u32) -> Option<(FrameInfo, kliq_core.Raster)> needs { 
 
 pub layer Capture.Live: Capture needs { Sys } {
     fn allowed() -> bool { Sys.capture_allowed() != 0 }
+    fn see_through() -> bool { Sys.see_through() != 0 }
     fn request() { Sys.capture_request() }
     fn open_settings() { Sys.capture_open_settings() }
     fn displays() -> Vec<Display> { list_displays() }
@@ -222,6 +225,7 @@ pub layer Capture.Live: Capture needs { Sys } {
 /// Real displays with generated pixels, for demos and timing without reading the screen.
 pub layer Capture.Demo: Capture needs { Sys } {
     fn allowed() -> bool { true }
+    fn see_through() -> bool { true }
     fn request() {}
     fn open_settings() {}
     fn displays() -> Vec<Display> { list_displays() }

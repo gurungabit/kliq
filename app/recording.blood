@@ -100,7 +100,7 @@ priv fn Recording.sees(r: Recording, d: kliq_native.Display, at: kliq_core.Pos, 
     at.x < a.right() && at.x + size.w > a.x && at.y < a.bottom() && at.y + size.h > a.y
 }
 
-pub const READY_BAR: ui.Size = ui.Size { w: 430.0, h: 48.0 }
+pub const READY_BAR: ui.Size = ui.Size { w: 480.0, h: 48.0 }
 pub const RUNNING_BAR: ui.Size = ui.Size { w: 216.0, h: 44.0 }
 pub const CARD: ui.Size = ui.Size { w: 420.0, h: 66.0 }
 

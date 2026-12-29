@@ -2,7 +2,7 @@
 
 A free, fast screenshot and screen recording app for macOS, Windows and Linux, written in [Blood](https://github.com/anomalyco/blood) 0.0.26. The design, what was measured and what is left are in [PLAN.md](PLAN.md).
 
-**State:** works on macOS. The Windows and Linux versions are written but have never run.
+**State:** works on macOS. The Linux version works under X11 in a test container, but hasn't run on a real desktop or on Wayland yet. The Windows version is written but has never run.
 
 ## Using it
 
@@ -69,6 +69,7 @@ What differs by desktop:
 
 - **Wayland:** Kliq's windows run through XWayland. Reading the screen and shortcuts go through the desktop's portals, which ask for your approval. Window picking and scrolling capture are not available, and the desktop asks which screen to share for each recording: pick the one with your area.
 - **No shortcut portal** (GNOME before 48): add shortcuts in the desktop's keyboard settings that run `kliq --do area`, or `repeat`, `window`, `display`, `text`, `record`, `measure`.
+- **X11 without a compositor:** there is no outline around the area being recorded or scrolled, and a captured window shows whatever covers it.
 - **No tray** (plain GNOME): start Kliq again to open Settings, or right-click its icon in the app menu.
 
 ## Checking a build

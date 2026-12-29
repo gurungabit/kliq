@@ -89,9 +89,14 @@ priv const GREY_W: u64 = 320
 
 /// Captures and saves one of Kliq's own windows, recognised by its size.
 priv fn Check.own_window(mut c: Check, s: App, name: str, want: ui.Size) -> kliq_core.Raster needs { kliq_native.Capture, std.sys.Stdio, std.sys.Fs } {
+    if !s.see_through {
+        std.sys.Stdio.eprintln("skip  ${name}: without a compositor, single windows can't be captured")
+        return kliq_core.Raster.empty()
+    }
     let k = s.displays[0].scale
     for w in kliq_native.Capture.windows() {
-        if std.f32.abs(w.w - want.w) > 1.0 || std.f32.abs(w.h - want.h) > 40.0 { continue }
+        // Elsewhere the system's frame around the window counts too.
+        if std.f32.abs(w.w - want.w) > (if is_mac() { 1.0 } else { 20.0 }) || std.f32.abs(w.h - want.h) > 40.0 { continue }
         let shot = try kliq_native.Capture.window(w.id)
         if move shot is .Ok(r) {
             c.say(name, std.f32.abs(r.w.to_f32() - w.w * k) <= 1.0 && std.f32.abs(r.h.to_f32() - w.h * k) <= 1.0, "${r.w} by ${r.h} pixels")
@@ -271,7 +276,9 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             if s.notice is .None { return true }
             let text = kliq_native.Ocr.text()
             c.say("read text", text.trim() == "The quick brown fox 12345", "“${text}”")
-            c.go(.Scroll, 0)
+            // X11 can't leave the message out of the area that is watched next.
+            s.notice = .None
+            c.go(.Scroll, 200)
         }
         .Scroll => {
             let .Some(a) = c.scroll else {

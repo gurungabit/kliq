@@ -415,6 +415,7 @@ priv fn deliver(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_nat
 /// Acts on what was picked in the overlay, then closes it.
 priv fn take(mut s: App, picked: Picked) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr, kliq_native.Recorder } {
     if !s.overlay.is_open() { return }
+    s.see_through = kliq_native.Capture.see_through()
     let purpose = s.overlay.purpose
     if purpose is .Record {
         let can = kliq_native.Recorder.abilities()

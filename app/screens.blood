@@ -164,7 +164,7 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
     save(dir, "scrolling-lost", mut s, .Banner, BANNER)
     s.scrolling.clear()
     s.settings.record_sound = true
-    s.recording = [Recording.new(DEMO, .Area, box(200, 200, 1280, 720), 7)]
+    s.recording = [Recording.new(DEMO, .Area, box(200, 200, 3456, 2234), 7)]
     save(dir, "record-ready", mut s, .Banner, READY_BAR)
     s.recording[0].phase = .Running
     s.recording[0].now_ns = 754_000_000_000

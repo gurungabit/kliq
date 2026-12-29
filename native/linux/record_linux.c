@@ -113,6 +113,7 @@ static GPtrArray *command(const Recorder *r, uint32_t node) {
 static void end_with_kliq(gpointer data) {
     (void)data;
     prctl(PR_SET_PDEATHSIG, SIGINT);
+    signal(SIGPIPE, SIG_IGN);  // it still prints then, and nobody reads it
 }
 
 static bool stopped(Recorder *r) {

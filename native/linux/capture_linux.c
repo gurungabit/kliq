@@ -281,6 +281,16 @@ static uint8_t root_depth(void) {
     return depth;
 }
 
+// The compositor, which blends windows, owns this name.
+uint32_t kliq_see_through(void) {
+    xcb_connection_t *x = kliq_linux_x();
+    if (!x || kliq_linux_wayland()) return 1;
+    xcb_get_selection_owner_reply_t *r = xcb_get_selection_owner_reply(x, xcb_get_selection_owner(x, kliq_linux_atom("_NET_WM_CM_S0")), NULL);
+    bool there = r && r->owner != XCB_NONE;
+    free(r);
+    return there ? 1u : 0u;
+}
+
 // Permission: X11 has none, and the portal asks by itself the first time.
 uint32_t kliq_capture_allowed(void) { return 1; }
 void kliq_capture_request(void) {}

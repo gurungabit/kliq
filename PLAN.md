@@ -8,12 +8,12 @@ A fast screenshot and screen recording app like Shottr, for macOS, Windows and L
 |---|---|
 | macOS | All of version 1 is built. Checked on one Mac with one display; see [Measured](#measured) |
 | Windows | Written. Kliq's C code type-checks for x86-64 and ARM64 (text recognition only against stand-in headers), and Blood compiles the app for it. **Never run** |
-| Linux | Written. The whole x86-64 program compiles and links against Debian 13's libraries. **Never run** |
+| Linux | Runs in a Debian 13 container on ARM64: X11 on a virtual screen, drawn in software. The self-check, both test suites and recording by mouse and keyboard pass; see [Measured](#measured). **Not run** on a real Linux computer, on Wayland, or on x86-64, where it only compiles and links |
 
 Work is on the local branch `v1`; nothing is pushed or published. README.md has the build steps and the self-check for each platform.
 
 **Next:**
-1. Build and run the self-check on a Windows PC and a Linux machine, then fix what it finds.
+1. Build and run the self-check on a Windows PC, then fix what it finds. The same on a real Linux desktop, on Wayland above all.
 2. On the Mac, try by hand what a program couldn't press here: shortcuts, Escape, menus, dialogs, dragging a picture into another app, a second display, and starting and stopping a recording. Not tried yet: a recording of several hours, a disk that really fills up, and closing the lid in the middle.
 3. Release work, under milestone 7.
 
@@ -127,6 +127,7 @@ Decisions:
 - Kliq is in the Dock only while an editor or Settings is open; otherwise it lives in the menu bar.
 - Starting Kliq while it runs opens Settings in the running one.
 - On Linux every Kliq window is an X11 window, through XWayland on Wayland, because Wayland can't place a window. That settles the earlier open question: Wayland is included, with the limits in README.md.
+- On X11 without a compositor nothing can be see-through, so the outline around a recorded or scrolling area is left out there.
 - The clipboard on Linux holds a copied picture only while Kliq runs, unless the desktop has a clipboard manager.
 
 ## Measured
@@ -147,13 +148,27 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | Quitting, or closing the recorded window | The recording is complete |
 | Colors in a recording | Off by at most 3 of 255 in 24 flat patches |
 | Kliq's bar, reminder and menu bar timer in a recording of the whole display | Not there |
-| Tests | 90 pass (48 in `core`, 42 in `app`); `blood check` and `blood lint` are clean |
+| Tests | 90 pass (48 in `core`, 42 in `app`); `blood check` and `blood lint` are clean. On Linux 85 pass, and 5 that draw are for macOS only |
 | Disk image | 2.3 MB |
 
+- One later run opened its first overlay in 119 ms, with a video playing and right after a new build; the middle was 47 ms.
 - The time starts when Kliq gets the request, not when the key goes down: pressing keys from a program needs a permission this work didn't have. `Kliq --timing` prints the time for real key presses.
 - The recording rows come from a copy of the app with a test driver, on made-up pictures and a quiet tone.
 - One early run took 186 ms with a macOS dialog open, before Kliq prepared the capture system at start.
 - The color difference comes from the display: a wide-gamut screen holds sRGB colors rounded to 8 bits in its own color space, and converting back can't undo that. On an sRGB display there should be none.
+
+**Linux, in the container** (1600 × 1000, Openbox, GStreamer 1.26, no graphics card):
+
+| What | Result |
+|---|---|
+| Self-check | Everything passes with a compositor. Without one, X11 can't give out single windows, so those two steps are skipped |
+| Start of a capture to a visible overlay | Middle 28 to 31 ms, slowest 51 ms |
+| Copied pixels | Greys and colors all exact |
+| Recording with real key presses and clicks | Dragged area, clicked window and whole screen; the sound switch, Record and Stop buttons, the shortcut and Escape all work; the size, picture and sound are right |
+| Tray (Xfce panel) | The icon turns red while recording, and its tooltip has the time |
+| Kliq killed while recording | The file is complete |
+
+It found four faults that compiling could not: the build script stopped on Blood's own compiler flags, killing Kliq cut the last seconds off a recording, the outline was a solid black box without a compositor, and a label in the recording bar wrapped with Linux's font. All are fixed.
 
 ## Milestones
 
@@ -165,7 +180,7 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | 3 | Designer tools | Done |
 | 4 | Scrolling capture | Done. Sticky headers are tested with generated images only; long repeated content is not tested |
 | 5 | Windows | Written, not run |
-| 6 | Linux | Written, not run |
+| 6 | Linux | Runs under X11 in a container. A real desktop, Wayland and x86-64 are not run |
 | 7 | Release | DMG for this Mac only; the rest below |
 
 ### 7. Release
@@ -184,13 +199,13 @@ The costs seen so far:
 - The toolkit has gaps to work around: no crosshair pointer, 16 windows, and windows that need an explicit redraw after background work.
 - Few people know Blood, and it changes between releases, so the version stays pinned.
 
-Decide again after the first runs on Windows and Linux. Blood calls its Windows support experimental, and that is the largest unknown left.
+Decide again after the first run on Windows. Linux needed only small fixes. Blood calls its Windows support experimental, and that is the largest unknown left.
 
 ## Risks
 
 | Risk | What we do |
 |---|---|
-| Blood is pre-alpha and its Windows support is experimental | Switchblade ships on all three platforms, which is encouraging. macOS works; Windows still has to be run. The compiler is pinned, and OS code sits behind a plain C interface we could reuse from another language |
+| Blood is pre-alpha and its Windows support is experimental | Switchblade ships on all three platforms, which is encouraging. macOS and Linux work; Windows still has to be run. The compiler is pinned, and OS code sits behind a plain C interface we could reuse from another language |
 | macOS ties screen recording permission to the app's signature | Solved for development: a local "Kliq Local Dev" certificate keeps the permission across rebuilds. The Developer ID release will ask once more |
 | Images are limited to 16,384 pixels per side in Blood's renderer | Split tall scrolling captures into tiles for display and export |
 | A canvas draws at most 256 strokes | Done: freehand lines are curves spread over several canvases |

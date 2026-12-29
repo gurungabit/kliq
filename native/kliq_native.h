@@ -73,6 +73,9 @@ size_t kliq_displays(KliqDisplay *out, size_t cap);
 size_t kliq_windows(KliqWindow *out, size_t cap);  // front to back, on the current desktops
 
 // Permission to record the screen: 1 granted, 0 not granted
+// Whether windows can be see-through now; some small Linux desktops draw them solid.
+uint32_t kliq_see_through(void);
+
 uint32_t kliq_capture_allowed(void);
 void kliq_capture_request(void);
 void kliq_capture_open_settings(void);

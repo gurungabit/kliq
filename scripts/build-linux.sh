@@ -13,11 +13,19 @@ if [ ! -f "$lib" ] || [ ! -f "$WGPU/include/webgpu/webgpu.h" ]; then
 fi
 mkdir -p build/linux dist
 out="$PWD/build/linux"
-# Blood calls this as its C compiler. It adds the library's folder, and lets the program find a
-# copy of the library next to itself.
+# Blood calls this as its C compiler. It adds the library's folder and lets the program find a copy
+# of the library next to itself. Two calls need care: `-v` only asks about the compiler and fails
+# with linker flags, and Blood refuses a list of headers (-MD) that names one outside its packages
+# and /usr, so system headers, which these are here, stay off the list (-MMD).
 cat > "$out/kliq-clang" <<CC
 #!/bin/sh
-exec ${CLANG:-clang} -DUI_LINUX_HAS_WGPU=1 -I"$WGPU/include" -L"$WGPU/lib" -Wl,-rpath,'\$ORIGIN' "\$@"
+[ "\$1" != "-v" ] || exec ${CLANG:-clang} "\$@"
+for a; do
+  shift
+  [ "\$a" != "-MD" ] || a=-MMD
+  set -- "\$@" "\$a"
+done
+exec ${CLANG:-clang} -DUI_LINUX_HAS_WGPU=1 -isystem "$WGPU/include" -L"$WGPU/lib" -Wl,-rpath,'\$ORIGIN' "\$@"
 CC
 chmod +x "$out/kliq-clang"
 BLOOD_CC="$out/kliq-clang" blood build kliq.main -o "$out/kliq"

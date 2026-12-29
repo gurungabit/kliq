@@ -105,6 +105,7 @@ pub extern service Sys {
     fn tray_group_end() = "kliq_tray_group_end"
     fn tray_recording(seconds: i64) = "kliq_tray_recording"
 
+    fn see_through() -> u32 = "kliq_see_through"
     fn record_can() -> u32 = "kliq_record_can"
     fn record_start(what: Target, path: [u8]) -> i32 = "kliq_record_start"
     fn record_stop() = "kliq_record_stop"

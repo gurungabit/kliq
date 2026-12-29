@@ -116,6 +116,8 @@ pub struct App {
     pub look: Look = Look { dark: true }
     pub quitting: bool = false
     pub has_tray: bool = true
+    /// The outline around an area would be a solid box without this.
+    pub see_through: bool = true
     /// `--check` is running and needs regular turns.
     pub checking: bool = false
 }
@@ -242,6 +244,7 @@ priv fn hud(mut sh: ui.app.Shell<Win, Msg>, w: Win, title: str, d: kliq_native.D
 
 /// The outline around the scrolled or recorded area.
 priv fn App.framed(s: App) -> Option<(kliq_native.Display, kliq_core.Area)> {
+    if !s.see_through { return .None }
     if !s.scrolling.is_empty() { return .Some((s.scrolling[0].display, points_of(s.scrolling[0].at, s.scrolling[0].display).grown(4.0))) }
     if s.recording.is_empty() || !(s.recording[0].what is .Area) { return .None }
     .Some((s.recording[0].display, points_of(s.recording[0].at, s.recording[0].display).grown(4.0)))

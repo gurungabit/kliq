@@ -150,6 +150,8 @@ size_t kliq_windows(KliqWindow *out, size_t cap) {
     return list.count;
 }
 
+uint32_t kliq_see_through(void) { return 1; }
+
 // Windows has no permission for this.
 uint32_t kliq_capture_allowed(void) { return 1; }
 void kliq_capture_request(void) {}

@@ -84,6 +84,8 @@ void kliq_mac_warm_up(void) {
     if (kliq_capture_allowed()) (void)kliq_mac_shareable(false, &err);
 }
 
+uint32_t kliq_see_through(void) { return 1; }
+
 uint32_t kliq_capture_allowed(void) { return CGPreflightScreenCaptureAccess() ? 1u : 0u; }
 void kliq_capture_request(void) { (void)CGRequestScreenCaptureAccess(); }
 void kliq_capture_open_settings(void) {
