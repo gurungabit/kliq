@@ -8,6 +8,7 @@ typedef struct Shot { const uint8_t *rgba; int w, h; } Shot;
 @interface OcrWord : NSObject
 @property (nonatomic, copy) NSString *text;
 @property (nonatomic) CGRect at;  // whole pixels from the top left
+@property (nonatomic) CGRect over;  // with what other looks at the same word saw of it
 @property (nonatomic) BOOL cut;  // the edge of a part may go through it
 @end
 @implementation OcrWord
@@ -132,6 +133,7 @@ static NSArray<OcrLine *> *read_part(CGImageRef img, const Shot *p, CGRect part,
                 CGFloat near = MAX(3, b.size.height / 4);
                 word.cut = (part.origin.x > 0 && b.origin.x < part.origin.x + near) || (right < p->w && CGRectGetMaxX(b) > right - near)
                     || (part.origin.y > 0 && b.origin.y < part.origin.y + near) || (bottom < p->h && CGRectGetMaxY(b) > bottom - near);
+                word.over = word.at;
                 if (!CGRectIsNull(word.at)) {
                     [line.words addObject:word];
                     line.at = CGRectUnion(line.at, word.at);
@@ -154,8 +156,24 @@ static double under(OcrWord *word, OcrLine *line, bool also_cut) {
     return area / (word.at.size.width * word.at.size.height);
 }
 
-static void drop_words(OcrLine *line, bool (^goes)(OcrWord *)) {
-    for (NSUInteger i = line.words.count; i > 0; i--) if (goes(line.words[i - 1])) [line.words removeObjectAtIndex:i - 1];
+// Drops the words of `line` that `other` has too, or only those among them that were cut. The word
+// that stays covers the one that goes too, so that nothing either look saw is left out.
+static bool drop_words(OcrLine *line, OcrLine *other, bool only_cut) {
+    NSUInteger had = line.words.count;
+    for (NSUInteger i = had; i > 0; i--) {
+        OcrWord *w = line.words[i - 1], *best = nil;
+        if ((only_cut && !w.cut) || under(w, other, !only_cut) < 0.5) continue;
+        CGFloat most = 0;
+        for (OcrWord *k in other.words) {
+            CGRect both = CGRectIntersection(w.at, k.at);
+            if (CGRectIsNull(both) || (only_cut && k.cut) || both.size.width * both.size.height <= most) continue;
+            most = both.size.width * both.size.height;
+            best = k;
+        }
+        best.over = CGRectUnion(best.over, w.over);
+        [line.words removeObjectAtIndex:i - 1];
+    }
+    return line.words.count < had;
 }
 
 static void put_together(OcrLine *line, OcrLine *more) {
@@ -175,10 +193,9 @@ static void add_part(NSMutableArray<OcrLine *> *all, NSArray<OcrLine *> *part) {
         for (NSUInteger i = 0; i < before && line.words.count > 0; i++) {
             OcrLine *old = all[i];
             if (!CGRectIntersectsRect(old.at, line.at)) continue;
-            NSUInteger had = old.words.count + line.words.count;
-            drop_words(old, ^bool(OcrWord *w) { return w.cut && under(w, line, false) >= 0.5; });
-            drop_words(line, ^bool(OcrWord *w) { return under(w, old, true) >= 0.5; });
-            if (old.words.count + line.words.count < had) put_together(old, line);
+            bool same = drop_words(old, line, true);
+            same |= drop_words(line, old, false);
+            if (same) put_together(old, line);
         }
         if (line.words.count > 0) [all addObject:line];
     }
@@ -236,6 +253,7 @@ static void join_pieces(const Shot *p, NSMutableArray<OcrLine *> *all) {
                 if ([left hasSuffix:@"_"] && [right hasPrefix:@"_"]) left = [left substringToIndex:left.length - 1];
                 line.words.lastObject.text = [left stringByAppendingString:right];
                 line.words.lastObject.at = CGRectUnion(a, b);
+                line.words.lastObject.over = CGRectUnion(line.words.lastObject.over, next.words.firstObject.over);
                 [next.words removeObjectAtIndex:0];
             }
             [line.words addObjectsFromArray:next.words];
@@ -249,6 +267,7 @@ static void join_pieces(const Shot *p, NSMutableArray<OcrLine *> *all) {
             if (between(p, a.at, b.at) != BETWEEN_UNDERSCORE) continue;
             a.text = [NSString stringWithFormat:@"%@_%@", a.text, b.text];
             a.at = CGRectUnion(a.at, b.at);
+            a.over = CGRectUnion(a.over, b.over);
             [line.words removeObjectAtIndex:k--];
         }
     }
@@ -276,11 +295,12 @@ static bool small_text(NSArray<OcrLine *> *lines) {
     return small * 4 > all;
 }
 
-// Small text in a wide part is read again in halves. What only the first look found is kept.
+// Small text is read again in halves: now and then Vision passes over a whole line of it. What only the
+// first look found is kept.
 static NSArray<OcrLine *> *read_closely(CGImageRef img, const Shot *p, CGRect part) {
     NSArray<OcrLine *> *first = read_part(img, p, part, true);
     CGFloat half = ceil(part.size.width / 2) + OVER_X / 4;
-    if (part.size.width <= 2000 || !small_text(first)) return first;
+    if (part.size.width <= 1000 || !small_text(first)) return first;
     NSMutableArray<OcrLine *> *all = [NSMutableArray array];
     for (int right = 0; right < 2; right++) {
         CGFloat x = right ? CGRectGetMaxX(part) - half : part.origin.x;
@@ -330,7 +350,7 @@ static OcrResult *read_picture(NSData *pixels, int w, int h, bool exact) {
     NSMutableString *rows = [NSMutableString string];
     for (OcrLine *line in lines) {
         for (OcrWord *word in line.words) {
-            CGRect r = word.at;
+            CGRect r = word.over;
             [rows appendFormat:@"%lu %d %d %d %d %@\n", (unsigned long)text.count, (int)r.origin.x, (int)r.origin.y,
                 (int)r.size.width, (int)r.size.height, word.text];
         }

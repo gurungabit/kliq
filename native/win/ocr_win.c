@@ -188,7 +188,8 @@ static bool ocr_append(OcrText *t, const wchar_t *s, size_t n) {
 
 // Places are pixels of the whole picture; x1 and y1 are just outside.
 typedef struct OcrBox { int x0, y0, x1, y1; } OcrBox;
-typedef struct OcrWord { wchar_t *text; OcrBox at; bool cut; } OcrWord;  // cut: a part's edge may go through it
+// over: `at` with what other looks at the same word saw of it. cut: a part's edge may go through it.
+typedef struct OcrWord { wchar_t *text; OcrBox at, over; bool cut; } OcrWord;
 typedef struct OcrLine { OcrWord *words; size_t count, cap; wchar_t *text; } OcrLine;  // text: as the engine gave it
 typedef struct OcrLines { OcrLine *at; size_t count, cap; } OcrLines;
 
@@ -327,7 +328,9 @@ static void ocr_words(const OcrJob *job, const OcrPart *part, double angle, __x_
             const OcrBox *b = &part->box;
             word.cut = (b->x0 > 0 && word.at.x0 < b->x0 + edge) || (b->x1 < (int)job->w && word.at.x1 > b->x1 - edge)
                 || (b->y0 > 0 && word.at.y0 < b->y0 + edge) || (b->y1 < (int)job->h && word.at.y1 > b->y1 - edge);
-            if (!word.text || !word.text[0] || !ocr_whole_word(job, &word.at) || !ocr_add_word(line, word)) free(word.text);
+            bool inside = ocr_whole_word(job, &word.at);
+            word.over = word.at;
+            if (!word.text || !word.text[0] || !inside || !ocr_add_word(line, word)) free(word.text);
         }
         one->lpVtbl->Release(one);
     }
@@ -396,24 +399,39 @@ static OcrLines ocr_read_part(const OcrJob *job, const OcrPart *part, __x_ABI_CW
     return found;
 }
 
+static int64_t ocr_shared(OcrBox a, OcrBox b) {
+    int w = OCR_MIN(a.x1, b.x1) - OCR_MAX(a.x0, b.x0), h = OCR_MIN(a.y1, b.y1) - OCR_MAX(a.y0, b.y0);
+    return w > 0 && h > 0 ? (int64_t)w * h : 0;
+}
+
 // Whether half of a word or more lies under the words of a line.
 static bool ocr_under(const OcrWord *word, const OcrLine *line, bool also_cut) {
     int64_t area = 0;
     for (size_t i = 0; i < line->count; i++) {
-        const OcrWord *k = &line->words[i];
-        int w = OCR_MIN(word->at.x1, k->at.x1) - OCR_MAX(word->at.x0, k->at.x0), h = OCR_MIN(word->at.y1, k->at.y1) - OCR_MAX(word->at.y0, k->at.y0);
-        if (w > 0 && h > 0 && (also_cut || !k->cut)) area += (int64_t)w * h;
+        if (also_cut || !line->words[i].cut) area += ocr_shared(word->at, line->words[i].at);
     }
     return area * 2 >= (int64_t)(word->at.x1 - word->at.x0) * (word->at.y1 - word->at.y0);
 }
 
-// Drops the words of `line` that `other` has too, or only those among them that were cut.
-static bool ocr_drop(OcrLine *line, const OcrLine *other, bool only_cut) {
+// Drops the words of `line` that `other` has too, or only those among them that were cut. The word
+// that stays covers the one that goes too, so that nothing either part showed is left out.
+static bool ocr_drop(OcrLine *line, OcrLine *other, bool only_cut) {
     size_t kept = 0, had = line->count;
     for (size_t i = 0; i < had; i++) {
-        OcrWord w = line->words[i];
-        if ((!only_cut || w.cut) && ocr_under(&w, other, !only_cut)) free(w.text);
-        else line->words[kept++] = w;
+        OcrWord w = line->words[i], *best = NULL;
+        if ((only_cut && !w.cut) || !ocr_under(&w, other, !only_cut)) {
+            line->words[kept++] = w;
+            continue;
+        }
+        int64_t most = 0;
+        for (size_t j = 0; j < other->count; j++) {
+            OcrWord *k = &other->words[j];
+            int64_t area = only_cut && k->cut ? 0 : ocr_shared(w.at, k->at);
+            if (area > most) { most = area; best = k; }
+        }
+        if (best) best->over = (OcrBox){ OCR_MIN(best->over.x0, w.over.x0), OCR_MIN(best->over.y0, w.over.y0),
+                                         OCR_MAX(best->over.x1, w.over.x1), OCR_MAX(best->over.y1, w.over.y1) };
+        free(w.text);
     }
     line->count = kept;
     return kept < had;
@@ -525,7 +543,7 @@ static void ocr_write(const OcrJob *job, const OcrLines *all, OcrText *text, Ocr
         for (size_t j = 0; j < line->count; j++) {
             const OcrWord *w = &line->words[j];
             wchar_t place[96];
-            int n = swprintf(place, 96, L"%zu %d %d %d %d ", number, w->at.x0, w->at.y0, w->at.x1 - w->at.x0, w->at.y1 - w->at.y0);
+            int n = swprintf(place, 96, L"%zu %d %d %d %d ", number, w->over.x0, w->over.y0, w->over.x1 - w->over.x0, w->over.y1 - w->over.y0);
             ocr_append(rows, place, (size_t)n);
             ocr_append(rows, w->text, wcslen(w->text));
             ocr_append(rows, L"\n", 1);

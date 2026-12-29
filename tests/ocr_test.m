@@ -213,7 +213,7 @@ static void write_picture(Scene *s, NSUInteger found, NSString *dir) {
     CGImageRelease(img);
 }
 
-typedef struct Score { int words, read, held, secrets, found, near, covered; double worst, spare; } Score;
+typedef struct Score { int words, read, held, secrets, found, near, covered, open; double worst, spare; } Score;
 
 // How far `ink` sticks out of `box`, in pixels.
 static double outside(CGRect ink, CGRect box) {
@@ -288,6 +288,17 @@ static Score judge(Scene *s, NSArray<NSString *> *read) {
             bool near = best <= (int)want.length / 8;
             k.near += near;
             k.covered += near && covered;
+            // Open: ink of it lies under no word at all, however it was read.
+            double under = 0, area = 0;
+            for (NSUInteger i = t; i < end; i++) {
+                CGRect one = s->truth[i].ink;
+                area += one.size.width * one.size.height;
+                for (NSUInteger r = 0; r < read.count; r++) {
+                    CGRect both = CGRectIntersection(one, g_read[r].at);
+                    if (!CGRectIsNull(both)) under += both.size.width * both.size.height;
+                }
+            }
+            k.open += under < area * 0.98;
         }
         t = end;
     }
@@ -318,9 +329,9 @@ static Score try_scene(Scene *s, bool exact, NSString *dir) {
     double seconds;
     NSArray<NSString *> *read = read_scene(s, exact, &seconds);
     Score k = judge(s, read);
-    printf("%-9s %-5s words %5d  read %5.1f%%  whole %5.1f%% (%+.0f px, box %.2f of ink)  secrets %4d  exact %5.1f%%  near %5.1f%%  covered %5.1f%%  %.2f s\n",
+    printf("%-9s %-5s words %5d  read %5.1f%%  whole %5.1f%% (%+.0f px, box %.2f of ink)  secrets %4d  exact %5.1f%%  near %5.1f%%  covered %5.1f%%  open %d  %.2f s\n",
         s.name.UTF8String, exact ? "exact" : "text", k.words, 100.0 * k.read / k.words, 100.0 * k.held / MAX(1, k.read), k.worst, k.spare,
-        k.secrets, 100.0 * k.found / MAX(1, k.secrets), 100.0 * k.near / MAX(1, k.secrets), 100.0 * k.covered / MAX(1, k.secrets), seconds);
+        k.secrets, 100.0 * k.found / MAX(1, k.secrets), 100.0 * k.near / MAX(1, k.secrets), 100.0 * k.covered / MAX(1, k.secrets), k.open, seconds);
     if (dir && exact) write_picture(s, read.count, dir);
     return k;
 }
@@ -427,7 +438,7 @@ int main(int argc, char **argv) {
                 fill(s, faces, looks[i].pt, looks[i].scale, looks[i].columns, 20);
                 if (looks[i].h < 10000) try_scene(s, false, nil);
                 Score k = try_scene(s, true, dir);
-                CHECK(k.near * 100 >= k.secrets * 97 && k.covered == k.near && k.held * 1000 >= k.read * 995);
+                CHECK(k.near * 100 >= k.secrets * 97 && k.covered == k.near && k.held == k.read && k.open * 200 <= k.secrets);
             }
         }
         words_in_their_surroundings(dir);
