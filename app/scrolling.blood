@@ -6,10 +6,15 @@ pub struct Scrolling {
     /// The watched area in that display's pixels.
     pub at: kliq_core.PxRect
     pub stitcher: kliq_core.Stitcher
-    /// The last frame didn't fit: scrolled too fast, or back up past the start.
+    /// Frames in a row that didn't fit.
+    pub misses: u64 = 0
+    /// Enough of them to say so: scrolled too fast, or only a wild video is in view.
     pub lost: bool = false
     pub full: bool = false
 }
+
+/// About a quarter of a second; a single miss is made up for by the next frame.
+priv const MISSES: u64 = 8
 
 /// Stops at a height that still opens and saves comfortably.
 priv const MAX_ROWS: u64 = 60000
@@ -17,12 +22,15 @@ priv const MAX_ROWS: u64 = 60000
 pub fn Scrolling.push(mut s: Scrolling, move frame: kliq_core.Raster) {
     if s.full { return }
     match s.stitcher.push(move frame) {
-        .Added { .. } => {
+        .Added { .. } | .Still => {
+            s.misses = 0
             s.lost = false
             s.full = s.stitcher.picture.h >= MAX_ROWS
         }
-        .Still => {}
-        .Lost => s.lost = true
+        .Lost => {
+            s.misses += 1
+            s.lost = s.misses >= MISSES
+        }
     }
 }
 

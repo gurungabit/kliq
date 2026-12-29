@@ -159,3 +159,85 @@ test "a scroll bar at the edge does not break the match" {
     let page_only = PxRect { x: 0, y: 0, w: 460, h: 630 }
     assert s.picture.crop(page_only) == src.crop(page_only)
 }
+
+/// A feed with a video over the page's rows 300 to 300 + `tall`. It is noise that is
+/// new every time, or a steady shot in which something moves.
+priv fn feed(src: Raster, y: u64, h: u64, tall: u64, time: u64, noise: bool) -> Raster {
+    let f = view(src, y, h)
+    let from = std.num.max(y, 300)
+    let to = std.num.min(y + h, 300 + tall)
+    let state = time * 7919 + 1
+    let r = from
+    while r < to {
+        for x in 20..380 {
+            let v = r - 300
+            state = (state * 1103515245 + 12345) % 0x80000000
+            // Patches of different brightness, with a little noise as compression leaves it.
+            let patch = ((x / 45) * 37 + (v / 30) * 91 + (v / 30) * (x / 45) * 13) % 160
+            let level = if noise { (state >> 16) % 256 / 2 + time * 41 % 128 } else { 40 + patch + (state >> 16) % 5 }
+            let moving = !noise && x > 60 + time * 6 && x < 110 + time * 6 && v % 200 > 80 && v % 200 < 130
+            let g = (if moving { 250 } else { level }).to_u32()
+            f.set(x, r - y, (g << 24) | (g << 16) | (g << 8) | 0xff)
+        }
+        r += 1
+    }
+    f
+}
+
+test "text around a playing video is enough to follow the page" {
+    let src = page(400, 1400)
+    let s = Stitcher.new(feed(src, 100, 500, 330, 0, true))
+    let y: u64 = 100
+    let time: u64 = 1
+    for step in [40u64, 25, 60, 45, 70, 30, 80, 90, 60] {
+        y += step
+        assert s.push(feed(src, y, 500, 330, time, true)) == .Added { rows: step }
+        time += 1
+    }
+    assert s.picture.h == y + 500 - 100
+    assert s.picture.crop(PxRect { x: 0, y: 0, w: 400, h: 200 }) == src.crop(PxRect { x: 0, y: 100, w: 400, h: 200 })
+    assert s.picture.crop(PxRect { x: 0, y: 530, w: 400, h: y - 130 }) == src.crop(PxRect { x: 0, y: 630, w: 400, h: y - 130 })
+}
+
+test "a video that fills the whole view is followed by what looks closest" {
+    let src = page(400, 1700)
+    let s = Stitcher.new(feed(src, 200, 400, 900, 0, false))
+    let y: u64 = 200
+    let time: u64 = 1
+    for step in [60u64, 60, 50, 70, 0, 60, 60, 40, 60, 60, 80, 70, 60, 60] {
+        y += step
+        let joined = s.push(feed(src, y, 400, 900, time, false))
+        assert if step == 0 { joined is .Still } else { joined == .Added { rows: step } }
+        time += 1
+    }
+    assert s.picture.h == y + 400 - 200
+}
+
+test "a video that plays in a still view is not a lost place" {
+    let src = page(400, 1200)
+    let s = Stitcher.new(feed(src, 150, 500, 250, 0, true))
+    for time in 1..5u64 { assert s.push(feed(src, 150, 500, 250, time, true)) is .Still }
+    assert s.push(feed(src, 190, 500, 250, 9, true)) == .Added { rows: 40 }
+}
+
+test "a jump to another part of the page is still reported" {
+    let src = page(400, 3000)
+    let s = Stitcher.new(view(src, 0, 400))
+    for y in [900u64, 1500, 2400] { assert s.push(view(src, y, 400)) is .Lost }
+}
+
+test "after losing the place, any part of the picture will do to go on" {
+    let src = page(400, 3000)
+    let s = Stitcher.new(view(src, 800, 300))
+    for y in [900u64, 1000, 1100, 1200] { assert s.push(view(src, y, 300)) == .Added { rows: 100 } }
+    assert s.push(view(src, 2400, 300)) is .Lost
+    // Two views above the last place that fitted, then on from there in both directions.
+    assert s.push(view(src, 850, 300)) is .Still
+    assert s.push(view(src, 700, 300)) == .Added { rows: 100 }
+    assert s.push(view(src, 2400, 300)) is .Lost
+    // Half of it is new.
+    assert s.push(view(src, 550, 300)) == .Added { rows: 150 }
+    assert s.push(view(src, 1000, 300)) is .Still
+    assert s.push(view(src, 1300, 300)) == .Added { rows: 100 }
+    assert s.picture == view(src, 550, 1050)
+}
