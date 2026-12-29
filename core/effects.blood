@@ -1,0 +1,71 @@
+/// Pixel effects that hide what is under them.
+namespace kliq_core
+
+/// Replaces each `size` by `size` block under `at` with its average colour.
+pub fn Raster.pixelate(mut r: Raster, at: PxRect, size: u64) {
+    let a = clip_px(at, r.w, r.h)
+    if a.is_empty() || size < 2 { return }
+    let y = a.y
+    while y < a.y + a.h {
+        let x = a.x
+        let bh = std.num.min(size, a.y + a.h - y)
+        while x < a.x + a.w {
+            let bw = std.num.min(size, a.x + a.w - x)
+            let block = PxRect { x, y, w: bw, h: bh }
+            r.fill_rect(block, average(r, block))
+            x += size
+        }
+        y += size
+    }
+}
+
+/// The mean colour under a non-empty `at`, as 0xRRGGBBAA.
+pub fn average(r: Raster, at: PxRect) -> u32 {
+    let sum: [u64; 4] = [0; 4]
+    for y in at.y..at.y + at.h {
+        for x in at.x..at.x + at.w {
+            let i = (y * r.w + x) * PX
+            for c in 0..PX { sum[c] += r.rgba[i + c].to_u64() }
+        }
+    }
+    let n = at.w * at.h
+    let out: u32 = 0
+    for c in 0..PX { out = (out << 8) | ((sum[c] + n / 2) / n).to_u32() }
+    out
+}
+
+/// Blurs under `at` with three box passes, which is close to a Gaussian. Pixels outside `at`
+/// neither change nor leak in.
+pub fn Raster.blur(mut r: Raster, at: PxRect, radius: u64) {
+    let a = clip_px(at, r.w, r.h)
+    if a.is_empty() || radius == 0 { return }
+    for _pass in 0..3u64 {
+        for y in a.y..a.y + a.h { box_line(mut r, (y * r.w + a.x) * PX, PX, a.w, radius) }
+        for x in a.x..a.x + a.w { box_line(mut r, (a.y * r.w + x) * PX, r.w * PX, a.h, radius) }
+    }
+}
+
+/// A running mean over `n` pixels that start at byte `from` and sit `step` bytes apart.
+priv fn box_line(mut r: Raster, from: u64, step: u64, n: u64, radius: u64) {
+    let line: Vec<u8> = Vec.with_capacity(n * PX)
+    for i in 0..n {
+        for c in 0..PX { line.push(r.rgba[from + i * step + c]) }
+    }
+    for c in 0..PX {
+        let sum: u64 = 0
+        let lo: u64 = 0
+        let hi: u64 = 0
+        for i in 0..n {
+            while hi < n && hi <= i + radius {
+                sum += line[hi * PX + c].to_u64()
+                hi += 1
+            }
+            while lo + radius < i {
+                sum -= line[lo * PX + c].to_u64()
+                lo += 1
+            }
+            let count = hi - lo
+            r.rgba[from + i * step + c] = ((sum + count / 2) / count).to_u8()
+        }
+    }
+}

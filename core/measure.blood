@@ -1,0 +1,67 @@
+/// The ruler and colour picker: distances to the nearest edges, and colours as text.
+namespace kliq_core
+
+/// How many pixels around a point look the same, before an edge in each direction.
+@derive(Copy, Eq, Show)
+pub struct Gap {
+    pub left: u64
+    pub right: u64
+    pub up: u64
+    pub down: u64
+}
+
+/// Total width of the gap, counting the pixel under the pointer.
+pub fn Gap.width(g: Gap) -> u64 { g.left + g.right + 1 }
+
+pub fn Gap.height(g: Gap) -> u64 { g.up + g.down + 1 }
+
+/// Whether two colours differ by at most `tolerance` in every channel.
+pub fn alike(a: u32, b: u32, tolerance: u32) -> bool {
+    for shift in [24u32, 16u32, 8u32] {
+        let x = (a >> shift) & 0xff
+        let y = (b >> shift) & 0xff
+        if (if x > y { x - y } else { y - x }) > tolerance { return false }
+    }
+    true
+}
+
+/// Walks from `x`, `y` in all four directions until the colour changes or the image ends.
+pub fn gap_at(r: Raster, x: u64, y: u64, tolerance: u32) -> Gap {
+    let here = r.at(x, y)
+    let left: u64 = 0
+    while left < x && alike(here, r.at(x - left - 1, y), tolerance) { left += 1 }
+    let right: u64 = 0
+    while x + right + 1 < r.w && alike(here, r.at(x + right + 1, y), tolerance) { right += 1 }
+    let up: u64 = 0
+    while up < y && alike(here, r.at(x, y - up - 1), tolerance) { up += 1 }
+    let down: u64 = 0
+    while y + down + 1 < r.h && alike(here, r.at(x, y + down + 1), tolerance) { down += 1 }
+    Gap { left, right, up, down }
+}
+
+/// A colour as `#1E90FF`, from 0xRRGGBBAA.
+pub fn hex(color: u32) -> str {
+    let digits = "0123456789ABCDEF"
+    let out = "#"
+    for shift in [28u32, 24u32, 20u32, 16u32, 12u32, 8u32] {
+        let i = ((color >> shift) & 15).to_u64()
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+/// The `2 * reach + 1` pixels around a point, each drawn `zoom` pixels large. Past the edge is black.
+pub fn magnify(r: Raster, x: u64, y: u64, reach: u64, zoom: u64) -> Raster {
+    let side = (reach * 2 + 1) * zoom
+    let out = Raster.filled(side, side, 0x000000ff)
+    for j in 0..reach * 2 + 1 {
+        for i in 0..reach * 2 + 1 {
+            if x + i < reach || y + j < reach { continue }
+            let sx = x + i - reach
+            let sy = y + j - reach
+            if sx >= r.w || sy >= r.h { continue }
+            out.fill_rect(PxRect { x: i * zoom, y: j * zoom, w: zoom, h: zoom }, r.at(sx, sy))
+        }
+    }
+    out
+}

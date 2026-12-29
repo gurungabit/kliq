@@ -1,0 +1,27 @@
+namespace kliq_core
+
+test "pixelate makes flat blocks and stays inside its area" {
+    let src = test_card(40, 40)
+    let r = test_card(40, 40)
+    r.pixelate(PxRect { x: 8, y: 8, w: 16, h: 16 }, 8)
+    assert r.at(8, 8) == r.at(15, 15) && r.at(16, 8) == r.at(23, 15)
+    assert r.at(8, 8) == average(src, PxRect { x: 8, y: 8, w: 8, h: 8 })
+    for i in 0..40 {
+        assert r.at(i, 7) == src.at(i, 7) && r.at(i, 24) == src.at(i, 24)
+        assert r.at(7, i) == src.at(7, i) && r.at(24, i) == src.at(24, i)
+    }
+}
+
+test "blur keeps a flat colour and nothing leaks in from outside" {
+    let r = Raster.filled(30, 30, 0xff0000ff)
+    r.fill_rect(PxRect { x: 5, y: 5, w: 20, h: 20 }, 0x336699ff)
+    r.blur(PxRect { x: 5, y: 5, w: 20, h: 20 }, 6)
+    assert r.at(5, 5) == 0x336699ff && r.at(24, 24) == 0x336699ff && r.at(4, 4) == 0xff0000ff
+}
+
+test "blur flattens detail" {
+    let r = Raster.filled(40, 40, 0x000000ff)
+    r.fill_rect(PxRect { x: 20, y: 0, w: 1, h: 40 }, 0xffffffff)
+    r.blur(r.bounds(), 8)
+    assert (r.at(20, 20) >> 24) < 40
+}

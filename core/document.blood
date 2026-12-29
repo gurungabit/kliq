@@ -1,0 +1,140 @@
+/// A screenshot being edited: the untouched image, a list of marks over it, a crop, and undo.
+namespace kliq_core
+
+/// What a mark draws. Positions are pixels of the original image, so a crop never moves a mark.
+@derive(Eq)
+pub enum Shape {
+    Arrow { from: Pos, to: Pos }
+    Line { from: Pos, to: Pos }
+    Box { at: Area }
+    Pen { points: Vec<Pos> }
+    Highlight { at: Area }
+    Text { at: Pos, text: str, size: f32 }
+    Pixelate { at: PxRect }
+    Blur { at: PxRect }
+}
+
+/// One annotation. `color` is 0xRRGGBB and `width` is in image pixels.
+@derive(Eq)
+pub struct Mark {
+    pub shape: Shape
+    pub color: u32 = 0xff3b30
+    pub width: f32 = 6.0
+}
+
+/// Everything undo brings back.
+@derive(Eq)
+priv struct Edits {
+    crop: PxRect
+    marks: Vec<Mark>
+}
+
+pub struct Document {
+    pub image: Raster
+    pub crop: PxRect
+    pub marks: Vec<Mark> = []
+    priv past: Vec<Edits> = []
+    priv future: Vec<Edits> = []
+}
+
+pub fn Document.new(move image: Raster) -> Document {
+    let crop = image.bounds()
+    Document { image: move image, crop }
+}
+
+priv fn edits_of(d: Document) -> Edits { Edits { crop: d.crop, marks: d.marks.clone() } }
+
+/// Remembers the current state; any new edit ends the chance to redo.
+priv fn remember(mut d: Document) {
+    d.past.push(edits_of(d))
+    d.future.clear()
+}
+
+pub fn Document.add(mut d: Document, move m: Mark) {
+    remember(mut d)
+    d.marks.push(move m)
+}
+
+pub fn Document.remove(mut d: Document, index: u64) {
+    if index >= d.marks.len() { return }
+    remember(mut d)
+    let _ = (try d.marks.remove(index)).ok()
+}
+
+/// Keeps only the pixels under `at`. An empty area changes nothing.
+pub fn Document.crop_to(mut d: Document, at: PxRect) {
+    let c = clip_px(at, d.image.w, d.image.h)
+    if c.is_empty() || c == d.crop { return }
+    remember(mut d)
+    d.crop = c
+}
+
+pub fn Document.can_undo(d: Document) -> bool { !d.past.is_empty() }
+
+pub fn Document.can_redo(d: Document) -> bool { !d.future.is_empty() }
+
+pub fn Document.undo(mut d: Document) {
+    let now = edits_of(d)
+    let was = (try d.past.pop()).ok()
+    if move was is .Some(e) {
+        d.future.push(move now)
+        restore(mut d, move e)
+    }
+}
+
+pub fn Document.redo(mut d: Document) {
+    let now = edits_of(d)
+    let next = (try d.future.pop()).ok()
+    if move next is .Some(e) {
+        d.past.push(move now)
+        restore(mut d, move e)
+    }
+}
+
+priv fn restore(mut d: Document, move e: Edits) {
+    let Edits { crop, marks } = move e
+    d.crop = crop
+    d.marks = move marks
+}
+
+/// The original with every pixelate and blur mark applied, in the order they were added.
+pub fn Document.base(d: Document) -> Raster {
+    let out = Raster { w: d.image.w, h: d.image.h, rgba: d.image.rgba.clone() }
+    for m in d.marks {
+        match m.shape {
+            .Pixelate { at } => out.pixelate(at, effect_size(at))
+            .Blur { at } => out.blur(at, effect_size(at))
+            _ => {}
+        }
+    }
+    out
+}
+
+pub fn Document.has_effects(d: Document) -> bool {
+    for m in d.marks {
+        if m.shape is .Pixelate { .. } || m.shape is .Blur { .. } { return true }
+    }
+    false
+}
+
+/// Whether anything has to be drawn over the pixels.
+pub fn Document.has_drawings(d: Document) -> bool {
+    for m in d.marks {
+        if !(m.shape is .Pixelate { .. } || m.shape is .Blur { .. }) { return true }
+    }
+    false
+}
+
+/// Coarse enough that text under the effect can't be read back.
+priv fn effect_size(at: PxRect) -> u64 { std.num.clamp(std.num.min(at.w, at.h) / 6, 12, 48) }
+
+/// The two outer corners of an arrow head at `to`, `size` long.
+pub fn arrow_head(from: Pos, to: Pos, size: f32) -> (Pos, Pos) {
+    let len = max_f(from.dist(to), 0.001)
+    let ux = (to.x - from.x) / len
+    let uy = (to.y - from.y) / len
+    let bx = to.x - ux * size
+    let by = to.y - uy * size
+    let half = size * 0.55
+    (Pos { x: bx - uy * half, y: by + ux * half }, Pos { x: bx + uy * half, y: by - ux * half })
+}

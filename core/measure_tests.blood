@@ -1,0 +1,29 @@
+namespace kliq_core
+
+test "the ruler stops at edges and at the image's sides" {
+    let r = Raster.filled(50, 40, 0xffffffff)
+    r.fill_rect(PxRect { x: 10, y: 0, w: 2, h: 40 }, 0x000000ff)
+    r.fill_rect(PxRect { x: 0, y: 30, w: 50, h: 1 }, 0x000000ff)
+    let g = gap_at(r, 20, 10, 8)
+    assert g == Gap { left: 8, right: 29, up: 10, down: 19 }
+    assert g.width() == 38 && g.height() == 30
+}
+
+test "small colour noise is not an edge" {
+    let r = Raster.filled(9, 1, 0xf0f0f0ff)
+    r.set(5, 0, 0xf4f1f0ff)
+    assert gap_at(r, 4, 0, 8).width() == 9
+    assert gap_at(r, 4, 0, 2).width() == 5
+}
+
+test "colours read as hex" {
+    assert hex(0x1e90ffff) == "#1E90FF"
+    assert hex(0x000000ff) == "#000000"
+}
+
+test "the magnifier keeps the pointer's pixel in the middle" {
+    let r = test_card(20, 20)
+    let m = magnify(r, 0, 19, 3, 4)
+    assert m.w == 28 && m.at(13, 13) == r.at(0, 19)
+    assert m.at(0, 13) == 0x000000ff && m.at(13, 27) == 0x000000ff
+}

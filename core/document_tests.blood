@@ -1,0 +1,57 @@
+namespace kliq_core
+
+priv fn doc() -> Document { Document.new(test_card(64, 48)) }
+
+priv fn line(x: f32) -> Mark { Mark { shape: .Line { from: Pos.new(x, 0.0), to: Pos.new(x, 9.0) } } }
+
+test "undo and redo walk through marks and crops" {
+    let d = doc()
+    d.add(line(1.0))
+    d.crop_to(PxRect { x: 4, y: 4, w: 20, h: 10 })
+    d.add(line(2.0))
+    assert d.marks.len() == 2
+    d.undo()
+    d.undo()
+    assert d.marks.len() == 1 && d.crop == d.image.bounds()
+    d.redo()
+    assert d.crop == PxRect { x: 4, y: 4, w: 20, h: 10 }
+    d.redo()
+    assert d.marks.len() == 2 && !d.can_redo()
+}
+
+test "a new edit forgets what was undone" {
+    let d = doc()
+    d.add(line(1.0))
+    d.undo()
+    d.add(line(2.0))
+    assert !d.can_redo() && d.marks.len() == 1
+}
+
+test "undo with nothing to undo is harmless" {
+    let d = doc()
+    d.undo()
+    d.redo()
+    assert !d.can_undo() && !d.can_redo()
+}
+
+test "editing never touches the original" {
+    let d = doc()
+    d.add(Mark { shape: .Pixelate { at: PxRect { x: 0, y: 0, w: 30, h: 30 } } })
+    d.add(Mark { shape: .Blur { at: PxRect { x: 30, y: 10, w: 30, h: 30 } } })
+    let b = d.base()
+    assert d.image == test_card(64, 48)
+    assert b.at(5, 5) != d.image.at(5, 5) && b.at(45, 25) != d.image.at(45, 25)
+    assert b.at(63, 47) == d.image.at(63, 47)
+}
+
+test "an empty or full crop is not an edit" {
+    let d = doc()
+    d.crop_to(PxRect { x: 3, y: 3, w: 0, h: 9 })
+    d.crop_to(PxRect { x: 0, y: 0, w: 900, h: 900 })
+    assert !d.can_undo()
+}
+
+test "an arrow head is symmetric about its shaft" {
+    let (a, b) = arrow_head(Pos.new(0.0, 0.0), Pos.new(100.0, 0.0), 20.0)
+    assert a.x == 80.0 && b.x == 80.0 && a.y == 0.0 - b.y
+}

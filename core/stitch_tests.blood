@@ -1,0 +1,70 @@
+namespace kliq_core
+
+/// A page of `rows` text-like lines, each with its own pattern.
+priv fn page(w: u64, h: u64) -> Raster {
+    let r = Raster.filled(w, h, 0xffffffff)
+    for y in 0..h {
+        // Every third stretch is blank, like the space between paragraphs.
+        if (y / 12) % 3 == 2 { continue }
+        for x in 0..w {
+            if ((x * 31 + y * 17 + (y * y) % 97) % 11) < 4 { r.set(x, y, 0x202020ff) }
+        }
+    }
+    r
+}
+
+priv fn view(src: Raster, y: u64, h: u64) -> Raster { src.crop(PxRect { x: 0, y, w: src.w, h }) }
+
+/// A view with a fixed header and footer over the page.
+priv fn framed(src: Raster, y: u64) -> Raster {
+    let f = view(src, y, 150)
+    f.fill_rect(PxRect { x: 0, y: 0, w: 40, h: 20 }, 0x3366ccff)
+    f.fill_rect(PxRect { x: 0, y: 138, w: 40, h: 12 }, 0xcc6633ff)
+    f
+}
+
+test "overlapping frames rebuild the page exactly" {
+    let src = page(40, 700)
+    let s = Stitcher.new(view(src, 0, 120))
+    let y: u64 = 0
+    for step in [30u64, 1, 57, 80, 12, 44, 3, 70, 60, 75, 40, 48, 60] {
+        y += step
+        assert s.push(view(src, y, 120)) == .Added { rows: step }
+    }
+    assert s.picture == view(src, 0, y + 120)
+}
+
+test "sticky headers and footers appear once" {
+    let src = page(40, 500)
+    let s = Stitcher.new(framed(src, 0))
+    for y in [40u64, 90, 130, 200, 260] { assert !(s.push(framed(src, y)) is .Lost) }
+    assert s.picture.h == 260 + 150
+    let middle = PxRect { x: 0, y: 20, w: 40, h: 260 + 118 }
+    assert s.picture.crop(middle) == src.crop(middle)
+    assert s.picture.at(0, 0) == 0x3366ccff && s.picture.at(0, 409) == 0xcc6633ff
+}
+
+test "the same view twice adds nothing" {
+    let src = page(40, 300)
+    let s = Stitcher.new(view(src, 0, 120))
+    assert s.push(view(src, 0, 120)) is .Still
+    assert s.picture.h == 120
+}
+
+test "a jump past the overlap is reported, and scrolling back recovers" {
+    let src = page(40, 600)
+    let s = Stitcher.new(view(src, 0, 120))
+    assert s.push(view(src, 300, 120)) is .Lost
+    assert s.push(view(src, 50, 120)) == .Added { rows: 50 }
+    assert s.push(view(src, 20, 120)) is .Lost
+    assert s.push(view(src, 90, 120)) == .Added { rows: 40 }
+    assert s.picture == view(src, 0, 210)
+}
+
+test "a blinking caret does not break the match" {
+    let src = page(40, 400)
+    let s = Stitcher.new(view(src, 0, 120))
+    let next = view(src, 40, 120)
+    next.fill_rect(PxRect { x: 8, y: 30, w: 1, h: 5 }, 0xff0000ff)
+    assert s.push(move next) == .Added { rows: 40 }
+}

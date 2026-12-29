@@ -1,0 +1,98 @@
+/// Joins frames grabbed while the user scrolls down into one tall image.
+namespace kliq_core
+
+/// What one more frame did to the picture.
+@derive(Copy, Eq, Show)
+pub enum Joined {
+    /// Added this many rows at the bottom.
+    Added { rows: u64 }
+    /// The view had not moved.
+    Still
+    /// The frame doesn't overlap the last one that fitted: scrolled too far, or upward.
+    Lost
+}
+
+pub struct Stitcher {
+    pub picture: Raster
+    /// The last frame that fitted, and a fingerprint of each of its rows.
+    priv last: Raster
+    priv rows: Vec<u64>
+}
+
+/// Fewest rows with something in them that two frames must share.
+priv const MIN_EVIDENCE: u64 = 8
+
+/// Share of overlapping rows that must match, in percent. A blinking caret may spoil a few.
+priv const MIN_MATCH: u64 = 90
+
+pub fn Stitcher.new(move first: Raster) -> Stitcher {
+    let rows = fingerprints(first)
+    let last = Raster { w: first.w, h: first.h, rgba: first.rgba.clone() }
+    Stitcher { picture: move first, last: move last, rows: move rows }
+}
+
+@overflow(wrap)
+priv fn fingerprints(r: Raster) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity(r.h)
+    for y in 0..r.h {
+        let h: u64 = 0xcbf29ce484222325
+        for i in y * r.w * PX..(y + 1) * r.w * PX { h = (h ^ r.rgba[i].to_u64()) * 0x100000001b3 }
+        out.push(h)
+    }
+    out
+}
+
+/// Rows that stay put at the top, such as a sticky header.
+priv fn still_top(a: Vec<u64>, b: Vec<u64>) -> u64 {
+    let n: u64 = 0
+    while n < a.len() && a[n] == b[n] { n += 1 }
+    n
+}
+
+priv fn still_bottom(a: Vec<u64>, b: Vec<u64>) -> u64 {
+    let n: u64 = 0
+    while n < a.len() && a[a.len() - 1 - n] == b[a.len() - 1 - n] { n += 1 }
+    n
+}
+
+/// How far the content between `top` and `bottom` still rows moved up from `a` to `b`.
+/// The shift with the best match wins; between equals, the smallest, since frames come quickly.
+priv fn shift(a: Vec<u64>, b: Vec<u64>, top: u64, bottom: u64) -> Option<u64> {
+    let end = a.len() - bottom
+    let best: Option<u64> = .None
+    let best_match: u64 = MIN_MATCH - 1
+    for d in 1..end - top {
+        let same: u64 = 0
+        let evidence: u64 = 0
+        let total = end - d - top
+        for y in top..end - d {
+            if a[y + d] != b[y] { continue }
+            same += 1
+            // A row like its neighbour says nothing about position: blank space matches anywhere.
+            if y > top && b[y] != b[y - 1] { evidence += 1 }
+        }
+        let percent = same * 100 / total
+        if percent > best_match && evidence >= MIN_EVIDENCE {
+            best = .Some(d)
+            best_match = percent
+        }
+    }
+    best
+}
+
+pub fn Stitcher.push(mut s: Stitcher, move frame: Raster) -> Joined {
+    if frame.w != s.last.w || frame.h != s.last.h { return .Lost }
+    let rows = fingerprints(frame)
+    let top = still_top(s.rows, rows)
+    if top == frame.h { return .Still }
+    let bottom = still_bottom(s.rows, rows)
+    let .Some(d) = shift(s.rows, rows, top, bottom) else { return .Lost }
+    // Swap the old footer for the new rows with the footer under them.
+    let stride = frame.w * PX
+    s.picture.rgba.truncate((s.picture.h - bottom) * stride)
+    s.picture.rgba.push_bytes(frame.rgba.view_of()[(frame.h - bottom - d) * stride..])
+    s.picture.h += d
+    s.last = move frame
+    s.rows = move rows
+    .Added { rows: d }
+}
