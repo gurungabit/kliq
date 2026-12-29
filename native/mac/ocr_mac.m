@@ -363,7 +363,9 @@ static void show_next(void) {
     g_ticking = true;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
         g_ticking = false;
-        g_ticks++;
+        // During a dialog or an open menu the app can't have got to its events yet.
+        NSString *mode = CFBridgingRelease(CFRunLoopCopyCurrentMode(CFRunLoopGetMain()));
+        if (![mode isEqual:NSModalPanelRunLoopMode] && ![mode isEqual:NSEventTrackingRunLoopMode]) g_ticks++;
         show_next();
     });
 }
