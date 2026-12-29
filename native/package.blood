@@ -12,7 +12,7 @@ Package {
         macos: Link {
             c_sources: ["mac/capture_mac.m", "mac/system_mac.m", "mac/tray_mac.m", "mac/ocr_mac.m", "mac/record_mac.m", "mac/clip_mac.m", "mix.c", "gif.c"]
             c_flags: ["-std=c23", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-sign-compare"]
-            frameworks: ["AppKit", "ApplicationServices", "AVFoundation", "Carbon", "CoreGraphics", "CoreMedia", "CoreVideo", "Accelerate", "ScreenCaptureKit", "ServiceManagement", "UniformTypeIdentifiers", "Vision"]
+            frameworks: ["AppKit", "ApplicationServices", "AVFoundation", "Carbon", "CoreGraphics", "CoreMedia", "CoreVideo", "Accelerate", "ScreenCaptureKit", "ServiceManagement", "UniformTypeIdentifiers", "VideoToolbox", "Vision"]
         }
         linux: Link {
             c_sources: ["linux/capture_linux.c", "linux/system_linux.c", "linux/bus_linux.c", "linux/record_linux.c", "linux/clip_linux.c", "gif.c"]
