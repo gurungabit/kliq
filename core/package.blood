@@ -1,0 +1,5 @@
+/// Pure logic with no OS calls: geometry, pixels, documents, stitching, colour and settings.
+Package {
+    name: "kliq_core"
+    caps: []
+}

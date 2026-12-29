@@ -1,0 +1,118 @@
+/// Kliq's program: opens the hidden overlays, listens for hotkeys and runs the window loop.
+namespace kliq
+
+/// The colour of selections and active controls.
+pub const ACCENT: ui.Color = ui.Color.srgb(10, 132, 255, 1.0)
+
+/// Names each window for the window loop.
+@derive(Copy, Eq, Show)
+pub enum Win { Overlay { pane: u32 } }
+
+@derive(Copy, Eq)
+pub enum Msg {
+    Wake
+    Press { pane: u64, p: kliq_core.Pos }
+    Point { pane: u64, p: kliq_core.Pos }
+    Release { p: kliq_core.Pos }
+    CloseOverlay
+}
+
+pub struct App {
+    pub displays: Vec<kliq_native.Display>
+    pub overlay: Overlay = Overlay.closed()
+    pub picked: Option<Picked> = .None
+    pub wake_fd: Option<i32> = .None
+    pub log: Vec<str> = []
+}
+
+pub fn overlay_title(pane: u64) -> str { "Kliq overlay ${pane}" }
+
+pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
+    for i in 0..s.displays.len() {
+        let d = s.displays[i]
+        sh.window_with(.Overlay { pane: i.to_u32() }, overlay_title(i), ui.app.WindowSpec {
+            kind: .FloatingPanel {
+                size: ui.Size { w: d.w, h: d.h }
+                origin: .Some(ui.app.Point.new(d.panel_x, d.panel_y))
+                visible: s.overlay.is_open()
+            }
+            motion: .Instant
+        })
+    }
+    if s.wake_fd is .Some(fd) { sh.fd(fd, .Wake) }
+}
+
+pub fn draw(w: Win, s: App, mut v: ui.View<Msg>) {
+    match w {
+        .Overlay { pane } => draw_overlay(s.overlay, pane.to_u64(), mut v)
+    }
+}
+
+pub fn update(mut s: App, move m: Msg) {
+    match m {
+        .Wake => {}
+        .Press { pane, p } => s.overlay.press(pane, p)
+        .Point { pane, p } => s.overlay.move_to(pane, p)
+        .Release { p } => s.picked = s.overlay.release(p)
+        .CloseOverlay => s.overlay = Overlay.closed()
+    }
+}
+
+/// Freezes every display and opens the overlay on it.
+priv fn open_overlay(mut s: App, mut r: ui.app.Runner<Win, Msg>, purpose: Purpose) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop } fails { kliq_native.CaptureError } {
+    let t0 = kliq_native.Desktop.now_ns()
+    let shots = kliq_native.Capture.freeze()?
+    let t1 = kliq_native.Desktop.now_ns()
+    let o = Overlay { purpose, panes: [], windows: kliq_native.Capture.windows() }
+    for shot in move shots {
+        let kliq_native.Shot { display, image } = move shot
+        let pane = o.panes.len()
+        let texture = ui.ImageId.none()
+        let _ = r.with_window(.Overlay { pane: pane.to_u32() }) { mut w =>
+            texture = w.upload_image(image.rgba, image.w, image.h)
+        }
+        o.panes.push(Pane { display, shot: move image, texture })
+    }
+    s.overlay = move o
+    let t2 = kliq_native.Desktop.now_ns()
+    s.log.push("capture ${(t1 - t0) / 1000} us, upload ${(t2 - t1) / 1000} us")
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Clock } {
+    let args = std.os.args()
+    provide { ui.WindowHost, kliq_native.Sys, kliq_native.Desktop.Live, kliq_native.Capture.Demo } {
+        let _ = kliq_native.Desktop.start()
+        let s = App { displays: kliq_native.Capture.displays(), wake_fd: kliq_native.Desktop.wake_fd() }
+        let r = ui.app.Runner.open<Win, Msg>()
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+        r.wake_now()
+        let turns: u64 = 0
+        let rounds: u64 = 0
+        let t0: u64 = 0
+        let shown = false
+        while r.next(mut s, shell, draw, { mut s, move m, mut _cmds => update(mut s, move m) }) {
+            kliq_native.Desktop.wake_drain()
+            turns += 1
+            if shown {
+                let t = kliq_native.Desktop.now_ns()
+                std.sys.Stdio.eprintln("shown after ${(t - t0) / 1000} us; ${s.log.pop() ?? ""}")
+                std.time.sleep(std.time.millis(150))
+                s.overlay = Overlay.closed()
+                shown = false
+                rounds += 1
+                if rounds == 10 { break }
+                r.wake_now()
+                continue
+            }
+            if turns > 3 && !s.overlay.is_open() {
+                t0 = kliq_native.Desktop.now_ns()
+                let _ = try open_overlay(mut s, mut r, .Shot)
+                for i in 0..s.displays.len() { let _ = kliq_native.Desktop.raise_overlay(overlay_title(i)) }
+                shown = true
+            }
+            r.wake_now()
+        }
+        0
+    }
+}

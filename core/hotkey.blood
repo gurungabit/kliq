@@ -1,0 +1,91 @@
+/// Key combinations: how settings store them and how the screen shows them.
+namespace kliq_core
+
+pub const MOD_CMD: u32 = 1
+pub const MOD_SHIFT: u32 = 2
+pub const MOD_ALT: u32 = 4
+pub const MOD_CTRL: u32 = 8
+
+/// Function keys are `FN_BASE + n`; letters and digits are their capital ASCII code.
+pub const FN_BASE: u32 = 0x100
+
+/// A global key combination. `key` zero means none is set.
+@derive(Copy, Eq, Show, Hash)
+pub struct Hotkey {
+    pub key: u32
+    pub mods: u32
+}
+
+pub fn Hotkey.none() -> Hotkey { Hotkey { key: 0, mods: 0 } }
+
+pub fn Hotkey.is_none(h: Hotkey) -> bool { h.key == 0 }
+
+/// Whether the system can take `h` without swallowing ordinary typing.
+pub fn Hotkey.is_safe(h: Hotkey) -> bool {
+    h.key > FN_BASE || (is_plain_key(h.key) && (h.mods & (MOD_CMD | MOD_ALT | MOD_CTRL)) != 0)
+}
+
+priv fn is_plain_key(key: u32) -> bool { (key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9') }
+
+/// The text form used in the settings file, such as `cmd+shift+2` or `f6`.
+pub fn Hotkey.to_text(h: Hotkey) -> str {
+    if h.is_none() { return "" }
+    let out = ""
+    if (h.mods & MOD_CTRL) != 0 { out.push("ctrl+") }
+    if (h.mods & MOD_ALT) != 0 { out.push("alt+") }
+    if (h.mods & MOD_SHIFT) != 0 { out.push("shift+") }
+    if (h.mods & MOD_CMD) != 0 { out.push("cmd+") }
+    out.push(key_name(h.key, false))
+    out
+}
+
+/// How the app shows it, such as `⇧⌘2`. Off macOS the names are written out.
+pub fn Hotkey.label(h: Hotkey, mac: bool) -> str {
+    if h.is_none() { return "Not set" }
+    let out = ""
+    if (h.mods & MOD_CTRL) != 0 { out.push(if mac { "⌃" } else { "Ctrl+" }) }
+    if (h.mods & MOD_ALT) != 0 { out.push(if mac { "⌥" } else { "Alt+" }) }
+    if (h.mods & MOD_SHIFT) != 0 { out.push(if mac { "⇧" } else { "Shift+" }) }
+    if (h.mods & MOD_CMD) != 0 { out.push(if mac { "⌘" } else { "Win+" }) }
+    out.push(key_name(h.key, true))
+    out
+}
+
+priv fn key_name(key: u32, upper: bool) -> str {
+    if key > FN_BASE { return if upper { "F${key - FN_BASE}" } else { "f${key - FN_BASE}" } }
+    let c = if !upper && key >= 'A' && key <= 'Z' { key + 32 } else { key }
+    let bytes: Vec<u8> = [c.to_u8()]
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// Reads `to_text`'s form; `None` for anything else.
+pub fn Hotkey.parse(text: str) -> Option<Hotkey> {
+    if text.is_empty() { return .Some(Hotkey.none()) }
+    let mods: u32 = 0
+    let key: u32 = 0
+    for part in text.split("+") {
+        if key != 0 { return .None }
+        match part {
+            "cmd" => mods |= MOD_CMD
+            "shift" => mods |= MOD_SHIFT
+            "alt" => mods |= MOD_ALT
+            "ctrl" => mods |= MOD_CTRL
+            _ => {
+                key = parse_key(part)
+                if key == 0 { return .None }
+            }
+        }
+    }
+    if key == 0 { .None } else { .Some(Hotkey { key, mods }) }
+}
+
+priv fn parse_key(part: str) -> u32 {
+    if part.len() == 1 {
+        let c = part.byte(0).to_u32()
+        let up = if c >= 'a' && c <= 'z' { c - 32 } else { c }
+        return if is_plain_key(up) { up } else { 0 }
+    }
+    if !part.starts_with("f") { return 0 }
+    let n = std.num.parse_u64(part[1..]) ?? 0
+    if n >= 1 && n <= 20 { FN_BASE + n.to_u32() } else { 0 }
+}

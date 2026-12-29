@@ -1,0 +1,233 @@
+// Events, hotkeys, clipboard, dialogs, folders and login item.
+#import "kliq_mac.h"
+#import <Carbon/Carbon.h>
+#import <ServiceManagement/ServiceManagement.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <time.h>
+#include <unistd.h>
+
+#define QUEUE_CAP 64u
+static KliqEvent g_queue[QUEUE_CAP];
+static uint32_t g_head, g_count;
+static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_pipe[2] = { -1, -1 };
+
+uint64_t kliq_now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
+void kliq_mac_push(uint32_t kind, uint32_t id, uint64_t t_ns) {
+    pthread_mutex_lock(&g_mu);
+    if (g_count < QUEUE_CAP) {
+        g_queue[(g_head + g_count) % QUEUE_CAP] = (KliqEvent){ .kind = kind, .id = id, .t_ns = t_ns };
+        g_count++;
+    }
+    pthread_mutex_unlock(&g_mu);
+    if (g_pipe[1] >= 0) (void)!write(g_pipe[1], "k", 1);
+}
+
+uint32_t kliq_next_event(KliqEvent *out) {
+    pthread_mutex_lock(&g_mu);
+    bool got = g_count > 0 && out;
+    if (got) {
+        *out = g_queue[g_head];
+        g_head = (g_head + 1) % QUEUE_CAP;
+        g_count--;
+    }
+    pthread_mutex_unlock(&g_mu);
+    return got ? 1u : 0u;
+}
+
+int32_t kliq_wake_fd(void) { return g_pipe[0]; }
+void kliq_wake_drain(void) {
+    char buf[64];
+    while (g_pipe[0] >= 0 && read(g_pipe[0], buf, sizeof buf) > 0) {}
+}
+
+int32_t kliq_start(void) {
+    if (g_pipe[0] >= 0) return KLIQ_OK;
+    if (pipe(g_pipe) != 0) return KLIQ_ERR_FAILED;
+    for (int i = 0; i < 2; i++) {
+        fcntl(g_pipe[i], F_SETFL, O_NONBLOCK);
+        fcntl(g_pipe[i], F_SETFD, FD_CLOEXEC);
+    }
+    [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification
+        object:nil queue:nil usingBlock:^(NSNotification *note) {
+            (void)note;
+            kliq_mac_push(KLIQ_EVENT_DISPLAYS, 0, kliq_now_ns());
+        }];
+    return KLIQ_OK;
+}
+
+size_t kliq_mac_copy_text(NSString *s, uint8_t *out, size_t cap) {
+    NSData *d = [s dataUsingEncoding:NSUTF8StringEncoding allowLossyConversion:YES];
+    if (out && d.length > 0 && d.length <= cap) memcpy(out, d.bytes, d.length);
+    return d.length;
+}
+
+NSString *kliq_mac_text(const uint8_t *bytes, size_t len) {
+    if (!bytes || len == 0) return @"";
+    return [[NSString alloc] initWithBytes:bytes length:len encoding:NSUTF8StringEncoding] ?: @"";
+}
+
+// Hotkeys
+
+#define MAX_HOTKEYS 32u
+static EventHotKeyRef g_hotkeys[MAX_HOTKEYS];
+static const OSType HOTKEY_SIGNATURE = 'KLIQ';
+
+uint32_t kliq_mac_key_code(uint32_t key) {
+    static const uint32_t fkeys[] = {
+        kVK_F1, kVK_F2, kVK_F3, kVK_F4, kVK_F5, kVK_F6, kVK_F7, kVK_F8, kVK_F9, kVK_F10,
+        kVK_F11, kVK_F12, kVK_F13, kVK_F14, kVK_F15, kVK_F16, kVK_F17, kVK_F18, kVK_F19, kVK_F20,
+    };
+    if (key > 0x100u && key <= 0x100u + 20u) return fkeys[key - 0x101u];
+    TISInputSourceRef src = TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+    CFDataRef data = src ? TISGetInputSourceProperty(src, kTISPropertyUnicodeKeyLayoutData) : NULL;
+    uint32_t found = UINT32_MAX;
+    for (uint16_t code = 0; data && code < 127 && found == UINT32_MAX; code++) {
+        // The keypad types digits too; hotkeys mean the main row.
+        if (code >= kVK_ANSI_KeypadDecimal && code <= kVK_ANSI_Keypad9) continue;
+        UInt32 dead = 0;
+        UniChar chars[4];
+        UniCharCount n = 0;
+        if (UCKeyTranslate((const UCKeyboardLayout *)CFDataGetBytePtr(data), code, kUCKeyActionDown, 0,
+                LMGetKbdType(), kUCKeyTranslateNoDeadKeysMask, &dead, 4, &n, chars) != noErr || n != 1) continue;
+        uint32_t c = chars[0];
+        if (c >= 'a' && c <= 'z') c -= 32;
+        if (c == key) found = code;
+    }
+    if (src) CFRelease(src);
+    return found;
+}
+
+static OSStatus on_hotkey(EventHandlerCallRef next, EventRef ev, void *ctx) {
+    (void)next;
+    (void)ctx;
+    EventHotKeyID hk = { 0 };
+    if (GetEventParameter(ev, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof hk, NULL, &hk) != noErr
+        || hk.signature != HOTKEY_SIGNATURE) return eventNotHandledErr;
+    // The event carries the moment the key went down, which is when the wait starts for the user.
+    kliq_mac_push(KLIQ_EVENT_HOTKEY, hk.id, (uint64_t)(GetEventTime(ev) * 1e9));
+    return noErr;
+}
+
+void kliq_hotkey_clear(uint32_t id) {
+    if (id >= MAX_HOTKEYS || !g_hotkeys[id]) return;
+    UnregisterEventHotKey(g_hotkeys[id]);
+    g_hotkeys[id] = NULL;
+}
+
+uint32_t kliq_hotkey_set(uint32_t id, uint32_t key, uint32_t mods) {
+    static bool installed;
+    if (id >= MAX_HOTKEYS) return 0;
+    kliq_hotkey_clear(id);
+    uint32_t code = kliq_mac_key_code(key);
+    if (code == UINT32_MAX) return 0;
+    if (!installed) {
+        EventTypeSpec spec = { kEventClassKeyboard, kEventHotKeyPressed };
+        if (InstallApplicationEventHandler(on_hotkey, 1, &spec, NULL, NULL) != noErr) return 0;
+        installed = true;
+    }
+    UInt32 carbon = 0;
+    if (mods & KLIQ_MOD_CMD) carbon |= cmdKey;
+    if (mods & KLIQ_MOD_SHIFT) carbon |= shiftKey;
+    if (mods & KLIQ_MOD_ALT) carbon |= optionKey;
+    if (mods & KLIQ_MOD_CTRL) carbon |= controlKey;
+    EventHotKeyID hk = { HOTKEY_SIGNATURE, id };
+    return RegisterEventHotKey(code, carbon, hk, GetApplicationEventTarget(), 0, &g_hotkeys[id]) == noErr;
+}
+
+// Clipboard and files
+
+uint32_t kliq_clipboard_png(const uint8_t *png, size_t len) {
+    @autoreleasepool {
+        if (!png || len == 0) return 0;
+        NSPasteboard *board = NSPasteboard.generalPasteboard;
+        [board clearContents];
+        return [board setData:[NSData dataWithBytes:png length:len] forType:NSPasteboardTypePNG] ? 1u : 0u;
+    }
+}
+
+uint32_t kliq_clipboard_text(const uint8_t *text, size_t len) {
+    @autoreleasepool {
+        NSPasteboard *board = NSPasteboard.generalPasteboard;
+        [board clearContents];
+        return [board setString:kliq_mac_text(text, len) forType:NSPasteboardTypeString] ? 1u : 0u;
+    }
+}
+
+void kliq_app_activate(void) { [NSApp activateIgnoringOtherApps:YES]; }
+
+size_t kliq_save_dialog(const uint8_t *name, size_t name_len, const uint8_t *dir, size_t dir_len, uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        NSSavePanel *panel = [NSSavePanel savePanel];
+        panel.nameFieldStringValue = kliq_mac_text(name, name_len);
+        panel.allowedContentTypes = @[ UTTypePNG, UTTypeJPEG ];
+        panel.canCreateDirectories = YES;
+        if (dir_len > 0) panel.directoryURL = [NSURL fileURLWithPath:kliq_mac_text(dir, dir_len) isDirectory:YES];
+        kliq_app_activate();
+        return [panel runModal] == NSModalResponseOK ? kliq_mac_copy_text(panel.URL.path, out, cap) : 0;
+    }
+}
+
+size_t kliq_folder_dialog(const uint8_t *dir, size_t dir_len, uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseDirectories = YES;
+        panel.canChooseFiles = NO;
+        panel.canCreateDirectories = YES;
+        panel.prompt = @"Choose";
+        if (dir_len > 0) panel.directoryURL = [NSURL fileURLWithPath:kliq_mac_text(dir, dir_len) isDirectory:YES];
+        kliq_app_activate();
+        return [panel runModal] == NSModalResponseOK ? kliq_mac_copy_text(panel.URL.path, out, cap) : 0;
+    }
+}
+
+void kliq_reveal(const uint8_t *path, size_t len) {
+    @autoreleasepool {
+        [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:@[ [NSURL fileURLWithPath:kliq_mac_text(path, len)] ]];
+    }
+}
+
+static size_t folder(NSSearchPathDirectory which, NSString *child, uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        NSString *base = NSSearchPathForDirectoriesInDomains(which, NSUserDomainMask, YES).firstObject;
+        return kliq_mac_copy_text([base stringByAppendingPathComponent:child], out, cap);
+    }
+}
+size_t kliq_config_dir(uint8_t *out, size_t cap) { return folder(NSApplicationSupportDirectory, @"Kliq", out, cap); }
+size_t kliq_pictures_dir(uint8_t *out, size_t cap) { return folder(NSPicturesDirectory, @"Kliq", out, cap); }
+
+size_t kliq_file_stamp(uint8_t *out, size_t cap) {
+    char buf[64];
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    size_t n = strftime(buf, sizeof buf, "%Y-%m-%d at %H.%M.%S", &tm);
+    if (out && n <= cap) memcpy(out, buf, n);
+    return n;
+}
+
+uint32_t kliq_login_item(void) { return SMAppService.mainAppService.status == SMAppServiceStatusEnabled; }
+uint32_t kliq_login_item_set(uint32_t on) {
+    @autoreleasepool {
+        SMAppService *app = SMAppService.mainAppService;
+        NSError *err = nil;
+        return (on ? [app registerAndReturnError:&err] : [app unregisterAndReturnError:&err]) ? 1u : 0u;
+    }
+}
+
+uint32_t kliq_window_overlay(const uint8_t *title, size_t len) {
+    @autoreleasepool {
+        NSString *want = kliq_mac_text(title, len);
+        for (NSWindow *w in NSApp.windows) {
+            if (![w.title isEqualToString:want]) continue;
+            w.level = NSScreenSaverWindowLevel;
+            w.hasShadow = NO;
+            w.animationBehavior = NSWindowAnimationBehaviorNone;
+            return 1;
+        }
+        return 0;
+    }
+}

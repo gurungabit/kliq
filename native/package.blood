@@ -1,0 +1,15 @@
+/// The operating system behind one small C interface (`kliq_native.h`), wrapped as Blood services.
+Package {
+    name: "kliq_native"
+    caps: []
+    deps: [Dep { name: "kliq_core" }]
+    ffi: Ffi {
+        symbols: ["kliq_*"]
+        common: Link { include_dirs: ["."] }
+        macos: Link {
+            c_sources: ["mac/capture_mac.m", "mac/system_mac.m", "mac/tray_mac.m", "mac/ocr_mac.m"]
+            c_flags: ["-std=c23", "-fobjc-arc", "-O2", "-Wall", "-Wextra", "-Werror"]
+            frameworks: ["AppKit", "Carbon", "CoreGraphics", "CoreMedia", "CoreVideo", "Accelerate", "ScreenCaptureKit", "ServiceManagement", "UniformTypeIdentifiers", "Vision"]
+        }
+    }
+}

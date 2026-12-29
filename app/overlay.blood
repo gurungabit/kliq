@@ -1,0 +1,219 @@
+/// The full-screen overlay: what the user is picking, and how it looks. No OS calls here.
+namespace kliq
+
+/// What a finished selection is for.
+@derive(Copy, Eq, Show)
+pub enum Purpose {
+    /// Drag an area, or click a window.
+    Shot
+    /// Click a window.
+    Window
+    /// Read the text and QR codes in an area.
+    Text
+    /// Mark the area a scrolling capture will watch.
+    Scroll
+    /// Measure gaps and pick colours.
+    Measure
+}
+
+/// One display as the overlay sees it.
+pub struct Pane {
+    pub display: kliq_native.Display
+    pub shot: kliq_core.Raster
+    /// The uploaded screenshot in that pane's window.
+    pub texture: ui.ImageId = ui.ImageId.none()
+    /// Magnified pixels around the pointer, uploaded again as it moves.
+    pub loupe: ui.ImageId = ui.ImageId.none()
+}
+
+/// A drag on one pane, in that display's points.
+@derive(Copy, Eq)
+pub struct Drag {
+    pub pane: u64
+    pub from: kliq_core.Pos
+    pub to: kliq_core.Pos
+}
+
+pub struct Overlay {
+    pub purpose: Purpose
+    pub panes: Vec<Pane>
+    pub windows: Vec<kliq_native.DesktopWindow>
+    /// The pane and position of the pointer.
+    pub pointer: Option<(u64, kliq_core.Pos)> = .None
+    pub drag: Option<Drag> = .None
+}
+
+pub fn Overlay.closed() -> Overlay { Overlay { purpose: .Shot, panes: [], windows: [] } }
+
+pub fn Overlay.is_open(o: Overlay) -> bool { !o.panes.is_empty() }
+
+/// What the user picked.
+@derive(Copy, Eq, Show)
+pub enum Picked {
+    Area { pane: u64, at: kliq_core.PxRect }
+    Window { pane: u64, id: u64, at: kliq_core.PxRect }
+    Point { pane: u64, x: u64, y: u64 }
+}
+
+/// Drags shorter than this many points count as a click.
+pub const CLICK_SLOP: f32 = 4.0
+
+/// The topmost window under `p` on `pane`, cut to the display, in that display's points.
+pub fn Overlay.window_at(o: Overlay, pane: u64, p: kliq_core.Pos) -> Option<(u64, kliq_core.Area)> {
+    let d = o.panes[pane].display
+    let whole = kliq_core.Area { x: 0.0, y: 0.0, w: d.w, h: d.h }
+    for w in o.windows {
+        let a = kliq_core.Area { x: w.x - d.x, y: w.y - d.y, w: w.w, h: w.h }
+        if a.contains(p) { return .Some((w.id, a.clipped(whole))) }
+    }
+    .None
+}
+
+/// The area being dragged on `pane`, once it's more than a click.
+pub fn Overlay.dragged(o: Overlay, pane: u64) -> Option<kliq_core.Area> {
+    let .Some(g) = o.drag else { return .None }
+    if g.pane != pane || g.from.dist(g.to) < CLICK_SLOP || !o.takes_areas() { return .None }
+    let d = o.panes[pane].display
+    let a = kliq_core.Area.between(g.from, g.to)
+    .Some(a.clipped(kliq_core.Area { x: 0.0, y: 0.0, w: d.w, h: d.h }))
+}
+
+priv fn Overlay.takes_areas(o: Overlay) -> bool { !(o.purpose is .Window) }
+
+priv fn Overlay.takes_windows(o: Overlay) -> bool { o.purpose is .Shot || o.purpose is .Window }
+
+/// The area to leave bright on `pane`: the drag, or the window a click would take.
+pub fn Overlay.bright(o: Overlay, pane: u64) -> Option<kliq_core.Area> {
+    if o.dragged(pane) is .Some(a) { return .Some(a) }
+    if !o.takes_windows() { return .None }
+    let .Some((at, p)) = o.pointer else { return .None }
+    if at != pane { return .None }
+    match o.window_at(pane, p) {
+        .Some((_, a)) => .Some(a)
+        .None => .None
+    }
+}
+
+pub fn Overlay.move_to(mut o: Overlay, pane: u64, p: kliq_core.Pos) {
+    // A drag belongs to the display it started on, even when the pointer leaves it.
+    let at = match o.drag {
+        .Some(g) => g.pane
+        .None => pane
+    }
+    o.pointer = .Some((at, p))
+    if o.drag is .Some(g) { o.drag = .Some(Drag { to: p, ..g }) }
+}
+
+pub fn Overlay.press(mut o: Overlay, pane: u64, p: kliq_core.Pos) {
+    o.pointer = .Some((pane, p))
+    o.drag = .Some(Drag { pane, from: p, to: p })
+}
+
+/// Ends the drag. `None` means nothing was picked and the overlay stays.
+pub fn Overlay.release(mut o: Overlay, p: kliq_core.Pos) -> Option<Picked> {
+    let .Some(g) = o.drag else { return .None }
+    o.move_to(g.pane, p)
+    let d = o.panes[g.pane].display
+    let shot_w = o.panes[g.pane].shot.w
+    let shot_h = o.panes[g.pane].shot.h
+    let area = o.dragged(g.pane)
+    o.drag = .None
+    if area is .Some(a) {
+        let at = kliq_core.to_pixels(a, d.scale, shot_w, shot_h)
+        return if at.is_empty() { .None } else { .Some(.Area { pane: g.pane, at }) }
+    }
+    if o.purpose is .Measure {
+        let x = std.num.min((kliq_core.max_f(p.x, 0.0) * d.scale).to_u64(), shot_w - 1)
+        let y = std.num.min((kliq_core.max_f(p.y, 0.0) * d.scale).to_u64(), shot_h - 1)
+        return .Some(.Point { pane: g.pane, x, y })
+    }
+    if !o.takes_windows() { return .None }
+    let .Some((id, a)) = o.window_at(g.pane, p) else { return .None }
+    .Some(.Window { pane: g.pane, id, at: kliq_core.to_pixels(a, d.scale, shot_w, shot_h) })
+}
+
+/// The hint shown before the drag starts.
+priv fn Purpose.hint(p: Purpose) -> str {
+    match p {
+        .Shot => "Drag an area or click a window"
+        .Window => "Click a window"
+        .Text => "Drag over text or a QR code"
+        .Scroll => "Drag over the part that scrolls"
+        .Measure => "Click to copy a color, drag to measure"
+    }
+}
+
+priv const DIM: f32 = 0.42
+
+pub fn draw_overlay(o: Overlay, pane: u64, mut v: ui.View<Msg>) {
+    if pane >= o.panes.len() { return }
+    let d = o.panes[pane].display
+    v.stack("overlay", ui.Box { h: .Fill, style: v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 1.0)) }) }) { mut v =>
+        v.image("shot", ui.Size { w: d.w, h: d.h }, o.panes[pane].texture)
+        let whole = kliq_core.Area { x: 0.0, y: 0.0, w: d.w, h: d.h }
+        let bright = o.bright(pane)
+        let hole = bright ?? kliq_core.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        // Four bands around the bright area, so its pixels are never drawn over.
+        let shade = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, DIM)) })
+        if bright is .Some(_) {
+            patch(mut v, "above", kliq_core.Area { h: hole.y, ..whole }, shade)
+            patch(mut v, "below", kliq_core.Area { y: hole.bottom(), h: d.h - hole.bottom(), ..whole }, shade)
+            patch(mut v, "left", kliq_core.Area { x: 0.0, y: hole.y, w: hole.x, h: hole.h }, shade)
+            patch(mut v, "right", kliq_core.Area { x: hole.right(), y: hole.y, w: d.w - hole.right(), h: hole.h }, shade)
+            let edge = v.style(ui.Style { border_w: 1.0, border: .Some(ACCENT) })
+            patch(mut v, "edge", hole.grown(1.0), edge)
+        } else {
+            patch(mut v, "all", whole, shade)
+        }
+        if o.dragged(pane) is .Some(a) {
+            let px = kliq_core.to_pixels(a, d.scale, o.panes[pane].shot.w, o.panes[pane].shot.h)
+            size_tag(mut v, a, d, "${px.w} × ${px.h}")
+        } else if o.drag is .None && o.pointer is .Some((at, _)) && at == pane {
+            hint_tag(mut v, d, o.purpose.hint())
+        }
+    }
+    v.on_input_masked(ui.InputMask.empty().with(.Down).with(.Move).with(.Up).with(.Cancel)) { move e =>
+        let p = kliq_core.Pos.new(e.x, e.y)
+        match e.kind {
+            .Down { button, .. } => .Send(if button is .Left { .Press { pane, p } } else { .CloseOverlay })
+            .Move => .Send(.Point { pane, p })
+            .Up { .. } => .Send(.Release { p })
+            .Cancel => .Send(.CloseOverlay)
+            _ => .Pass
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .CloseOverlay)
+}
+
+/// A styled box at `a` inside the surrounding stack.
+pub fn patch<M>(mut v: ui.View<M>, key: str, a: kliq_core.Area, style: ui.StyleId) {
+    if a.w <= 0.0 || a.h <= 0.0 { return }
+    v.stack(key, ui.Box { pad: ui.Insets { left: a.x, top: a.y } }) { mut v =>
+        v.rect("box", ui.Box { w: .Fixed { pt: a.w }, h: .Fixed { pt: a.h }, style })
+    }
+}
+
+priv fn tag_style<M>(mut v: ui.View<M>) -> ui.StyleId {
+    v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(20, 20, 24, 0.92))
+        color: .Some(ui.Color.srgb(255, 255, 255, 1.0))
+        pad: ui.Insets.xy(8.0, 4.0)
+        radius: 6.0
+        font: ui.Font { size_pt: 12.0 }
+    })
+}
+
+/// The pixel size of the drag, below it when there is room and inside it otherwise.
+priv fn size_tag<M>(mut v: ui.View<M>, a: kliq_core.Area, d: kliq_native.Display, text: str) {
+    let y = if a.bottom() + 34.0 < d.h { a.bottom() + 8.0 } else { a.bottom() - 32.0 }
+    let x = kliq_core.clamp_f(a.x, 4.0, d.w - 110.0)
+    v.stack("size", ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.text("text", text, tag_style(mut v))
+    }
+}
+
+priv fn hint_tag<M>(mut v: ui.View<M>, d: kliq_native.Display, text: str) {
+    v.col("hint", ui.Box { align: .Center, pad: ui.Insets { top: d.h - 96.0 } }) { mut v =>
+        v.text("text", text, tag_style(mut v))
+    }
+}

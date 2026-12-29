@@ -1,0 +1,31 @@
+/// Draws a view with no window and reads the pixels back. Export and the headless checks use it.
+namespace kliq
+
+/// Why an off-screen drawing failed.
+@derive(Copy, Eq, Show)
+pub enum OffscreenError {
+    /// The GPU surface could not be opened, or the size is past `MAX_SIDE`.
+    NoSurface
+    /// Drawing finished without giving back a full image.
+    NoPixels
+}
+
+/// The renderer's limit for one surface or image, per side.
+pub const MAX_SIDE: u64 = 16384
+
+/// Draws `body` on a `w` by `h` pixel surface where one point is one pixel, and returns it.
+/// `body` gets the window first, to upload the images its drawing needs.
+@inline
+pub fn offscreen(w: u64, h: u64, body: |mut ui.Window, mut ui.Scene<Msg>| -> ()) -> kliq_core.Raster needs { ui.WindowHost } fails { OffscreenError } {
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE { fail .NoSurface }
+    let win = ui.Window.open(w.to_f32(), h.to_f32(), "", .Dark, .Headless { scale: .Scale1x })
+    if !win.is_open() { fail .NoSurface }
+    defer win.close()
+    let scene = ui.Scene.open<Msg>(64, w.to_f32(), h.to_f32())
+    scene.prefer(.Instant)
+    body(mut win, mut scene)
+    let out: Vec<u8> = Vec.filled(w * h * kliq_core.PX, 0u8)
+    if win.read_pixels(mut out) != out.len() { fail .NoPixels }
+    kliq_core.swap_red_blue(mut out)
+    kliq_core.Raster { w, h, rgba: move out }
+}

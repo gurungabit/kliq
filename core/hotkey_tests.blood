@@ -1,0 +1,28 @@
+namespace kliq_core
+
+test "hotkeys survive the settings file" {
+    for text in ["shift+cmd+2", "ctrl+alt+shift+cmd+a", "f6", "alt+f12", ""] {
+        let .Some(h) = Hotkey.parse(text) else { assert false; return }
+        assert h.to_text() == text
+    }
+}
+
+test "nonsense is not a hotkey" {
+    for text in ["cmd", "cmd+", "cmd+2+3", "f21", "f0", "cmd+é", "hyper+a"] {
+        assert Hotkey.parse(text) is .None
+    }
+}
+
+test "labels follow each platform" {
+    let h = Hotkey { key: '2', mods: MOD_CMD | MOD_SHIFT }
+    assert h.label(true) == "⇧⌘2"
+    assert Hotkey { key: 'A', mods: MOD_CTRL | MOD_SHIFT }.label(false) == "Ctrl+Shift+A"
+    assert Hotkey { key: FN_BASE + 6, mods: 0 }.label(true) == "F6"
+}
+
+test "a bare letter is not safe as a global hotkey" {
+    assert !Hotkey { key: 'A', mods: 0 }.is_safe()
+    assert !Hotkey { key: 'A', mods: MOD_SHIFT }.is_safe()
+    assert Hotkey { key: 'A', mods: MOD_CMD }.is_safe()
+    assert Hotkey { key: FN_BASE + 6, mods: 0 }.is_safe()
+}

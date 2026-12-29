@@ -1,0 +1,5 @@
+/// Kliq: a fast screenshot app. See PLAN.md for the architecture.
+Workspace {
+    members: ["core", "native", "app"]
+    toolchain: "0.0.26"
+}

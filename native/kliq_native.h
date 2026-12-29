@@ -1,0 +1,114 @@
+// Kliq's whole contract with the operating system. macOS, Windows and Linux each implement it.
+//
+// Rules that keep it portable:
+// - Pixels are tightly packed RGBA, 8 bits per channel, sRGB, straight alpha, top row first.
+// - Desktop coordinates are logical points with a top-left origin; `panel_x`/`panel_y` is the same
+//   corner in whatever coordinates the platform's window code expects.
+// - Strings are UTF-8 with an explicit length. Text results return the full length even when it
+//   does not fit, so the caller can retry with a larger buffer.
+// - Calls are made on the UI thread. Results that arrive later come through kliq_next_event.
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+
+typedef struct KliqDisplay {
+    uint32_t id;
+    uint32_t flags;
+    float x, y, w, h;
+    float panel_x, panel_y;
+    float scale;
+    uint32_t px_w, px_h;
+    uint32_t reserved;
+} KliqDisplay;
+#define KLIQ_DISPLAY_PRIMARY 1u
+#define KLIQ_DISPLAY_POINTER 2u
+
+typedef struct KliqWindow {
+    uint64_t id;
+    float x, y, w, h;
+} KliqWindow;
+
+typedef struct KliqFrame {
+    uint32_t display;
+    uint32_t px_w, px_h;
+    uint32_t reserved;
+} KliqFrame;
+
+typedef struct KliqEvent {
+    uint32_t kind;
+    uint32_t id;
+    uint64_t t_ns;
+} KliqEvent;
+#define KLIQ_EVENT_NONE 0u
+#define KLIQ_EVENT_HOTKEY 1u    // id: the id given to kliq_hotkey_set
+#define KLIQ_EVENT_MENU 2u      // id: the id given to kliq_tray_item
+#define KLIQ_EVENT_DISPLAYS 3u  // displays were added, removed or rearranged
+#define KLIQ_EVENT_OCR 4u       // id: the ticket kliq_ocr_start returned
+
+#define KLIQ_MOD_CMD 1u
+#define KLIQ_MOD_SHIFT 2u
+#define KLIQ_MOD_ALT 4u
+#define KLIQ_MOD_CTRL 8u
+
+// Errors from the capture calls.
+#define KLIQ_OK 0
+#define KLIQ_ERR_PERMISSION (-1)
+#define KLIQ_ERR_FAILED (-2)
+#define KLIQ_ERR_TIMEOUT (-3)
+#define KLIQ_ERR_UNSUPPORTED (-4)
+
+// Lifecycle and events
+int32_t kliq_start(void);
+uint32_t kliq_next_event(KliqEvent *out);
+int32_t kliq_wake_fd(void);  // readable when an event is queued; -1 where the UI loop wakes itself
+void kliq_wake_drain(void);
+uint64_t kliq_now_ns(void);  // the clock KliqEvent.t_ns uses
+
+// Displays and windows
+size_t kliq_displays(KliqDisplay *out, size_t cap);
+size_t kliq_windows(KliqWindow *out, size_t cap);  // front to back, on the current desktops
+
+// Permission to record the screen: 1 granted, 0 not granted
+uint32_t kliq_capture_allowed(void);
+void kliq_capture_request(void);
+void kliq_capture_open_settings(void);
+
+// Capture. kliq_capture freezes every display at once and returns the number of frames.
+int32_t kliq_capture(void);
+uint32_t kliq_frame_info(uint32_t index, KliqFrame *out);
+size_t kliq_frame_copy(uint32_t index, uint8_t *out, size_t cap);
+void kliq_frames_release(void);
+// One window without what covers it, into frame 0.
+int32_t kliq_capture_window(uint64_t id);
+// One area of a display in physical pixels, into `out`; used for scrolling capture.
+int32_t kliq_capture_area(uint32_t display, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *out, size_t cap);
+
+// Hotkeys. `key` is a platform-neutral code: 'A'..'Z', '0'..'9', or 0x100 + n for Fn.
+uint32_t kliq_hotkey_set(uint32_t id, uint32_t key, uint32_t mods);
+void kliq_hotkey_clear(uint32_t id);
+
+// Tray menu. An empty label is a separator.
+uint32_t kliq_tray_show(void);
+void kliq_tray_reset(void);
+void kliq_tray_item(uint32_t id, const uint8_t *label, size_t label_len, uint32_t key, uint32_t mods, uint32_t checked);
+
+// Clipboard, files and login
+uint32_t kliq_clipboard_png(const uint8_t *png, size_t len);
+uint32_t kliq_clipboard_text(const uint8_t *text, size_t len);
+// Shows the save dialog. Returns the chosen path's length, or 0 when cancelled.
+size_t kliq_save_dialog(const uint8_t *name, size_t name_len, const uint8_t *dir, size_t dir_len, uint8_t *out, size_t cap);
+size_t kliq_folder_dialog(const uint8_t *dir, size_t dir_len, uint8_t *out, size_t cap);
+void kliq_reveal(const uint8_t *path, size_t len);
+size_t kliq_config_dir(uint8_t *out, size_t cap);
+size_t kliq_pictures_dir(uint8_t *out, size_t cap);
+size_t kliq_file_stamp(uint8_t *out, size_t cap);  // local time as 2026-01-31 at 14.05.09
+uint32_t kliq_login_item(void);
+uint32_t kliq_login_item_set(uint32_t on);
+
+// Text recognition runs in the background; KLIQ_EVENT_OCR says when the text is ready.
+uint32_t kliq_ocr_start(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h);
+size_t kliq_ocr_text(uint8_t *out, size_t cap);
+
+// Window touches the UI toolkit has no call for. `title` names one of this app's windows.
+uint32_t kliq_window_overlay(const uint8_t *title, size_t len);
+void kliq_app_activate(void);

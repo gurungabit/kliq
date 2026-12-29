@@ -1,0 +1,103 @@
+/// Points, rectangles and the step from logical points to physical pixels.
+namespace kliq_core
+
+/// A whole-pixel rectangle. Empty when either side is zero.
+@derive(Copy, Eq, Show)
+pub struct PxRect {
+    pub x: u64
+    pub y: u64
+    pub w: u64
+    pub h: u64
+}
+
+/// A position in logical points, or in image pixels where a name says so.
+@derive(Copy, Eq, Show)
+pub struct Pos {
+    pub x: f32
+    pub y: f32
+}
+
+/// A rectangle in the same units as `Pos`, with `w` and `h` never negative.
+@derive(Copy, Eq, Show)
+pub struct Area {
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+pub fn PxRect.is_empty(r: PxRect) -> bool { r.w == 0 || r.h == 0 }
+
+pub fn Pos.new(x: f32, y: f32) -> Pos { Pos { x, y } }
+
+pub fn Pos.dist(a: Pos, b: Pos) -> f32 {
+    let dx = a.x - b.x
+    let dy = a.y - b.y
+    std.f32.sqrt(dx * dx + dy * dy)
+}
+
+/// The rectangle between two corners, whichever way the drag went.
+pub fn Area.between(a: Pos, b: Pos) -> Area {
+    let x = min_f(a.x, b.x)
+    let y = min_f(a.y, b.y)
+    Area { x, y, w: max_f(a.x, b.x) - x, h: max_f(a.y, b.y) - y }
+}
+
+pub fn Area.right(a: Area) -> f32 { a.x + a.w }
+
+pub fn Area.bottom(a: Area) -> f32 { a.y + a.h }
+
+pub fn Area.center(a: Area) -> Pos { Pos { x: a.x + a.w / 2.0, y: a.y + a.h / 2.0 } }
+
+pub fn Area.contains(a: Area, p: Pos) -> bool {
+    p.x >= a.x && p.y >= a.y && p.x < a.right() && p.y < a.bottom()
+}
+
+pub fn Area.moved(a: Area, dx: f32, dy: f32) -> Area { Area { x: a.x + dx, y: a.y + dy, ..a } }
+
+pub fn Area.grown(a: Area, by: f32) -> Area {
+    Area { x: a.x - by, y: a.y - by, w: max_f(a.w + by * 2.0, 0.0), h: max_f(a.h + by * 2.0, 0.0) }
+}
+
+/// The part of `a` inside `b`; zero-sized when they don't meet.
+pub fn Area.clipped(a: Area, b: Area) -> Area {
+    let x = max_f(a.x, b.x)
+    let y = max_f(a.y, b.y)
+    Area {
+        x
+        y
+        w: max_f(min_f(a.right(), b.right()) - x, 0.0)
+        h: max_f(min_f(a.bottom(), b.bottom()) - y, 0.0)
+    }
+}
+
+pub fn Area.of_px(r: PxRect) -> Area {
+    Area { x: r.x.to_f32(), y: r.y.to_f32(), w: r.w.to_f32(), h: r.h.to_f32() }
+}
+
+pub fn min_f(a: f32, b: f32) -> f32 { if a < b { a } else { b } }
+
+pub fn max_f(a: f32, b: f32) -> f32 { if a > b { a } else { b } }
+
+pub fn clamp_f(v: f32, lo: f32, hi: f32) -> f32 { max_f(lo, min_f(v, hi)) }
+
+/// The pixel boundary nearest to `v`, inside `0..=limit`.
+priv fn edge(v: f32, limit: u64) -> u64 {
+    std.num.min((max_f(v, 0.0) + 0.5).to_u64(), limit)
+}
+
+/// The pixels a selection in display points covers. Both edges snap to the nearest pixel
+/// boundary, so selections that share an edge never overlap or leave a gap.
+pub fn to_pixels(sel: Area, scale: f32, px_w: u64, px_h: u64) -> PxRect {
+    let x0 = edge(sel.x * scale, px_w)
+    let y0 = edge(sel.y * scale, px_h)
+    let x1 = edge(sel.right() * scale, px_w)
+    let y1 = edge(sel.bottom() * scale, px_h)
+    PxRect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+/// The largest scale, at most `most`, at which `w` by `h` fits inside `room_w` by `room_h`.
+pub fn fit_scale(w: f32, h: f32, room_w: f32, room_h: f32, most: f32) -> f32 {
+    if w <= 0.0 || h <= 0.0 { return most }
+    max_f(min_f(min_f(room_w / w, room_h / h), most), 0.01)
+}

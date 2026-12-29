@@ -1,0 +1,100 @@
+/// The raw C calls of `kliq_native.h`. App code uses the services in `services.blood` instead.
+namespace kliq_native
+
+/// One display. `x`, `y`, `w`, `h` are logical points from the top left of the primary display;
+/// `panel_x`, `panel_y` is the origin a full-display window needs on this platform.
+@repr(C) @derive(Copy, Eq)
+pub struct Display {
+    pub id: u32
+    pub flags: u32 = 0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+    pub w: f32
+    pub h: f32
+    pub panel_x: f32 = 0.0
+    pub panel_y: f32 = 0.0
+    pub scale: f32 = 1.0
+    pub px_w: u32
+    pub px_h: u32
+    pub reserved: u32 = 0
+}
+
+pub const DISPLAY_PRIMARY: u32 = 1
+pub const DISPLAY_POINTER: u32 = 2
+
+/// A window on the desktop, in the same coordinates as `Display`.
+@repr(C) @derive(Copy, Eq)
+pub struct DesktopWindow {
+    pub id: u64
+    pub x: f32
+    pub y: f32
+    pub w: f32
+    pub h: f32
+}
+
+/// The display and size of one captured frame.
+@repr(C) @derive(Copy, Eq)
+pub struct FrameInfo {
+    pub display: u32 = 0
+    pub px_w: u32 = 0
+    pub px_h: u32 = 0
+    pub reserved: u32 = 0
+}
+
+/// Something that happened outside Kliq's windows; `kind` is one of the `EVENT_*` numbers.
+@repr(C) @derive(Copy, Eq)
+pub struct RawEvent {
+    pub kind: u32 = 0
+    pub id: u32 = 0
+    pub t_ns: u64 = 0
+}
+
+pub const EVENT_HOTKEY: u32 = 1
+pub const EVENT_MENU: u32 = 2
+pub const EVENT_DISPLAYS: u32 = 3
+pub const EVENT_OCR: u32 = 4
+
+pub extern service Sys {
+    fn start() -> i32 = "kliq_start"
+    fn next_event(mut out: RawEvent) -> u32 = "kliq_next_event"
+    fn wake_fd() -> i32 = "kliq_wake_fd"
+    fn wake_drain() = "kliq_wake_drain"
+    fn now_ns() -> u64 = "kliq_now_ns"
+
+    fn displays(mut out: [Display]) -> u64 = "kliq_displays"
+    fn windows(mut out: [DesktopWindow]) -> u64 = "kliq_windows"
+
+    fn capture_allowed() -> u32 = "kliq_capture_allowed"
+    fn capture_request() = "kliq_capture_request"
+    fn capture_open_settings() = "kliq_capture_open_settings"
+    fn capture() -> i32 = "kliq_capture"
+    fn frame_info(index: u32, mut out: FrameInfo) -> u32 = "kliq_frame_info"
+    fn frame_copy(index: u32, mut out: [u8]) -> u64 = "kliq_frame_copy"
+    fn frames_release() = "kliq_frames_release"
+    fn capture_window(id: u64) -> i32 = "kliq_capture_window"
+    fn capture_area(display: u32, x: u32, y: u32, w: u32, h: u32, mut out: [u8]) -> i32 = "kliq_capture_area"
+
+    fn hotkey_set(id: u32, key: u32, mods: u32) -> u32 = "kliq_hotkey_set"
+    fn hotkey_clear(id: u32) = "kliq_hotkey_clear"
+
+    fn tray_show() -> u32 = "kliq_tray_show"
+    fn tray_reset() = "kliq_tray_reset"
+    fn tray_item(id: u32, label: [u8], key: u32, mods: u32, checked: u32) = "kliq_tray_item"
+
+    fn clipboard_png(png: [u8]) -> u32 = "kliq_clipboard_png"
+    fn clipboard_text(text: [u8]) -> u32 = "kliq_clipboard_text"
+    fn save_dialog(name: [u8], dir: [u8], mut out: [u8]) -> u64 = "kliq_save_dialog"
+    fn folder_dialog(dir: [u8], mut out: [u8]) -> u64 = "kliq_folder_dialog"
+    fn reveal(path: [u8]) = "kliq_reveal"
+    fn config_dir(mut out: [u8]) -> u64 = "kliq_config_dir"
+    fn pictures_dir(mut out: [u8]) -> u64 = "kliq_pictures_dir"
+    fn file_stamp(mut out: [u8]) -> u64 = "kliq_file_stamp"
+    fn login_item() -> u32 = "kliq_login_item"
+    fn login_item_set(on: u32) -> u32 = "kliq_login_item_set"
+
+    fn ocr_start(rgba: [u8], w: u32, h: u32) -> u32 = "kliq_ocr_start"
+    fn ocr_text(mut out: [u8]) -> u64 = "kliq_ocr_text"
+
+    fn window_overlay(title: [u8]) -> u32 = "kliq_window_overlay"
+    fn app_activate() = "kliq_app_activate"
+}

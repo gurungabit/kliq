@@ -1,0 +1,119 @@
+/// Images as tightly packed RGBA bytes, and copying parts of them.
+namespace kliq_core
+
+/// Bytes per pixel.
+pub const PX: u64 = 4
+
+/// An image: `w * h` RGBA pixels, top row first, sRGB with straight alpha.
+@derive(Eq)
+pub struct Raster {
+    pub w: u64
+    pub h: u64
+    pub rgba: Vec<u8>
+}
+
+/// Every pixel the same colour, given as 0xRRGGBBAA.
+pub fn Raster.filled(w: u64, h: u64, color: u32) -> Raster {
+    let out = Raster { w, h, rgba: Vec.filled(w * h * PX, 0u8) }
+    out.fill_rect(PxRect { x: 0, y: 0, w, h }, color)
+    out
+}
+
+pub fn Raster.empty() -> Raster { Raster { w: 0, h: 0, rgba: [] } }
+
+pub fn Raster.is_empty(r: Raster) -> bool { r.w == 0 || r.h == 0 }
+
+pub fn Raster.bounds(r: Raster) -> PxRect { PxRect { x: 0, y: 0, w: r.w, h: r.h } }
+
+/// The pixel at `x`, `y` as 0xRRGGBBAA.
+pub fn Raster.at(r: Raster, x: u64, y: u64) -> u32 {
+    let i = (y * r.w + x) * PX
+    (r.rgba[i].to_u32() << 24) | (r.rgba[i + 1].to_u32() << 16) | (r.rgba[i + 2].to_u32() << 8) | r.rgba[i + 3].to_u32()
+}
+
+pub fn Raster.set(mut r: Raster, x: u64, y: u64, color: u32) {
+    let i = (y * r.w + x) * PX
+    r.rgba[i] = (color >> 24).to_u8()
+    r.rgba[i + 1] = (color >> 16).to_u8()
+    r.rgba[i + 2] = (color >> 8).to_u8()
+    r.rgba[i + 3] = color.to_u8()
+}
+
+pub fn Raster.fill_rect(mut r: Raster, at: PxRect, color: u32) {
+    let area = clip_px(at, r.w, r.h)
+    for y in area.y..area.y + area.h {
+        for x in area.x..area.x + area.w { r.set(x, y, color) }
+    }
+}
+
+/// `r` cut down to an image of `w` by `h` pixels.
+pub fn clip_px(r: PxRect, w: u64, h: u64) -> PxRect {
+    let x = std.num.min(r.x, w)
+    let y = std.num.min(r.y, h)
+    PxRect { x, y, w: std.num.min(r.w, w - x), h: std.num.min(r.h, h - y) }
+}
+
+/// A copy of the pixels under `at`, cut to the image.
+pub fn Raster.crop(r: Raster, at: PxRect) -> Raster {
+    let c = clip_px(at, r.w, r.h)
+    let out: Vec<u8> = Vec.with_capacity(c.w * c.h * PX)
+    for y in c.y..c.y + c.h {
+        let from = (y * r.w + c.x) * PX
+        out.push_bytes(r.rgba.view_of()[from..from + c.w * PX])
+    }
+    Raster { w: c.w, h: c.h, rgba: move out }
+}
+
+/// A made-up screenshot in which neighbouring pixels differ, so a shifted, scaled or blurred copy
+/// never compares equal. Every one of the 256 levels appears in each channel.
+pub fn test_card(w: u64, h: u64) -> Raster {
+    let rgba: Vec<u8> = Vec.with_capacity(w * h * PX)
+    for y in 0..h {
+        for x in 0..w {
+            rgba.push((x ^ y).to_u8())
+            rgba.push((x + y * 3).to_u8())
+            rgba.push((x * 7 + (y >> 3)).to_u8())
+            rgba.push(255u8)
+        }
+    }
+    Raster { w, h, rgba: move rgba }
+}
+
+/// Turns BGRA bytes into RGBA in place, or back again.
+pub fn swap_red_blue(mut px: Vec<u8>) {
+    let i: u64 = 0
+    while i + 3 < px.len() {
+        let r = px[i]
+        px[i] = px[i + 2]
+        px[i + 2] = r
+        i += PX
+    }
+}
+
+/// How far two images of the same size are apart.
+@derive(Copy, Eq, Show)
+pub struct Difference {
+    /// Pixels with any channel different.
+    pub pixels: u64
+    /// The largest difference in one channel.
+    pub most: u8
+}
+
+/// Compares every byte; `None` when the sizes differ.
+pub fn Raster.difference(a: Raster, b: Raster) -> Option<Difference> {
+    if a.w != b.w || a.h != b.h { return .None }
+    let pixels: u64 = 0
+    let most: u8 = 0
+    for p in 0..a.w * a.h {
+        let worst: u8 = 0
+        for c in 0..PX {
+            let x = a.rgba[p * PX + c]
+            let y = b.rgba[p * PX + c]
+            let d = if x > y { x - y } else { y - x }
+            if d > worst { worst = d }
+        }
+        if worst > 0 { pixels += 1 }
+        if worst > most { most = worst }
+    }
+    .Some(Difference { pixels, most })
+}

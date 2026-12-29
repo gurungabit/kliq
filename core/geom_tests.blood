@@ -1,0 +1,59 @@
+namespace kliq_core
+
+test "a drag in any direction gives the same area" {
+    let want = Area { x: 10.0, y: 20.0, w: 30.0, h: 5.0 }
+    assert Area.between(Pos.new(10.0, 20.0), Pos.new(40.0, 25.0)) == want
+    assert Area.between(Pos.new(40.0, 25.0), Pos.new(10.0, 20.0)) == want
+    assert Area.between(Pos.new(40.0, 20.0), Pos.new(10.0, 25.0)) == want
+}
+
+test "points become pixels on a Retina display" {
+    let sel = Area { x: 10.5, y: 20.0, w: 100.0, h: 50.0 }
+    assert to_pixels(sel, 2.0, 3456, 2234) == PxRect { x: 21, y: 40, w: 200, h: 100 }
+}
+
+test "fractional scaling leaves no gap between neighbours" {
+    let left = to_pixels(Area { x: 0.0, y: 0.0, w: 33.3, h: 10.0 }, 1.5, 3000, 2000)
+    let right = to_pixels(Area { x: 33.3, y: 0.0, w: 20.0, h: 10.0 }, 1.5, 3000, 2000)
+    assert left.x + left.w == right.x
+}
+
+test "a selection never leaves the image" {
+    assert to_pixels(Area { x: -50.0, y: -5.0, w: 9000.0, h: 9000.0 }, 2.0, 3456, 2234) == PxRect { x: 0, y: 0, w: 3456, h: 2234 }
+    assert to_pixels(Area { x: 5000.0, y: 0.0, w: 10.0, h: 10.0 }, 2.0, 3456, 2234).is_empty()
+}
+
+test "clipping areas that do not meet is empty" {
+    let a = Area { x: 0.0, y: 0.0, w: 10.0, h: 10.0 }
+    let c = a.clipped(Area { x: 20.0, y: 0.0, w: 5.0, h: 5.0 })
+    assert c.w == 0.0
+    assert a.clipped(Area { x: 4.0, y: 6.0, w: 50.0, h: 50.0 }) == Area { x: 4.0, y: 6.0, w: 6.0, h: 4.0 }
+}
+
+test "images fit their room without growing" {
+    assert fit_scale(1000.0, 500.0, 500.0, 500.0, 1.0) == 0.5
+    assert fit_scale(100.0, 50.0, 500.0, 500.0, 1.0) == 1.0
+}
+
+/// Every pixel different, so a wrong offset can't pass.
+priv fn ramp(w: u64, h: u64) -> Raster {
+    let r = Raster.filled(w, h, 0x000000ff)
+    for y in 0..h {
+        for x in 0..w { r.set(x, y, ((y * w + x).to_u32() << 8) | 0xff) }
+    }
+    r
+}
+
+test "a crop holds exactly the chosen pixels" {
+    let src = ramp(9, 7)
+    let c = src.crop(PxRect { x: 2, y: 3, w: 4, h: 2 })
+    assert c.w == 4 && c.h == 2 && c.rgba.len() == 32
+    for y in 0..2 {
+        for x in 0..4 { assert c.at(x, y) == src.at(x + 2, y + 3) }
+    }
+}
+
+test "a crop past the edge is cut to the image" {
+    let c = ramp(9, 7).crop(PxRect { x: 7, y: 5, w: 40, h: 40 })
+    assert c.w == 2 && c.h == 2
+}

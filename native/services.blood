@@ -1,0 +1,264 @@
+/// The operating system as Blood services. `Live` layers call the C interface; tests write fakes.
+namespace kliq_native
+
+/// Why a capture did not happen.
+@derive(Copy, Eq, Show)
+pub enum CaptureError {
+    /// The user has not allowed Kliq to record the screen.
+    NoPermission
+    TimedOut
+    Unsupported
+    Failed
+}
+
+/// One display's pixels at the moment of capture.
+pub struct Shot {
+    pub display: Display
+    pub image: kliq_core.Raster
+}
+
+/// Reads the screen.
+pub service Capture {
+    fn allowed() -> bool
+    fn request()
+    fn open_settings()
+    fn displays() -> Vec<Display>
+    fn windows() -> Vec<DesktopWindow>
+    /// Every display, frozen at the same moment.
+    fn freeze() -> Vec<Shot> fails { CaptureError }
+    /// One window without what covers it.
+    fn window(id: u64) -> kliq_core.Raster fails { CaptureError }
+    /// Part of a display, in its physical pixels, without Kliq's own windows.
+    fn area(display: u32, at: kliq_core.PxRect) -> kliq_core.Raster fails { CaptureError }
+}
+
+/// What happened outside Kliq's windows since the last look.
+@derive(Copy, Eq, Show)
+pub enum Event {
+    Hotkey { id: u32, pressed_ns: u64 }
+    Menu { id: u32 }
+    DisplaysChanged
+    TextReady { ticket: u32 }
+}
+
+/// One line of the tray menu; an empty label draws a separator.
+pub struct MenuItem {
+    pub id: u32 = 0
+    pub label: str = ""
+    pub keys: kliq_core.Hotkey = kliq_core.Hotkey.none()
+    pub checked: bool = false
+}
+
+/// The parts of the desktop around the app: events, hotkeys, tray, clipboard, dialogs and folders.
+pub service Desktop {
+    fn start() -> bool
+    fn next_event() -> Option<Event>
+    /// A descriptor that becomes readable with a new event, where the platform has one.
+    fn wake_fd() -> Option<i32>
+    fn wake_drain()
+    fn now_ns() -> u64
+    fn set_hotkey(id: u32, keys: kliq_core.Hotkey) -> bool
+    fn clear_hotkey(id: u32)
+    fn show_tray(items: [MenuItem]) -> bool
+    fn copy_png(png: [u8]) -> bool
+    fn copy_text(text: str) -> bool
+    fn ask_save(name: str, dir: str) -> Option<str>
+    fn ask_folder(dir: str) -> Option<str>
+    fn reveal(path: str)
+    fn config_dir() -> str
+    fn pictures_dir() -> str
+    /// The local date and time in a form that suits a file name.
+    fn file_stamp() -> str
+    fn opens_at_login() -> bool
+    fn set_opens_at_login(on: bool) -> bool
+    /// Raises the app's window called `title` above everything, menu bar included.
+    fn raise_overlay(title: str) -> bool
+    fn activate()
+}
+
+/// Finds text in images.
+pub service Ocr {
+    /// Starts reading and returns a ticket; `Event.TextReady` carries it when `text` has the result.
+    fn start(image: kliq_core.Raster) -> Option<u32>
+    fn text() -> str
+}
+
+priv fn capture_error(code: i32) -> CaptureError {
+    match code {
+        -1 => .NoPermission
+        -3 => .TimedOut
+        -4 => .Unsupported
+        _ => .Failed
+    }
+}
+
+priv fn list_displays() -> Vec<Display> needs { Sys } {
+    let slots: [Display; 16] = [Display { id: 0, w: 0.0, h: 0.0, px_w: 0, px_h: 0 }; 16]
+    let n = std.num.min(Sys.displays(mut slots), 16)
+    let out: Vec<Display> = []
+    for i in 0..n { out.push(slots[i]) }
+    out
+}
+
+/// The pixels of captured frame `index`.
+priv fn read_frame(index: u32) -> Option<(FrameInfo, kliq_core.Raster)> needs { Sys } {
+    let info = FrameInfo {}
+    if Sys.frame_info(index, mut info) == 0 { return .None }
+    let size = info.px_w.to_u64() * info.px_h.to_u64() * kliq_core.PX
+    let rgba: Vec<u8> = Vec.filled(size, 0u8)
+    if Sys.frame_copy(index, mut rgba) != size { return .None }
+    .Some((info, kliq_core.Raster { w: info.px_w.to_u64(), h: info.px_h.to_u64(), rgba: move rgba }))
+}
+
+pub layer Capture.Live: Capture needs { Sys } {
+    fn allowed() -> bool { Sys.capture_allowed() != 0 }
+    fn request() { Sys.capture_request() }
+    fn open_settings() { Sys.capture_open_settings() }
+    fn displays() -> Vec<Display> { list_displays() }
+    fn windows() -> Vec<DesktopWindow> {
+        let slots: [DesktopWindow; 128] = [DesktopWindow { id: 0, x: 0.0, y: 0.0, w: 0.0, h: 0.0 }; 128]
+        let n = std.num.min(Sys.windows(mut slots), 128)
+        let out: Vec<DesktopWindow> = []
+        for i in 0..n { out.push(slots[i]) }
+        out
+    }
+    fn freeze() -> Vec<Shot> fails { CaptureError } {
+        let n = Sys.capture()
+        if n < 0 { fail capture_error(n) }
+        let displays = list_displays()
+        let out: Vec<Shot> = []
+        for i in 0..n.to_u32() {
+            if move read_frame(i) is .Some((info, image)) {
+                for d in displays {
+                    if d.id == info.display {
+                        out.push(Shot { display: d, image: move image })
+                        break
+                    }
+                }
+            }
+        }
+        Sys.frames_release()
+        if out.is_empty() { fail .Failed }
+        out
+    }
+    fn window(id: u64) -> kliq_core.Raster fails { CaptureError } {
+        let n = Sys.capture_window(id)
+        if n < 0 { fail capture_error(n) }
+        let got = read_frame(0)
+        Sys.frames_release()
+        match move got {
+            .Some((_, image)) => image
+            .None => fail .Failed
+        }
+    }
+    fn area(display: u32, at: kliq_core.PxRect) -> kliq_core.Raster fails { CaptureError } {
+        let rgba: Vec<u8> = Vec.filled(at.w * at.h * kliq_core.PX, 0u8)
+        let code = Sys.capture_area(display, at.x.to_u32(), at.y.to_u32(), at.w.to_u32(), at.h.to_u32(), mut rgba)
+        if code < 0 { fail capture_error(code) }
+        kliq_core.Raster { w: at.w, h: at.h, rgba: move rgba }
+    }
+}
+
+/// Real displays with generated pixels, for demos and timing without reading the screen.
+pub layer Capture.Demo: Capture needs { Sys } {
+    fn allowed() -> bool { true }
+    fn request() {}
+    fn open_settings() {}
+    fn displays() -> Vec<Display> { list_displays() }
+    fn windows() -> Vec<DesktopWindow> { [] }
+    fn freeze() -> Vec<Shot> fails { CaptureError } {
+        let out: Vec<Shot> = []
+        for d in list_displays() {
+            out.push(Shot { display: d, image: kliq_core.test_card(d.px_w.to_u64(), d.px_h.to_u64()) })
+        }
+        out
+    }
+    fn window(_id: u64) -> kliq_core.Raster fails { CaptureError } { fail .Unsupported }
+    fn area(_display: u32, at: kliq_core.PxRect) -> kliq_core.Raster fails { CaptureError } { kliq_core.test_card(at.w, at.h) }
+}
+
+/// Longest path or name the C side is asked for.
+priv const TEXT_CAP: u64 = 4096
+
+/// The first `n` bytes of `buf` as text, or empty when they don't fit or aren't UTF-8.
+priv fn text_of(buf: [u8], n: u64) -> str {
+    if n == 0 || n > buf.len() { return "" }
+    std.text.from_utf8_lossy(buf[0..n])
+}
+
+pub layer Desktop.Live: Desktop needs { Sys } {
+    fn start() -> bool { Sys.start() == 0 }
+    fn next_event() -> Option<Event> {
+        let ev = RawEvent {}
+        while Sys.next_event(mut ev) != 0 {
+            match ev.kind {
+                EVENT_HOTKEY => return .Some(.Hotkey { id: ev.id, pressed_ns: ev.t_ns })
+                EVENT_MENU => return .Some(.Menu { id: ev.id })
+                EVENT_DISPLAYS => return .Some(.DisplaysChanged)
+                EVENT_OCR => return .Some(.TextReady { ticket: ev.id })
+                _ => {}
+            }
+        }
+        .None
+    }
+    fn wake_fd() -> Option<i32> {
+        let fd = Sys.wake_fd()
+        if fd < 0 { .None } else { .Some(fd) }
+    }
+    fn wake_drain() { Sys.wake_drain() }
+    fn now_ns() -> u64 { Sys.now_ns() }
+    fn set_hotkey(id: u32, keys: kliq_core.Hotkey) -> bool { Sys.hotkey_set(id, keys.key, keys.mods) != 0 }
+    fn clear_hotkey(id: u32) { Sys.hotkey_clear(id) }
+    fn show_tray(items: [MenuItem]) -> bool {
+        let shown = Sys.tray_show() != 0
+        Sys.tray_reset()
+        for it in items { Sys.tray_item(it.id, it.label, it.keys.key, it.keys.mods, if it.checked { 1 } else { 0 }) }
+        shown
+    }
+    fn copy_png(png: [u8]) -> bool { Sys.clipboard_png(png) != 0 }
+    fn copy_text(text: str) -> bool { Sys.clipboard_text(text) != 0 }
+    fn ask_save(name: str, dir: str) -> Option<str> {
+        let buf: Vec<u8> = Vec.filled(TEXT_CAP, 0u8)
+        let n = Sys.save_dialog(name, dir, mut buf)
+        if n == 0 { .None } else { .Some(text_of(buf, n)) }
+    }
+    fn ask_folder(dir: str) -> Option<str> {
+        let buf: Vec<u8> = Vec.filled(TEXT_CAP, 0u8)
+        let n = Sys.folder_dialog(dir, mut buf)
+        if n == 0 { .None } else { .Some(text_of(buf, n)) }
+    }
+    fn reveal(path: str) { Sys.reveal(path) }
+    fn config_dir() -> str {
+        let buf: Vec<u8> = Vec.filled(TEXT_CAP, 0u8)
+        let n = Sys.config_dir(mut buf)
+        text_of(buf, n)
+    }
+    fn pictures_dir() -> str {
+        let buf: Vec<u8> = Vec.filled(TEXT_CAP, 0u8)
+        let n = Sys.pictures_dir(mut buf)
+        text_of(buf, n)
+    }
+    fn file_stamp() -> str {
+        let buf: Vec<u8> = Vec.filled(64, 0u8)
+        let n = Sys.file_stamp(mut buf)
+        text_of(buf, n)
+    }
+    fn opens_at_login() -> bool { Sys.login_item() != 0 }
+    fn set_opens_at_login(on: bool) -> bool { Sys.login_item_set(if on { 1 } else { 0 }) != 0 }
+    fn raise_overlay(title: str) -> bool { Sys.window_overlay(title) != 0 }
+    fn activate() { Sys.app_activate() }
+}
+
+pub layer Ocr.Live: Ocr needs { Sys } {
+    fn start(image: kliq_core.Raster) -> Option<u32> {
+        let ticket = Sys.ocr_start(image.rgba, image.w.to_u32(), image.h.to_u32())
+        if ticket == 0 { .None } else { .Some(ticket) }
+    }
+    fn text() -> str {
+        let probe: [u8; 1] = [0]
+        let n = Sys.ocr_text(mut probe)
+        let buf: Vec<u8> = Vec.filled(n, 0u8)
+        let got = Sys.ocr_text(mut buf)
+        text_of(buf, got)
+    }
+}
