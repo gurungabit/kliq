@@ -9,9 +9,9 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs, std.sys.Cloc
     provide { ui.WindowHost, kliq_native.Sys, kliq_native.Desktop.Live, kliq_native.Ocr.Live } {
         if args.len() == 2 && args[0] == "--screens" { return save_screens(args[1]) }
         if args.contains("--demo") {
-            provide { kliq_native.Capture.Demo, kliq_native.Recorder.Demo } { run(timing, args.contains("--login"), []) }
+            provide { kliq_native.Capture.Demo, kliq_native.Clips.Demo, kliq_native.Recorder.Demo } { run(timing, args.contains("--login"), []) }
         } else {
-            provide { kliq_native.Capture.Live, kliq_native.Recorder.Live } { run(timing, args.contains("--login"), check_of(args)) }
+            provide { kliq_native.Capture.Live, kliq_native.Clips.Live, kliq_native.Recorder.Live } { run(timing, args.contains("--login"), check_of(args)) }
         }
     }
     0
@@ -30,7 +30,7 @@ priv fn check_of(args: Vec<str>) -> Vec<Check> {
 }
 
 /// `check` holds at most one self-check.
-priv fn run(timing: bool, at_login: bool, move check: Vec<Check>) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr, kliq_native.Recorder, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+priv fn run(timing: bool, at_login: bool, move check: Vec<Check>) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, kliq_native.Ocr, kliq_native.Recorder, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
     if !kliq_native.Desktop.start() {
         std.sys.Stdio.eprintln("Kliq is already running, or could not connect to the desktop")
         return
@@ -47,6 +47,7 @@ priv fn run(timing: bool, at_login: bool, move check: Vec<Check>) needs { ui.Win
     s.recent_dir = if check.is_empty() { "${kliq_native.Desktop.config_dir()}/Recent" } else { "${check[0].dir}/Recent" }
     load_recent(mut s)
     if check.is_empty() { let _ = (try std.sys.Fs.remove_tree(drag_folder())).ok() }
+    find_recordings(mut s)
     apply_hotkeys(mut s)
     if !kliq_native.Capture.allowed() {
         kliq_native.Capture.request()

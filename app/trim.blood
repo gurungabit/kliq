@@ -1,0 +1,600 @@
+/// The trim window: a finished recording, its film strip with a handle at each end of the part that
+/// stays, and saving that part. The original is never touched.
+namespace kliq
+
+@derive(Copy, Eq, Show)
+pub enum TrimPhase {
+    Opening
+    /// The file can't be read, or isn't there any more.
+    Broken { gone: bool }
+    Ready
+    /// `stopping` after Cancel, until the system says that nothing is left.
+    Saving { gif: bool, stopping: bool }
+}
+
+/// What the pointer holds while its button is down.
+@derive(Copy, Eq)
+pub enum TrimGrip {
+    None
+    /// A handle, held `off` points from its edge.
+    Edge { off: f32 }
+    Film
+}
+
+/// A picture asked for: its slot, its moment, and the size it may have in pixels.
+@derive(Copy, Eq, Show)
+pub struct Wish {
+    pub slot: u32
+    pub ms: u64
+    pub w: u32
+    pub h: u32
+}
+
+/// A picture of the film strip; `picture` only holds pixels until they are a texture.
+pub struct Still {
+    pub ms: u64
+    pub picture: kliq_core.Raster = kliq_core.Raster.empty()
+    pub texture: ui.ImageId = ui.ImageId.none()
+}
+
+pub struct Trim {
+    pub path: str
+    pub display: kliq_native.Display
+    /// The `CAN_*` numbers of `Clips`.
+    pub can: u32
+    /// The first size of the window, and what it has now.
+    pub size: ui.Size
+    pub room: ui.Size
+    pub scale: f32
+    /// The size at the last look while the user drags the window's edge.
+    pub resizing: Option<ui.Size> = .None
+    pub phase: TrimPhase = .Opening
+    /// The window appears at this time even if the file still isn't open.
+    pub late_ns: u64
+    pub shown: bool = false
+    pub info: kliq_native.ClipInfo = kliq_native.ClipInfo {}
+    pub part: kliq_core.Part = kliq_core.Part { from: 0, to: 0, long: 0 }
+    /// The handle used last, which the arrow keys move.
+    pub edge: kliq_core.Edge = .Start
+    /// The moment picked in the film strip, until a handle moves again.
+    pub look: Option<u64> = .None
+    pub grip: TrimGrip = .None
+    /// The last request for the large picture, and whether its answer is still to come.
+    pub asked: Option<Wish> = .None
+    pub due: bool = false
+    pub picture: kliq_core.Raster = kliq_core.Raster.empty()
+    pub texture: ui.ImageId = ui.ImageId.none()
+    pub film: Option<kliq_core.Film> = .None
+    pub stills: Vec<Still> = []
+    /// The film strip before the last resize, shown until the new one is complete.
+    pub behind: Vec<Still> = []
+    /// Textures nothing draws any more.
+    pub freed: Vec<ui.ImageId> = []
+    /// How far the save is, and the file it writes.
+    pub done: f32 = 0.0
+    pub began_ns: u64 = 0
+    pub target: str = ""
+    /// Why the last save failed.
+    pub problem: str = ""
+}
+
+@derive(Copy)
+pub enum TrimMsg {
+    Room { size: ui.Size, scale: f32 }
+    /// Time passed since the window changed its size.
+    Settle
+    /// Opening takes long.
+    Late
+    Press { x: f32 }
+    Point { x: f32 }
+    LetGo
+    Step { ms: i64 }
+    Save { gif: bool }
+    Tick
+    Cancel
+    Escape
+    Close
+}
+
+/// What only the operating system can do for the trim window.
+@derive(Copy)
+pub enum TrimJob {
+    /// Opens the recording on the card, or one from the menu.
+    Finished
+    Old { index: u64 }
+    Late
+    /// Asks for the pictures that are missing.
+    Ask
+    Save { gif: bool }
+    Watch
+    /// `click` when the button was used and not a key.
+    Cancel { click: bool }
+    Close
+    News { is: kliq_native.ClipNews }
+}
+
+/// A recording in the menu.
+pub struct OldClip {
+    pub path: str
+    pub ms: u64
+}
+
+/// Smallest window that shows the name and both buttons.
+pub const TRIM_MIN: ui.Size = ui.Size { w: 540.0, h: 400.0 }
+
+/// Space beside everything, the width of a handle, and the height of the film strip.
+priv const SIDE: f32 = 20.0
+priv const HANDLE: f32 = 12.0
+priv const FILM_H: f32 = 48.0
+/// The line of a frame above and under the film strip.
+priv const RIM: f32 = 3.0
+/// From the bottom of the picture to the bottom of the window.
+priv const TRIM_FOOT: f32 = 116.0
+/// From the top of the film strip to the bottom of the window.
+priv const FILM_UP: f32 = 94.0
+priv const TOP_GAP: f32 = 4.0
+
+/// How far beside a handle the pointer still takes it.
+priv const HANDLE_REACH: f32 = 14.0
+
+/// A GIF of a longer part can get very large. How large depends on what moves: a minute takes from
+/// 4 MB for a still page to 120 MB for a video, so there is no estimate.
+priv const LONG_GIF_MS: u64 = 30_000
+
+/// The first size of the window for a recording of `w` by `h` pixels: at its real size if possible.
+pub fn trim_size(w: u32, h: u32, d: kliq_native.Display) -> ui.Size {
+    let (room_w, room_h) = (d.w * 0.8 - SIDE * 2.0, d.h * 0.82 - BAR - TOP_GAP - TRIM_FOOT)
+    let k = kliq_core.fit_scale(w.to_f32(), h.to_f32(), kliq_core.max_f(room_w, 1.0), kliq_core.max_f(room_h, 1.0), 1.0 / d.scale)
+    ui.Size {
+        w: kliq_core.max_f(w.to_f32() * k + SIDE * 2.0, kliq_core.min_f(720.0, d.w * 0.86)).to_u64().to_f32()
+        h: kliq_core.max_f(h.to_f32() * k + BAR + TOP_GAP + TRIM_FOOT, kliq_core.min_f(TRIM_MIN.h, d.h)).to_u64().to_f32()
+    }
+}
+
+/// Where the film strip is, measured from the window's left edge and the title bar's bottom. There
+/// is room for a handle on both sides.
+pub fn Trim.film_area(t: Trim) -> kliq_core.Area {
+    let x = if t.part.can_shrink() { SIDE + HANDLE } else { SIDE }
+    kliq_core.Area { x, y: stage_of(t.room).h - FILM_UP, w: kliq_core.max_f(t.room.w - x * 2.0, 1.0), h: FILM_H }
+}
+
+/// Where the large picture is.
+pub fn Trim.picture_area(t: Trim) -> kliq_core.Area {
+    let room = ui.Size { w: kliq_core.max_f(t.room.w - SIDE * 2.0, 1.0), h: kliq_core.max_f(stage_of(t.room).h - TOP_GAP - TRIM_FOOT, 1.0) }
+    let (w, h) = (t.info.w.to_f32(), t.info.h.to_f32())
+    let k = kliq_core.fit_scale(w, h, room.w, room.h, 1.0 / t.scale)
+    kliq_core.Area { x: SIDE + (room.w - w * k) / 2.0, y: TOP_GAP + (room.h - h * k) / 2.0, w: w * k, h: h * k }
+}
+
+pub fn Trim.x_of(t: Trim, ms: u64) -> f32 {
+    let a = t.film_area()
+    if t.part.long == 0 { a.x } else { a.x + a.w * (ms.to_f64() / t.part.long.to_f64()).to_f32() }
+}
+
+priv fn Trim.ms_at(t: Trim, x: f32) -> i64 {
+    let a = t.film_area()
+    ((x - a.x).to_f64() / a.w.to_f64() * t.part.long.to_f64()).to_i64()
+}
+
+/// The moment the large picture shows.
+pub fn Trim.moment(t: Trim) -> u64 { t.look ?? t.part.picture(t.edge) }
+
+pub fn Trim.is_saving(t: Trim) -> bool { t.phase is .Saving { .. } }
+
+/// Whether the button for this kind of file does something now.
+pub fn Trim.can_save(t: Trim, gif: bool) -> bool {
+    if !(t.phase is .Ready) { return false }
+    // A copy of the whole recording is of no use to anybody.
+    if gif { (t.can & kliq_native.CAN_GIF) != 0 } else { (t.can & kliq_native.CAN_TRIM) != 0 && !t.part.is_whole() }
+}
+
+/// The pointer went down at `x`: on a handle, or in the film strip.
+priv fn Trim.press(mut t: Trim, x: f32) {
+    let (start, end) = (t.x_of(t.part.from), t.x_of(t.part.to))
+    // In a short part, its middle still shows a moment instead of moving an end.
+    let inside = kliq_core.min_f(HANDLE_REACH, (end - start) / 3.0)
+    let to_start = if x > start + inside { 9999.0 } else { kliq_core.max_f(start - HANDLE - x, 0.0) }
+    let to_end = if x < end - inside { 9999.0 } else { kliq_core.max_f(x - end - HANDLE, 0.0) }
+    let a = t.film_area()
+    if t.part.can_shrink() && kliq_core.min_f(to_start, to_end) <= HANDLE_REACH {
+        t.edge = if to_start <= to_end { .Start } else { .End }
+        t.grip = .Edge { off: x - (if t.edge is .Start { start } else { end }) }
+        t.look = .None
+    } else if x >= a.x && x <= a.right() {
+        t.grip = .Film
+        t.point(x)
+    }
+}
+
+priv fn Trim.point(mut t: Trim, x: f32) {
+    match t.grip {
+        .None => {}
+        .Edge { off } => t.part.put(t.edge, t.ms_at(x - off))
+        .Film => t.look = .Some(std.num.clamp(t.ms_at(x), 0, std.num.max(t.part.long.to_i64(), 1) - 1).to_u64())
+    }
+}
+
+/// Changes the state; the pictures it now needs are asked for by `TrimJob.Ask`.
+pub fn Trim.update(mut t: Trim, m: TrimMsg) {
+    match m {
+        .Room { size, scale } => {
+            if size == t.room && scale == t.scale || size.w < 1.0 || size.h < 1.0 { return }
+            t.room = size
+            t.scale = scale
+            // Zero is no size, so there are at least two looks.
+            if t.resizing is .None { t.resizing = .Some(ui.Size { w: 0.0, h: 0.0 }) }
+        }
+        .Settle => t.resizing = if t.resizing == .Some(t.room) { .None } else { .Some(t.room) }
+        .Press { x } => if t.phase is .Ready {
+            t.problem = ""
+            t.press(x)
+        }
+        .Point { x } => t.point(x)
+        .LetGo => t.grip = .None
+        .Step { ms } => if t.phase is .Ready && t.grip is .None {
+            t.problem = ""
+            t.look = .None
+            t.part.put(t.edge, t.part.at(t.edge).to_i64() + ms)
+        }
+        _ => {}
+    }
+}
+
+/// The pictures that are missing for what the window shows now. Each is listed once.
+pub fn Trim.wishes(mut t: Trim) -> Vec<Wish> {
+    let out: Vec<Wish> = []
+    if !(t.phase is .Ready || t.is_saving()) || !(t.resizing is .None) { return out }
+    let a = t.picture_area()
+    let big = Wish { slot: 0, ms: t.moment(), w: kliq_core.round_up(a.w * t.scale).to_u32(), h: kliq_core.round_up(a.h * t.scale).to_u32() }
+    if t.asked != .Some(big) {
+        t.asked = .Some(big)
+        t.due = true
+        out.push(big)
+    }
+    let strip = t.film_area()
+    let film = kliq_core.Film.of(t.info.w, t.info.h, strip.w * t.scale, strip.h * t.scale)
+    if t.film == .Some(film) { return out }
+    t.film = .Some(film)
+    if t.stills_complete() {
+        t.free_behind()
+        t.behind = move t.stills
+    } else { for old in t.stills { t.freed.push(old.texture) } }
+    t.stills = []
+    for i in 0..film.count {
+        let ms = film.moment(i, t.part.long)
+        t.stills.push(Still { ms })
+        out.push(Wish { slot: i.to_u32() + 1, ms, w: film.w, h: film.h })
+    }
+    out
+}
+
+priv fn Trim.stills_complete(t: Trim) -> bool {
+    for one in t.stills { if one.texture.is_none() { return false } }
+    !t.stills.is_empty()
+}
+
+priv fn Trim.free_behind(mut t: Trim) {
+    for old in t.behind { t.freed.push(old.texture) }
+    t.behind = []
+}
+
+/// Takes in a picture, or drops one that nothing waits for any more. While the wanted large picture
+/// is still to come, one of a moment just passed is shown: the user sees the recording move under
+/// the pointer, and dropping those would show nothing until the pointer rests.
+pub fn Trim.take(mut t: Trim, is: kliq_native.ClipPicture, move image: kliq_core.Raster) {
+    if image.is_empty() { return }
+    if is.slot == 0 {
+        let .Some(want) = t.asked else { return }
+        if !t.due || !kliq_core.answers(is.w, is.h, want.w, want.h) { return }
+        t.due = is.ms != want.ms
+        t.picture = move image
+        return
+    }
+    let i = is.slot.to_u64() - 1
+    let .Some(film) = t.film else { return }
+    if i >= t.stills.len() || t.stills[i].ms != is.ms || !t.stills[i].texture.is_none() || !kliq_core.answers(is.w, is.h, film.w, film.h) { return }
+    t.stills[i].picture = move image
+}
+
+/// Whether `upload` has something to do.
+priv fn Trim.is_fresh(t: Trim) -> bool {
+    if !t.picture.is_empty() || !t.freed.is_empty() { return true }
+    for one in t.stills { if !one.picture.is_empty() { return true } }
+    false
+}
+
+/// Turns new pictures into textures of the window, and frees those that were replaced.
+pub fn Trim.upload(mut t: Trim, mut win: ui.Window) needs { ui.WindowHost } {
+    if !t.picture.is_empty() {
+        t.freed.push(t.texture)
+        t.texture = win.upload_image(t.picture.rgba, t.picture.w, t.picture.h)
+        t.picture = kliq_core.Raster.empty()
+    }
+    for i in 0..t.stills.len() {
+        if t.stills[i].picture.is_empty() { continue }
+        let id = win.upload_image(t.stills[i].picture.rgba, t.stills[i].picture.w, t.stills[i].picture.h)
+        t.stills[i].texture = id
+        t.stills[i].picture = kliq_core.Raster.empty()
+    }
+    if t.stills_complete() { t.free_behind() }
+    for id in t.freed { if !id.is_none() { win.release_image(id) } }
+    t.freed.clear()
+}
+
+pub fn sync_trim(mut s: App, mut r: ui.app.Runner<Win, Msg>) -> bool needs { ui.WindowHost } {
+    if s.trim.is_empty() || !s.trim[0].is_fresh() { return false }
+    // A window that isn't open yet gets its pictures next turn.
+    if r.is_open(.Trim) { let _ = r.with_window(.Trim) { mut w => s.trim[0].upload(mut w) } }
+    true
+}
+
+pub fn update_trim(mut s: App, m: TrimMsg) {
+    if s.trim.is_empty() { return }
+    let job: TrimJob = match m {
+        .Late => .Late
+        .Tick => .Watch
+        .Close => .Close
+        .Cancel => .Cancel { click: true }
+        .Escape => if s.trim[0].is_saving() { .Cancel { click: false } } else { .Close }
+        .Save { gif } => {
+            if !s.trim[0].can_save(gif) { return }
+            .Save { gif }
+        }
+        _ => {
+            s.trim[0].update(m)
+            .Ask
+        }
+    }
+    s.jobs.push(.Trim { what: job })
+}
+
+/// Declares the window and the times it waits for.
+pub fn trim_window(s: App, mut sh: ui.app.Shell<Win, Msg>) {
+    if s.trim.is_empty() { return }
+    let t = s.trim[0]
+    if !t.shown {
+        sh.at("trim late", t.late_ns, .Trim { m: .Late })
+        return
+    }
+    let d = t.display
+    let at = kliq_core.Pos.new(d.x + (d.w - t.size.w) / 2.0, d.y + (d.h - t.size.h) / 2.0)
+    sh.window_with(.Trim, "Kliq", ui.app.WindowSpec {
+        kind: .Standard { initial_size: t.size, initial_origin: .Some(window_origin(d, at, t.size, is_mac())), min: .Some(TRIM_MIN), toolbar: .Unified {} }
+        theme: s.look.theme()
+        capacity: 512
+    })
+    sh.on_close(.Trim { m: .Close })
+    sh.on_change({ info => .Trim { m: .Room { size: ui.Size { w: info.w, h: info.h }, scale: info.scale } } })
+    if t.resizing is .Some(_) { sh.every("trim room", std.time.millis(150), .Trim { m: .Settle }) }
+    if t.is_saving() { sh.every("trim save", std.time.millis(100), .Trim { m: .Tick }) }
+}
+
+/// Time a file has to open before the window appears without it.
+priv const LATE_NS: u64 = 400_000_000
+
+/// The longest time between the two halves of a double click.
+priv const DOUBLE_NS: u64 = 500_000_000
+
+/// Recordings in the menu.
+priv const OLD_MOST: u64 = 10
+
+/// Looks up which recordings the menu offers.
+pub fn find_recordings(mut s: App) needs { kliq_native.Clips, kliq_native.Desktop, std.sys.Fs } {
+    s.old_clips.clear()
+    if (kliq_native.Clips.abilities() & kliq_native.CAN_TRIM) == 0 { return }
+    let folder = save_folder(s)
+    let listed = (try std.sys.Fs.list(folder)).ok()
+    let .Some(files) = move listed else { return }
+    let names: Vec<str> = []
+    for f in files { names.push(f.name.clone()) }
+    for name in kliq_core.recordings_in(names, OLD_MOST + 1) {
+        let path = "${folder}/${name}"
+        // The one that is being made isn't finished.
+        if !s.recording.is_empty() && s.recording[0].path == path || s.old_clips.len() == OLD_MOST { continue }
+        if (try std.sys.Fs.lstat(path)) is .Ok(st) { s.old_clips.push(OldClip { path, ms: (st.modified.ns / 1000000).to_u64() }) }
+    }
+}
+
+/// The lines of the menu that open an older recording.
+pub fn old_clip_lines(s: App, first: u32) -> Vec<kliq_native.MenuItem> needs { kliq_native.Desktop } {
+    let items: Vec<kliq_native.MenuItem> = []
+    for i in 0..s.old_clips.len() {
+        let when = kliq_native.Desktop.time_text(s.old_clips[i].ms)
+        items.push(kliq_native.MenuItem { id: first + i.to_u32(), label: if kliq_core.is_trimmed(s.old_clips[i].path) { "${when}, trimmed" } else { when } })
+    }
+    items
+}
+
+pub fn trim_job(mut s: App, what: TrimJob) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, kliq_native.Recorder, std.sys.Fs } {
+    match what {
+        .Finished => if s.saved is .Some(done) {
+            let path = done.path.clone()
+            // Without a window the card stays, for another try.
+            if open_trim(mut s, path) { s.saved = .None }
+        }
+        .Old { index } => if index < s.old_clips.len() { let _ = open_trim(mut s, s.old_clips[index].path.clone()) }
+        .Close => close_trim(mut s)
+        _ => {}
+    }
+    if s.trim.is_empty() { return }
+    match what {
+        .Late => if !s.trim[0].shown { show_trim(mut s) }
+        .Save { gif } => save_trim(mut s, gif)
+        .Watch => s.trim[0].done = kliq_core.clamp_f(kliq_native.Clips.progress(), 0.0, 1.0)
+        .Cancel { click } => if s.trim[0].phase is .Saving { gif, stopping: false } {
+            // Cancel is where Save was: the second half of a double click means nothing.
+            if click && ui.WindowHost.now_ns() < s.trim[0].began_ns + DOUBLE_NS { return }
+            s.trim[0].phase = .Saving { gif, stopping: true }
+            kliq_native.Clips.cancel()
+        }
+        .News { is } => trim_news(mut s, is)
+        _ => {}
+    }
+    if s.trim.is_empty() { return }
+    for w in s.trim[0].wishes() { kliq_native.Clips.want(w.slot, w.ms, w.w, w.h) }
+}
+
+priv fn is_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)) is .Ok(_) }
+
+/// Opens a recording in the one trim window. Returns whether it has been dealt with.
+priv fn open_trim(mut s: App, path: str) -> bool needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, std.sys.Fs } {
+    if !is_there(path) {
+        tell(mut s, "This recording is not in its folder any more")
+        find_recordings(mut s)
+        show_menu(mut s)
+        return true
+    }
+    let already = !s.trim.is_empty()
+    if already && s.trim[0].path == path && !(s.trim[0].phase is .Broken { .. }) {
+        kliq_native.Desktop.activate()
+        return true
+    }
+    if already && s.trim[0].is_saving() {
+        tell(mut s, "The last recording is still being saved")
+        return false
+    }
+    if !already && !s.has_room() {
+        tell(mut s, "Close a screenshot first")
+        return false
+    }
+    s.displays = kliq_native.Capture.displays()
+    if s.displays.is_empty() { return false }
+    let d = s.pointer_display()
+    let size = trim_size(1280, 720, d)
+    let t = Trim { path: path.clone(), display: d, can: kliq_native.Clips.abilities(), size, room: size, scale: d.scale, late_ns: ui.WindowHost.now_ns() + LATE_NS }
+    if already {
+        // The window stays as it is.
+        t.display = s.trim[0].display
+        t.size = s.trim[0].size
+        t.room = s.trim[0].room
+        t.scale = s.trim[0].scale
+        t.shown = s.trim[0].shown
+        drop_trim(mut s)
+    }
+    s.trim.push(move t)
+    kliq_native.Clips.open(path)
+    true
+}
+
+/// Shows the window in front of everything.
+priv fn show_trim(mut s: App) needs { kliq_native.Desktop } {
+    s.trim[0].shown = true
+    kliq_native.Desktop.activate()
+}
+
+/// Forgets the open recording and its textures.
+priv fn drop_trim(mut s: App) {
+    let gone = (try s.trim.pop()).ok()
+    let .Some(t) = move gone else { return }
+    s.unused.push((.Trim, t.texture))
+    for one in t.stills { s.unused.push((.Trim, one.texture)) }
+    for one in t.behind { s.unused.push((.Trim, one.texture)) }
+    for id in t.freed { s.unused.push((.Trim, id)) }
+}
+
+priv fn close_trim(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, std.sys.Fs } {
+    if s.trim.is_empty() { return }
+    let saving = s.trim[0].is_saving()
+    let (target, part) = (s.trim[0].target.clone(), s.trim[0].part)
+    drop_trim(mut s)
+    kliq_native.Clips.close()
+    if !saving { return }
+    // The file only appears complete, so one that is there was finished just before.
+    if is_there(target) { show_saved(mut s, target, part) } else { tell(mut s, "Saving was cancelled") }
+}
+
+/// Writes the part to a new file next to the recording.
+priv fn save_trim(mut s: App, gif: bool) needs { ui.WindowHost, kliq_native.Clips, std.sys.Fs } {
+    if !s.trim[0].can_save(gif) { return }
+    s.trim[0].grip = .None
+    if !is_there(s.trim[0].path) {
+        s.trim[0].problem = "The recording is not in its folder any more."
+        return
+    }
+    let path = if gif { free_path(kliq_core.without_ending(s.trim[0].path), "gif") } else { free_path(kliq_core.trimmed_stem(s.trim[0].path), "mp4") }
+    let part = s.trim[0].part
+    let what = kliq_native.ClipSave { from_ms: part.from, to_ms: part.to, kind: if gif { kliq_native.CLIP_GIF } else { kliq_native.CLIP_MP4 } }
+    if !kliq_native.Clips.save(what, path) {
+        s.trim[0].problem = "Still finishing the last file. Try again in a moment."
+        return
+    }
+    s.trim[0].problem = ""
+    s.trim[0].done = 0.0
+    s.trim[0].began_ns = ui.WindowHost.now_ns()
+    s.trim[0].target = path
+    s.trim[0].phase = .Saving { gif, stopping: false }
+}
+
+/// Shows the new file on the card, or in a short message while the card is in use.
+priv fn show_saved(mut s: App, path: str, part: kliq_core.Part) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, std.sys.Fs } {
+    find_recordings(mut s)
+    show_menu(mut s)
+    if s.saved is .Some(_) {
+        tell(mut s, "Saved ${file_name(path)}, ${kliq_core.size_text(size_of(path))}")
+        return
+    }
+    s.displays = kliq_native.Capture.displays()
+    if s.displays.is_empty() { return }
+    s.saved = .Some(Saved {
+        path: path.clone()
+        seconds: std.num.max((part.to - part.from + 500) / 1000, 1)
+        bytes: size_of(path)
+        ended: ""
+        display: s.pointer_display()
+        until_ns: ui.WindowHost.now_ns() + SAVED_NS
+    })
+}
+
+/// Why a save failed, as far as Kliq can find out.
+priv fn save_problem(t: Trim) -> str needs { kliq_native.Recorder, std.sys.Fs } {
+    if !is_there(t.path) { return "The recording is not in its folder any more." }
+    // The part of the file that would be written, with something to spare.
+    let need = size_of(t.path) / std.num.max(t.part.long, 1) * (t.part.to - t.part.from) + 50_000_000
+    if kliq_native.Recorder.free_space(t.path) < need { "Not saved: the disk is too full." } else { "Not saved. The folder may be locked." }
+}
+
+/// The system reported something about the open recording.
+priv fn trim_news(mut s: App, is: kliq_native.ClipNews) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, kliq_native.Recorder, std.sys.Fs } {
+    match is {
+        .Opened => {
+            if s.trim[0].phase is .Ready || s.trim[0].is_saving() { return }
+            let .Some(info) = kliq_native.Clips.info() else { return }
+            if info.ms == 0 || info.w == 0 || info.h == 0 {
+                s.trim[0].phase = .Broken { gone: false }
+            } else {
+                s.trim[0].info = info
+                s.trim[0].part = kliq_core.Part.whole(info.ms)
+                s.trim[0].phase = .Ready
+                if !s.trim[0].shown {
+                    let size = trim_size(info.w, info.h, s.trim[0].display)
+                    s.trim[0].size = size
+                    s.trim[0].room = size
+                }
+            }
+            show_trim(mut s)
+        }
+        .Broken => {
+            let gone = !is_there(s.trim[0].path)
+            s.trim[0].phase = .Broken { gone }
+            show_trim(mut s)
+        }
+        .Picture => while kliq_native.Clips.take_picture() is .Some((what, image)) { s.trim[0].take(what, move image) }
+        .Saved => {
+            if !s.trim[0].is_saving() { return }
+            if size_of(s.trim[0].target) == 0 {
+                s.trim[0].phase = .Ready
+                s.trim[0].problem = save_problem(s.trim[0])
+                return
+            }
+            let (target, part) = (s.trim[0].target.clone(), s.trim[0].part)
+            drop_trim(mut s)
+            kliq_native.Clips.close()
+            show_saved(mut s, target, part)
+        }
+        .Unsaved => if s.trim[0].is_saving() {
+            s.trim[0].phase = .Ready
+            s.trim[0].problem = save_problem(s.trim[0])
+        }
+        .Cancelled => if s.trim[0].is_saving() { s.trim[0].phase = .Ready }
+    }
+}

@@ -1,0 +1,241 @@
+/// How the trim window looks: the picture, the film strip under it, and one line of words.
+namespace kliq
+
+@derive(Copy, Eq, Show)
+pub enum Tone { Plain, Quiet, Warning }
+
+/// Apple's colour for a recording being trimmed.
+priv const TRIM_YELLOW: u32 = 0xffcc00
+
+pub fn draw_trim(t: Trim, look: Look, mut v: ui.View<TrimMsg>) {
+    let back = v.style(ui.Style { bg: .Some(look.page()) })
+    v.col("window", ui.Box { h: .Fill, style: back }) { mut v =>
+        trim_bar(t, look, mut v)
+        let room = stage_of(t.room)
+        v.stack("room", ui.Box { w: .Fixed { pt: room.w }, h: .Fixed { pt: room.h } }) { mut v =>
+            match t.phase {
+                .Opening => trim_message(mut v, look, "Opening…", "")
+                .Broken { gone } => {
+                    if gone { trim_message(mut v, look, "This recording is gone", "It was moved or deleted.") } else { trim_message(mut v, look, "This recording can’t be opened", "The file may be damaged.") }
+                }
+                _ => {
+                    draw_moment(t, look, mut v)
+                    draw_film(t, look, mut v)
+                    trim_words(t, look, mut v)
+                }
+            }
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(.Enter, ui.Mods {}, .Save { gif: false })
+    v.key(letter("s"), ui.Mods { cmd: true }, .Save { gif: false })
+    v.key(letter("w"), ui.Mods { cmd: true }, .Close)
+    v.key(.Left, ui.Mods {}, .Step { ms: -100 })
+    v.key(.Right, ui.Mods {}, .Step { ms: 100 })
+    v.key(.Left, ui.Mods { shift: true }, .Step { ms: -1000 })
+    v.key(.Right, ui.Mods { shift: true }, .Step { ms: 1000 })
+}
+
+priv fn trim_message(mut v: ui.View<TrimMsg>, look: Look, title: str, detail: str) {
+    v.col("message", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 4.0, pad: ui.Insets { bottom: BAR } }) { mut v =>
+        v.text("title", title, strong_style(mut v, 15.0, look.text()))
+        if !detail.is_empty() { v.text("detail", detail, text_style(mut v, 13.0, look.muted())) }
+    }
+}
+
+/// The name, and the buttons or how far the save is.
+priv fn trim_bar(t: Trim, look: Look, mut v: ui.View<TrimMsg>) {
+    let style = v.style(ui.Style { pad: ui.Insets { left: bar_inset(), right: 12.0 } })
+    v.row("bar", ui.Box { style, h: .Fixed { pt: BAR }, gap: 8.0, align: .Center }) { mut v =>
+        // A long name is cut off rather than pushing the buttons out.
+        v.stack("name", ui.Box { style: v.style(ui.Style { clip_children: true }) }) { mut v =>
+            v.text("text", file_name(kliq_core.without_ending(t.path)), text_style(mut v, 13.0, look.muted()))
+        }
+        match t.phase {
+            .Saving { stopping, .. } => {
+                v.text("saving", if stopping { "Cancelling…" } else { "Saving…" }, text_style(mut v, 13.0, look.muted()))
+                save_bar(mut v, look, t.done)
+                if !stopping { bar_button(mut v, look, "cancel", "Cancel", .Cancel) }
+            }
+            .Ready => {
+                if (t.can & kliq_native.CAN_GIF) != 0 { bar_button(mut v, look, "gif", "Save as GIF", .Save { gif: true }) }
+                if t.can_save(false) { main_button(mut v, look, "save", "Save", .Save { gif: false }) } else { idle_button(mut v, look, "Save") }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A soft button as tall as the main one beside it.
+priv fn bar_button(mut v: ui.View<TrimMsg>, look: Look, key: str, label: str, m: TrimMsg) {
+    let style = v.style(ui.Style {
+        font: ui.Font { size_pt: 13.0, align: .Center }
+        color: .Some(look.text())
+        bg: .Some(look.fill())
+        hover_bg: .Some(look.fill_hover())
+        corners: .Capsule
+        pad: ui.Insets.xy(14.0, 4.0)
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 28.0 }, style, m)
+}
+
+/// The main button while there is nothing to save, in the same place and size.
+priv fn idle_button(mut v: ui.View<TrimMsg>, look: Look, label: str) {
+    let style = v.style(ui.Style { bg: .Some(look.fill()), corners: .Capsule, pad: ui.Insets.xy(14.0, 0.0) })
+    v.row("idle", ui.Box { w: .Hug, h: .Fixed { pt: 28.0 }, style, align: .Center }) { mut v =>
+        v.text("label", label, v.style(ui.Style { font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM }, color: .Some(look.faint()) }))
+    }
+    v.describe_label("${label}, not available")
+}
+
+priv const SAVE_BAR: ui.Size = ui.Size { w: 110.0, h: 4.0 }
+
+priv fn save_bar(mut v: ui.View<TrimMsg>, look: Look, done: f32) {
+    let track = v.style(ui.Style { bg: .Some(look.track()), corners: .Capsule })
+    let fill = v.style(ui.Style { bg: .Some(look.accent()), corners: .Capsule })
+    v.stack("progress", ui.Box { w: .Fixed { pt: SAVE_BAR.w }, h: .Fixed { pt: SAVE_BAR.h }, style: track }) { mut v =>
+        v.rect("done", ui.Box { w: .Fixed { pt: kliq_core.max_f(SAVE_BAR.w * done, SAVE_BAR.h) }, h: .Fixed { pt: SAVE_BAR.h }, style: fill })
+    }
+    v.describe_label("Saving, ${(done * 100.0).to_u64()} percent")
+}
+
+/// The large picture. Its place is known before it arrives.
+priv fn draw_moment(t: Trim, look: Look, mut v: ui.View<TrimMsg>) {
+    let a = t.picture_area()
+    let back = v.style(ui.Style { bg: .Some(look.fill()), radius: 6.0, clip_children: true, shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: if look.dark { 0.5 } else { 0.18 } })
+    v.stack("moment", ui.Box { pad: ui.Insets { left: a.x, top: a.y } }) { mut v =>
+        v.stack("picture", ui.Box { w: .Fixed { pt: a.w }, h: .Fixed { pt: a.h }, style: back }) { mut v =>
+            if !t.texture.is_none() { v.image("image", ui.Size { w: a.w, h: a.h }, t.texture) }
+        }
+    }
+}
+
+/// One row of pictures; each covers its place, and the next one covers what sticks out.
+priv fn draw_stills(mut v: ui.View<TrimMsg>, key: str, stills: Vec<Still>, info: kliq_native.ClipInfo, size: ui.Size) {
+    if stills.is_empty() { return }
+    let cell = size.w / stills.len().to_f32()
+    let k = kliq_core.max_f(cell / kliq_core.max_f(info.w.to_f32(), 1.0), size.h / kliq_core.max_f(info.h.to_f32(), 1.0))
+    let (w, h) = (info.w.to_f32() * k, info.h.to_f32() * k)
+    for i in 0..stills.len() {
+        if stills[i].texture.is_none() { continue }
+        // A tall picture shows its middle: it lies on the bottom of a place that ends lower.
+        v.row("${key} ${i}", ui.Box { w: .Fixed { pt: cell * i.to_f32() + w }, h: .Fixed { pt: (size.h + h) / 2.0 }, align: .End, justify: .End }) { mut v =>
+            v.image("image", ui.Size { w, h }, stills[i].texture)
+        }
+    }
+}
+
+priv fn draw_film(t: Trim, look: Look, mut v: ui.View<TrimMsg>) {
+    let a = t.film_area()
+    // On whole pixels, so that no seam shows beside a handle.
+    let start = (t.x_of(t.part.from) * t.scale + 0.5).to_u64().to_f32() / t.scale
+    let end = (t.x_of(t.part.to) * t.scale + 0.5).to_u64().to_f32() / t.scale
+    // The whole width, and more than the height, so a handle is easy to catch.
+    let over: f32 = 12.0
+    v.stack("strip", ui.Box { pad: ui.Insets { top: a.y - over } }) { mut v =>
+        v.stack("film", ui.Box { w: .Fixed { pt: t.room.w }, h: .Fixed { pt: a.h + over * 2.0 } }) { mut v =>
+            // Round where no handle covers the corners.
+            let free = !t.part.can_shrink()
+            let (l, r): (f32, f32) = (if free || t.part.from > 0 { 5.0 } else { 0.0 }, if free || t.part.to < t.part.long { 5.0 } else { 0.0 })
+            let clip = v.style(ui.Style { bg: .Some(look.fill()), radii: .Some(ui.CornerRadii { tl: l, bl: l, tr: r, br: r }), clip_children: true })
+            v.stack("place", ui.Box { pad: ui.Insets { left: a.x, top: over } }) { mut v =>
+                v.stack("pictures", ui.Box { w: .Fixed { pt: a.w }, h: .Fixed { pt: a.h }, style: clip }) { mut v =>
+                    let size = ui.Size { w: a.w, h: a.h }
+                    draw_stills(mut v, "old", t.behind, t.info, size)
+                    draw_stills(mut v, "still", t.stills, t.info, size)
+                    let dim = v.style(ui.Style { bg: .Some(look.page().with_alpha(0.72)) })
+                    patch(mut v, "before", kliq_core.Area { x: 0.0, y: 0.0, w: start - a.x, h: a.h }, dim)
+                    patch(mut v, "after", kliq_core.Area { x: end - a.x, y: 0.0, w: a.right() - end, h: a.h }, dim)
+                }
+            }
+            if t.part.can_shrink() { trim_frame(t, look, mut v, start, end, over) }
+            if t.look is .Some(ms) { playhead(mut v, t.x_of(ms), over) }
+        }
+        v.describe_label("Film strip. Drag its ends, or move them with the arrow keys.")
+        v.on_input_masked(ui.InputMask.empty().with(.Down).with(.Move).with(.Up).with(.Cancel)) { move ev =>
+            match ev.kind {
+                .Down { button, .. } => if button is .Left { .Send(.Press { x: ev.x }) } else { .Take }
+                .Move => if t.grip is .None { .Pass } else { .Send(.Point { x: ev.x }) }
+                .Up { .. } | .Cancel => .Send(.LetGo)
+                _ => .Pass
+            }
+        }
+    }
+    let shown: Option<(u64, f32)> = match t.grip {
+        .None => .None
+        .Edge { .. } => .Some((t.part.at(t.edge), if t.edge is .Start { start - HANDLE / 2.0 } else { end + HANDLE / 2.0 }))
+        .Film => .Some((t.moment(), t.x_of(t.moment())))
+    }
+    if shown is .Some((ms, x)) { tip(mut v, x, a.y - 56.0, t.room.w, kliq_core.moment_text(ms), "") }
+}
+
+/// The frame around the part that stays, with a handle at each end. It is grey until something is cut.
+priv fn trim_frame(t: Trim, look: Look, mut v: ui.View<TrimMsg>, start: f32, end: f32, top: f32) {
+    let idle = t.part.is_whole() && t.grip is .None
+    let fill = if t.is_saving() || idle { look.track() } else { ui.Color.from_rgb(TRIM_YELLOW, 1.0) }
+    let ink = if idle || t.is_saving() { look.text() } else { ui.Color.from_rgb(0x1d1d1f, 1.0) }
+    let line = v.style(ui.Style { bg: .Some(fill) })
+    patch(mut v, "top", kliq_core.Area { x: start, y: top - RIM, w: end - start, h: RIM }, line)
+    patch(mut v, "bottom", kliq_core.Area { x: start, y: top + FILM_H, w: end - start, h: RIM }, line)
+    trim_handle(mut v, "start", start - HANDLE, top - RIM, fill, ink, true)
+    trim_handle(mut v, "end", end, top - RIM, fill, ink, false)
+}
+
+priv fn trim_handle(mut v: ui.View<TrimMsg>, key: str, x: f32, y: f32, fill: ui.Color, ink: ui.Color, left: bool) {
+    let r: f32 = 6.0
+    let h = FILM_H + RIM * 2.0
+    let style = v.style(ui.Style { bg: .Some(fill), radii: .Some(if left { ui.CornerRadii { tl: r, bl: r } } else { ui.CornerRadii { tr: r, br: r } }) })
+    v.stack(key, ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.stack("handle", ui.Box { w: .Fixed { pt: HANDLE }, h: .Fixed { pt: h }, style }) { mut v =>
+            v.canvas_static("arrow", ui.Size { w: HANDLE, h }) { mut c =>
+                let st = ui.canvas.StrokeStyle { width: 2.0, ink }
+                let (tip_x, back_x): (f32, f32) = if left { (4.0, 8.0) } else { (8.0, 4.0) }
+                c.line(ui.canvas.Pt.new(back_x, h / 2.0 - 6.0), ui.canvas.Pt.new(tip_x, h / 2.0), st)
+                c.line(ui.canvas.Pt.new(tip_x, h / 2.0), ui.canvas.Pt.new(back_x, h / 2.0 + 6.0), st)
+            }
+        }
+    }
+}
+
+/// Marks the moment in the large picture.
+priv fn playhead(mut v: ui.View<TrimMsg>, x: f32, top: f32) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 1.0)), radius: 1.5, shadow_blur: 3.0, shadow_alpha: 0.6 })
+    patch(mut v, "playhead", kliq_core.Area { x: x - 1.5, y: top - RIM - 2.0, w: 3.0, h: FILM_H + RIM * 2.0 + 4.0 }, style)
+}
+
+/// The words under the film strip: what is wrong, what will happen, or how long the part is.
+pub fn Trim.words(t: Trim, over_gif: bool) -> (str, Tone) {
+    if !t.problem.is_empty() { return (t.problem.clone(), .Warning) }
+    let length = t.part.to - t.part.from
+    if (over_gif && !t.is_saving() || t.phase is .Saving { gif: true, .. }) && length >= LONG_GIF_MS {
+        return ("A GIF this long can get very large", .Plain)
+    }
+    if over_gif && !t.is_saving() && t.info.sound != 0 { return ("A GIF has no sound", .Quiet) }
+    if !t.part.can_shrink() { return ("Too short to trim", .Quiet) }
+    if t.part.is_whole() && t.grip is .None { return ("Drag either end to trim", .Quiet) }
+    (t.part.length_text(), .Plain)
+}
+
+priv fn trim_words(t: Trim, look: Look, mut v: ui.View<TrimMsg>) {
+    let y = t.film_area().bottom() + RIM + 10.0
+    let gif = ui.key("trim").child("window").child("bar").child("gif")
+    let (text, tone) = t.words(v.hover_within(gif))
+    let color = match tone {
+        .Plain => look.text()
+        .Quiet => look.muted()
+        .Warning => look.warning()
+    }
+    v.stack("words", ui.Box { pad: ui.Insets { top: y } }) { mut v =>
+        v.row("row", ui.Box { w: .Fixed { pt: t.room.w }, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+            let side: ui.Sizing = .Fixed { pt: 72.0 }
+            v.text_box("start", kliq_core.moment_text(t.part.from), side, .Hug, time_style(mut v, look.muted(), .Left))
+            v.text_box("text", text, .Fill, .Hug, time_style(mut v, color, .Center))
+            v.text_box("end", kliq_core.moment_text(t.part.to), side, .Hug, time_style(mut v, look.muted(), .Right))
+        }
+    }
+}
+
+/// Digits of the same width, so that running times stand still.
+priv fn time_style(mut v: ui.View<TrimMsg>, color: ui.Color, side: ui.TextAlign) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font { size_pt: 13.0, align: side, tabular_digits: true }, color: .Some(color) })
+}

@@ -19,6 +19,7 @@ pub enum Win {
     /// The live preview of a scrolling capture.
     Strip
     Countdown
+    Trim
 }
 
 pub enum Msg {
@@ -42,6 +43,7 @@ pub enum Msg {
     Count { m: CountMsg }
     Shelf { e: CardEvent }
     CardOver { id: u32 }
+    Trim { m: TrimMsg }
     /// The cards are out of the way, so the waiting action can start.
     Resume
     Tidy
@@ -84,6 +86,9 @@ pub enum Job {
     RecordingNow { is: kliq_native.Progress }
     /// Shows the finished recording in its folder.
     ShowRecording
+    /// Starts the time after which its card goes.
+    TimeSaved
+    Trim { what: TrimJob }
     TextReady
     Rearrange
     ReadLook
@@ -133,6 +138,9 @@ pub struct App {
     /// At most one recording, from the moment its area is picked.
     pub recording: Vec<Recording> = []
     pub saved: Option<Saved> = .None
+    /// The recording being trimmed, at most one, and those the menu offers.
+    pub trim: Vec<Trim> = []
+    pub old_clips: Vec<OldClip> = []
     pub panel: Panel = Panel {}
     pub notice: Option<Notice> = .None
     pub jobs: Vec<Job> = []
@@ -152,10 +160,10 @@ pub struct App {
 pub fn overlay_title(pane: u64) -> str { "Kliq overlay ${pane}" }
 
 /// The window loop handles at most 16 windows; eight are Kliq's own small ones.
-pub fn App.has_room(s: App) -> bool { s.displays.len() + s.editors.len() + s.pins.len() + 8 < 16 }
+pub fn App.has_room(s: App) -> bool { s.displays.len() + s.editors.len() + s.pins.len() + s.trim.len() + 8 < 16 }
 
 /// Kliq is in the Dock only while it has an ordinary window; pins and the overlay don't count.
-pub fn App.in_dock(s: App) -> bool { s.panel.open || !s.editors.is_empty() }
+pub fn App.in_dock(s: App) -> bool { s.panel.open || !s.editors.is_empty() || (!s.trim.is_empty() && s.trim[0].shown) }
 
 /// Closes the editor at `at`.
 pub fn App.leave(mut s: App, at: u64) {
@@ -238,6 +246,7 @@ pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
         })
         sh.on_close(.Panel { m: .Close })
     }
+    trim_window(s, mut sh)
     if !s.scrolling.is_empty() {
         let d = s.scrolling[0].display
         hud(mut sh, .Banner, "Kliq scrolling capture", d, beside(points_of(s.scrolling[0].at, d), d, BANNER), BANNER, false)
@@ -249,7 +258,7 @@ pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
     if !s.recording.is_empty() { sh.every("record", std.time.millis(500), .RecordTick) }
     if s.record_bar() is .Some((d, at)) { hud(mut sh, .Banner, "Kliq recording", d, at, s.recording[0].bar_size(), false) }
     if s.record_card() is .Some((d, at)) {
-        hud(mut sh, .Card, "Kliq recording status", d, at, CARD, false)
+        hud(mut sh, .Card, "Kliq recording status", d, at, s.card_size(), false)
         if s.saved is .Some(done) && done.until_ns > 0 { sh.at("saved", done.until_ns, .SavedOver) }
     }
     if s.framed() is .Some((d, a)) { hud(mut sh, .Frame, "Kliq area", d, kliq_core.Pos.new(a.x, a.y), ui.Size { w: a.w, h: a.h }, true) }
@@ -315,6 +324,7 @@ pub fn draw(w: Win, s: App, mut v: ui.View<Msg>) {
         .Shelf => v.scope("shelf", { move e => .Shelf { e } }) { mut v => draw_shelf(s.shelf, mut v) }
         .Strip => if !s.scrolling.is_empty() { v.scope("scrolling", { move m => .Scroll { m } }) { mut v => draw_strip(s.scrolling[0], mut v) } }
         .Countdown => if s.countdown is .Some(c) { v.scope("timer", { move m => .Count { m } }) { mut v => draw_countdown(c, mut v) } }
+        .Trim => if !s.trim.is_empty() { v.scope("trim", { move m => .Trim { m } }) { mut v => draw_trim(s.trim[0], s.look, mut v) } }
         .Notice => if s.notice is .Some(n) { draw_notice(n.text, mut v) }
     }
 }
@@ -353,7 +363,9 @@ pub fn update(mut s: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .WholeDisplay => if s.overlay.is_open() { s.jobs.push(.Take { picked: s.overlay.whole_display() }) }
         .Record { m: choice } => update_recording(mut s, choice)
         .RecordTick => s.jobs.push(.WatchRecording)
-        .SavedOver => s.saved = .None
+        // Not when the pointer reached the card just before.
+        .SavedOver => if s.saved is .Some(done) && done.until_ns > 0 { s.saved = .None }
+        .Trim { m: change } => update_trim(mut s, change)
         .NoticeOver => s.notice = .None
         .Second => s.jobs.push(.CountDown)
         .Count { m: .Cancel } => s.countdown = .None

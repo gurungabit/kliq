@@ -1,0 +1,60 @@
+namespace kliq_core
+
+test "an edge stops at the other one, and at the ends of the recording" {
+    let p = Part.whole(10_000)
+    assert p.is_whole() && p.can_shrink()
+    p.put(.Start, 2_400)
+    p.put(.End, 7_000)
+    assert p == Part { from: 2_400, to: 7_000, long: 10_000 } && !p.is_whole()
+    p.put(.Start, 9_000)
+    assert p.from == 7_000 - SHORTEST_MS
+    p.put(.Start, -300)
+    p.put(.End, 90_000)
+    assert p.is_whole()
+    p.put(.End, -5)
+    assert p.to == SHORTEST_MS
+    // The end is where the part stops, so its last picture is just before.
+    assert p.picture(.Start) == 0 && p.picture(.End) == SHORTEST_MS - 1
+}
+
+test "a very short recording can't be cut" {
+    for long in [0u64, 1, 499, 500] {
+        let p = Part.whole(long)
+        p.put(.Start, 300)
+        p.put(.End, 100)
+        assert p.is_whole() && !p.can_shrink() && p.picture(.End) <= long
+    }
+}
+
+test "the times that are shown add up" {
+    assert moment_text(0) == "0:00.0" && moment_text(67_290) == "1:07.2" && moment_text(3_600_000) == "1:00:00.0"
+    assert Part { from: 2_490, to: 5_410, long: 9_000 }.length_text() == "0:03.0"
+}
+
+test "the film strip is filled by a recording of any shape" {
+    for (w, h) in [(1920u32, 1080u32), (400, 2400), (3400, 200), (90, 60), (1, 1)] {
+        let f = Film.of(w, h, 1680.0, 96.0)
+        assert f.count >= 6 && f.count <= 40 && f.w <= w && f.h <= h && f.w > 0 && f.h > 0
+        // Large enough for its place, unless the recording itself is smaller.
+        assert f.w == w || (f.w.to_f32() >= 1680.0 / f.count.to_f32() - 1.0 && f.h >= 95)
+        assert f.moment(0, 60_000) > 0 && f.moment(f.count - 1, 60_000) < 60_000
+    }
+    assert Film.of(1920, 1080, 1680.0, 96.0) == Film { count: 10, w: 171, h: 96 }
+}
+
+test "a picture of another size doesn't answer a request" {
+    assert answers(1600, 900, 1600, 1000) && answers(1598, 899, 1600, 900) && answers(8, 900, 1600, 900)
+    assert !answers(1602, 900, 1600, 900) && !answers(800, 450, 1600, 900)
+}
+
+test "a trimmed recording is named after its original, once" {
+    assert trimmed_stem("/a.b/Kliq 1.mp4") == "/a.b/Kliq 1 trimmed"
+    assert trimmed_stem("/a/Kliq 1 trimmed.mp4") == "/a/Kliq 1 trimmed" && trimmed_stem("/a/Kliq 1 trimmed 12.mp4") == "/a/Kliq 1 trimmed"
+    assert trimmed_stem("/a/My trimmed hedge.mp4") == "/a/My trimmed hedge trimmed"
+    assert is_trimmed("/a/Kliq 1 trimmed 2.mp4") && !is_trimmed("/a/Kliq 1.mp4")
+}
+
+test "only Kliq's recordings are listed, newest first" {
+    let names: Vec<str> = ["Kliq 2026-01-02 at 09.00.00.mp4", "holiday.mp4", ".Kliq 2026-01-09 at 09.00.00.mp4.part", "Kliq 2026-01-03 at 09.00.00.mp4", "Kliq 2026-01-04 at 09.00.00.png", "Kliq 2026-01-01 at 09.00.00.mp4"]
+    assert recordings_in(names, 2) == ["Kliq 2026-01-03 at 09.00.00.mp4", "Kliq 2026-01-02 at 09.00.00.mp4"]
+}

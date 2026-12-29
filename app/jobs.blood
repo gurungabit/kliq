@@ -11,6 +11,8 @@ priv const MENU_PAUSE: u32 = 24
 priv const MENU_TIMER: u32 = 30
 /// The recent captures count up from here.
 priv const MENU_RECENT: u32 = 100
+/// The older recordings count up from here.
+priv const MENU_CLIP: u32 = 200
 
 priv const NOTICE_NS: u64 = 1_900_000_000
 
@@ -26,6 +28,7 @@ pub fn queue_event(mut s: App, e: kliq_native.Event) {
             MENU_QUIT => s.jobs.push(.Quit)
             MENU_DELETE_RECENT => s.jobs.push(.DeleteRecent)
             MENU_PAUSE => if !s.recording.is_empty() { s.jobs.push(.PauseRecording { on: !(s.recording[0].phase is .Paused) }) }
+            _ if id >= MENU_CLIP => s.jobs.push(.Trim { what: .Old { index: (id - MENU_CLIP).to_u64() } })
             _ => if id >= MENU_TIMER && id < MENU_TIMER + WAITS.len().to_u32() { s.jobs.push(.StartTimer { seconds: WAITS[(id - MENU_TIMER).to_u64()] }) } else if id >= MENU_RECENT { s.jobs.push(.Reopen { index: (id - MENU_RECENT).to_u64() }) } else if id >= MENU_ACTIONS { start_action(mut s, id - MENU_ACTIONS, 0) }
         }
         .DisplaysChanged => s.jobs.push(.Rearrange)
@@ -33,7 +36,7 @@ pub fn queue_event(mut s: App, e: kliq_native.Event) {
         .LookChanged => s.jobs.push(.ReadLook)
         .OpenedAgain => s.jobs.push(.ShowSettings)
         .Recording { is } => s.jobs.push(.RecordingNow { is })
-        .Clip { .. } => {}
+        .Clip { is } => s.jobs.push(.Trim { what: .News { is } })
     }
 }
 
@@ -53,6 +56,7 @@ pub fn tell(mut s: App, text: str) needs { kliq_native.Capture, ui.WindowHost } 
 pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs {
     ui.WindowHost
     kliq_native.Capture
+    kliq_native.Clips
     kliq_native.Desktop
     kliq_native.Ocr
     kliq_native.Recorder
@@ -110,6 +114,8 @@ pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs 
             if s.saved is .Some(done) { kliq_native.Desktop.reveal(done.path) }
             s.saved = .None
         }
+        .TimeSaved => time_saved(mut s)
+        .Trim { what } => trim_job(mut s, what)
         .FinishScroll => {
             let done = (try s.scrolling.pop()).ok()
             if move done is .Some(sc) {
@@ -153,6 +159,8 @@ pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs 
                 s.settings.folder = path
                 s.panel.folder = save_folder(s)
                 s.jobs.push(.SaveSettings)
+                find_recordings(mut s)
+                show_menu(mut s)
             }
         }
         .ShowFolder => {
@@ -200,7 +208,9 @@ priv fn write_file(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.
 }
 
 /// Everything that has to be written before Kliq ends.
-pub fn finish(mut s: App) needs { std.sys.Fs, std.sys.Clock, kliq_native.Desktop, kliq_native.Recorder } {
+pub fn finish(mut s: App) needs { std.sys.Fs, std.sys.Clock, kliq_native.Clips, kliq_native.Desktop, kliq_native.Recorder } {
+    // Also ends a save, and waits until its unfinished file is gone.
+    if !s.trim.is_empty() { kliq_native.Clips.close() }
     stop_recording(mut s, "")
     if !s.recording.is_empty() && s.recording[0].phase is .Stopping { kliq_native.Recorder.wait() }
     while !s.editors.is_empty() { s.leave(0) }
@@ -298,6 +308,7 @@ pub fn show_menu(mut s: App) needs { kliq_native.Desktop } {
     items.push(kliq_native.MenuItem { label: "Capture with a timer", items: move waits })
     items.push(kliq_native.MenuItem {})
     if !(s.settings.keep is .Off) || !s.recent.is_empty() { items.push(recent_line(s)) }
+    if !s.old_clips.is_empty() { items.push(kliq_native.MenuItem { label: "Trim a recording", items: old_clip_lines(s, MENU_CLIP) }) }
     items.push(kliq_native.MenuItem { id: MENU_FOLDER, label: "Open save folder" })
     items.push(kliq_native.MenuItem { id: MENU_SETTINGS, label: "Settings…" })
     items.push(kliq_native.MenuItem {})
@@ -663,7 +674,11 @@ pub fn file_name(path: str) -> str {
 
 /// A path in the chosen folder that nothing else has.
 pub fn new_path(s: App, ending: str) -> str needs { kliq_native.Desktop, std.sys.Fs } {
-    let stem = "${save_folder(s)}/Kliq ${kliq_native.Desktop.file_stamp()}"
+    free_path("${save_folder(s)}/Kliq ${kliq_native.Desktop.file_stamp()}", ending)
+}
+
+/// `stem` with that ending, and a number if another file has the name.
+pub fn free_path(stem: str, ending: str) -> str needs { std.sys.Fs } {
     let path = "${stem}.${ending}"
     let n: u64 = 2
     while (try std.sys.Fs.lstat(path)) is .Ok(_) {
@@ -723,6 +738,7 @@ pub fn sync_textures(mut s: App, mut r: ui.app.Runner<Win, Msg>) -> bool needs {
         let _ = r.with_window(win) { mut w => w.release_image(id) }
     }
     s.unused.clear()
+    if sync_trim(mut s, mut r) { changed = true }
     for i in 0..s.editors.len() {
         if !s.editors[i].stale { continue }
         let win: Win = .Editor { id: s.editors[i].id }
