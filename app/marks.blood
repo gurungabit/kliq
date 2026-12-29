@@ -1,0 +1,103 @@
+/// Draws annotations. The editor and the export share this, so a saved file looks like the screen.
+namespace kliq
+
+/// Where image pixels land: `p * zoom + (x, y)`.
+@derive(Copy)
+pub struct Placing {
+    pub zoom: f32 = 1.0
+    pub x: f32 = 0.0
+    pub y: f32 = 0.0
+}
+
+pub fn Placing.at(g: Placing, p: kliq_core.Pos) -> ui.canvas.Pt {
+    ui.canvas.Pt.new(p.x * g.zoom + g.x, p.y * g.zoom + g.y)
+}
+
+pub fn Placing.area(g: Placing, a: kliq_core.Area) -> kliq_core.Area {
+    kliq_core.Area { x: a.x * g.zoom + g.x, y: a.y * g.zoom + g.y, w: a.w * g.zoom, h: a.h * g.zoom }
+}
+
+/// One canvas holds 256 strokes, so long freehand lines continue on the next one.
+priv const STROKES_PER_CANVAS: u64 = 250
+
+/// The round end of a stroke; strokes themselves end square.
+priv fn dot<M>(mut v: ui.View<M>, key: str, p: ui.canvas.Pt, width: f32, ink: ui.Color) {
+    v.stack(key, ui.Box { h: .Fill }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(p.x - width / 2.0, p.y - width / 2.0, width, width), fill: ink, radius: width / 2.0 })
+    }
+}
+
+/// Draws `m` over a surface of `size`. Pixel effects are already in the image and draw nothing.
+pub fn draw_mark<M>(mut v: ui.View<M>, key: str, m: kliq_core.Mark, g: Placing, size: ui.Size) {
+    let ink = ui.Color.from_rgb(m.color, 1.0)
+    let width = m.width * g.zoom
+    let pen = ui.canvas.StrokeStyle { width, ink }
+    match m.shape {
+        .Line { from, to } => {
+            v.canvas_static(key, size) { mut c => c.line(g.at(from), g.at(to), pen) }
+            dot(mut v, "${key} from", g.at(from), width, ink)
+            dot(mut v, "${key} to", g.at(to), width, ink)
+        }
+        .Arrow { from, to } => {
+            let long = kliq_core.min_f(kliq_core.max_f(m.width * 4.5, 12.0), kliq_core.max_f(from.dist(to), 1.0))
+            let (a, b) = kliq_core.arrow_head(from, to, long)
+            // The shaft stops inside the head, so its round end never shows past the tip.
+            let neck = kliq_core.Pos.new((a.x + b.x) / 2.0 * 0.7 + to.x * 0.3, (a.y + b.y) / 2.0 * 0.7 + to.y * 0.3)
+            v.canvas_static(key, size) { mut c => c.line(g.at(from), g.at(neck), pen) }
+            dot(mut v, "${key} from", g.at(from), width, ink)
+            v.canvas_static("${key} head", size) { mut c => c.tri_solid(g.at(a), g.at(b), g.at(to), ink, 0u32) }
+        }
+        .Box { at } => {
+            let a = g.area(at.grown(m.width / 2.0))
+            v.stack(key, ui.Box { h: .Fill }) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect {
+                    at: ui.Rect.new(a.x, a.y, a.w, a.h)
+                    fill: ui.Color.clear()
+                    radius: width
+                    border_w: width
+                    border_color: ink
+                })
+            }
+        }
+        .Pen { points } => {
+            let n = points.len()
+            dot(mut v, "${key} from", g.at(points[0]), width, ink)
+            if n == 1 { return }
+            dot(mut v, "${key} to", g.at(points[n - 1]), width, ink)
+            // Curves run between the middles of the segments and bend at the points themselves,
+            // so neighbours share a direction and the line has no corners.
+            let start: u64 = 0
+            while start < n {
+                let end = std.num.min(start + STROKES_PER_CANVAS, n)
+                v.canvas_static("${key} ${start}", size) { mut c =>
+                    for i in start..end {
+                        let p = g.at(points[i])
+                        let a = if i == 0 { p } else { p.mid(g.at(points[i - 1])) }
+                        let b = if i + 1 == n { p } else { p.mid(g.at(points[i + 1])) }
+                        c.quad_bezier(a, p, b, pen)
+                    }
+                }
+                start = end
+            }
+        }
+        .Text { at, text, size: pt } => {
+            let p = g.at(at)
+            v.stack(key, ui.Box { h: .Fill }) { mut v =>
+                let _ = v.paint_text(text, ui.PaintText {
+                    at: ui.Rect.new(p.x, p.y, TEXT_ROOM, pt * g.zoom * LINE)
+                    color: ink
+                    font: text_font(pt * g.zoom)
+                })
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Wider than any image, so text never wraps.
+priv const TEXT_ROOM: f32 = 20000.0
+
+/// Line height as a share of the text size.
+pub const LINE: f32 = 1.25
+
+pub fn text_font(size: f32) -> ui.Font { ui.Font { size_pt: size, face: ui.FACE_SEMIBOLD } }

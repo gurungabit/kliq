@@ -1,0 +1,377 @@
+/// Runs the queued jobs: capture, files, clipboard, hotkeys and textures.
+namespace kliq
+
+priv const MENU_ACTIONS: u32 = 1
+priv const MENU_SETTINGS: u32 = 20
+priv const MENU_FOLDER: u32 = 21
+priv const MENU_QUIT: u32 = 22
+
+priv const NOTICE_NS: u64 = 1_900_000_000
+
+pub fn queue_event(mut s: App, e: kliq_native.Event) {
+    match e {
+        .Hotkey { id, pressed_ns } => start_action(mut s, id, pressed_ns)
+        .Menu { id } => match id {
+            MENU_SETTINGS => s.jobs.push(.ShowSettings)
+            MENU_FOLDER => s.jobs.push(.ShowFolder)
+            MENU_QUIT => s.jobs.push(.Quit)
+            _ => if id >= MENU_ACTIONS { start_action(mut s, id - MENU_ACTIONS, 0) }
+        }
+        .DisplaysChanged => s.jobs.push(.Rearrange)
+        .TextReady { .. } => s.jobs.push(.TextReady)
+    }
+}
+
+priv fn start_action(mut s: App, index: u32, pressed_ns: u64) {
+    if index.to_u64() < kliq_core.ACTIONS.len() {
+        s.jobs.push(.Start { a: kliq_core.ACTIONS[index.to_u64()], pressed_ns })
+    }
+}
+
+/// Shows a short message on the display with the pointer.
+priv fn tell(mut s: App, text: str) needs { kliq_native.Capture, ui.WindowHost } {
+    s.displays = kliq_native.Capture.displays()
+    if s.displays.is_empty() { return }
+    s.notice = .Some(Notice { text: text.clone(), until_ns: ui.WindowHost.now_ns() + NOTICE_NS, display: s.pointer_display() })
+}
+
+pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs {
+    ui.WindowHost
+    kliq_native.Capture
+    kliq_native.Desktop
+    kliq_native.Ocr
+    std.sys.Fs
+} {
+    match move job {
+        .Start { a, .. } => start(mut s, mut r, a)
+        .Take { picked } => take(mut s, picked)
+        .Output { id, what } => output(mut s, id, what)
+        .CopyPin { id } => {
+            let picture = kliq_core.Raster.empty()
+            for p in s.pins { if p.id == id { picture = p.image.crop(p.image.bounds()) } }
+            if !picture.is_empty() { copy_picture(mut s, picture) }
+        }
+        .WatchScroll => watch_scroll(mut s)
+        .FinishScroll => {
+            let done = (try s.scrolling.pop()).ok()
+            if move done is .Some(sc) {
+                let display = sc.display
+                edit(mut s, sc.stitcher.finish(), display)
+            }
+        }
+        .TextReady => {
+            let text = kliq_native.Ocr.text()
+            if text.trim().is_empty() {
+                tell(mut s, "No text found")
+            } else if kliq_native.Desktop.copy_text(text) {
+                tell(mut s, "Text copied")
+            } else {
+                tell(mut s, "Could not copy the text")
+            }
+        }
+        .Rearrange => {
+            if s.overlay.is_open() { s.close_overlay() }
+            s.displays = kliq_native.Capture.displays()
+        }
+        .SaveSettings => {
+            let path = settings_path()
+            let text = s.settings.to_json()
+            let saved = try write_file(path, text)
+            if saved is .Err(_) { s.panel.problem = "The settings could not be saved." }
+        }
+        .PauseHotkeys => for a in kliq_core.ACTIONS { kliq_native.Desktop.clear_hotkey(a.index().to_u32()) }
+        .ResumeHotkeys => apply_hotkeys(mut s)
+        .ChooseFolder => {
+            if kliq_native.Desktop.ask_folder(save_folder(s)) is .Some(path) {
+                s.settings.folder = path
+                s.panel.folder = save_folder(s)
+                s.jobs.push(.SaveSettings)
+            }
+        }
+        .ShowFolder => kliq_native.Desktop.reveal(save_folder(s))
+        .ShowSettings => show_settings(mut s)
+        .Login { on } => {
+            if !kliq_native.Desktop.set_opens_at_login(on) { s.panel.problem = "The system refused to change this." }
+            s.panel.at_login = kliq_native.Desktop.opens_at_login()
+        }
+        .OpenPermission => kliq_native.Capture.open_settings()
+        .Quit => s.quitting = true
+    }
+}
+
+pub fn show_settings(mut s: App) needs { kliq_native.Capture, kliq_native.Desktop } {
+    s.panel.allowed = kliq_native.Capture.allowed()
+    s.panel.at_login = kliq_native.Desktop.opens_at_login()
+    s.panel.folder = save_folder(s)
+    s.panel.problem = ""
+    s.panel.open = true
+    kliq_native.Desktop.activate()
+}
+
+pub fn settings_path() -> str needs { kliq_native.Desktop } { "${kliq_native.Desktop.config_dir()}/settings.json" }
+
+priv fn save_folder(s: App) -> str needs { kliq_native.Desktop } {
+    if s.settings.folder.is_empty() { kliq_native.Desktop.pictures_dir() } else { s.settings.folder.clone() }
+}
+
+priv fn write_file(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if (try path.rfind("/")) is .Ok(cut) && cut > 0 && (try std.sys.Fs.lstat(path[0..cut])) is .Err(_) {
+        std.sys.Fs.create_dir(path[0..cut])?
+    }
+    std.sys.Fs.write_atomic(path, bytes)?
+}
+
+/// Registers every hotkey again and rebuilds the tray menu, which shows them.
+pub fn apply_hotkeys(mut s: App) needs { kliq_native.Desktop } {
+    s.panel.taken.clear()
+    let items: Vec<kliq_native.MenuItem> = []
+    for a in kliq_core.ACTIONS {
+        let id = a.index().to_u32()
+        let keys = s.settings.hotkey(a)
+        kliq_native.Desktop.clear_hotkey(id)
+        if !keys.is_none() && !kliq_native.Desktop.set_hotkey(id, keys) { s.panel.taken.push(a) }
+        items.push(kliq_native.MenuItem { id: MENU_ACTIONS + id, label: a.title(), keys })
+    }
+    items.push(kliq_native.MenuItem {})
+    items.push(kliq_native.MenuItem { id: MENU_FOLDER, label: "Open save folder" })
+    items.push(kliq_native.MenuItem { id: MENU_SETTINGS, label: "Settings…" })
+    items.push(kliq_native.MenuItem {})
+    items.push(kliq_native.MenuItem { id: MENU_QUIT, label: "Quit Kliq" })
+    let _ = kliq_native.Desktop.show_tray(items)
+}
+
+priv fn start(mut s: App, mut r: ui.app.Runner<Win, Msg>, a: kliq_core.Action) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop } {
+    if s.overlay.is_open() {
+        s.close_overlay()
+        return
+    }
+    if !s.scrolling.is_empty() { return }
+    if !kliq_native.Capture.allowed() {
+        kliq_native.Capture.request()
+        show_settings(mut s)
+        return
+    }
+    if !(a is .Text || a is .Measure) && !s.has_room() {
+        tell(mut s, "Close a screenshot first")
+        return
+    }
+    let done = match a {
+        .Area => try open_overlay(mut s, mut r, .Shot)
+        .Window => try open_overlay(mut s, mut r, .Window)
+        .Text => try open_overlay(mut s, mut r, .Text)
+        .Scroll => try open_overlay(mut s, mut r, .Scroll)
+        .Measure => try open_overlay(mut s, mut r, .Measure)
+        .Display => try edit_display(mut s)
+    }
+    if done is .Err(e) { tell(mut s, capture_problem(e)) }
+}
+
+priv fn capture_problem(e: kliq_native.CaptureError) -> str {
+    match e {
+        .NoPermission => "Kliq is not allowed to see the screen"
+        .TimedOut => "The screen did not answer in time"
+        .Unsupported => "This system can't do that"
+        .Failed => "The screen could not be captured"
+    }
+}
+
+/// Freezes every display and opens the overlay on it.
+priv fn open_overlay(mut s: App, mut r: ui.app.Runner<Win, Msg>, purpose: Purpose) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop } fails { kliq_native.CaptureError } {
+    let shots = kliq_native.Capture.freeze()?
+    let o = Overlay { purpose, panes: [], windows: kliq_native.Capture.windows() }
+    // Overlay windows follow the order of `displays`; one without a picture means it just changed.
+    for i in 0..s.displays.len() {
+        let found = for shot in shots {
+            if shot.display.id != s.displays[i].id { continue }
+            let texture = ui.ImageId.none()
+            let _ = r.with_window(.Overlay { pane: i.to_u32() }) { mut w => texture = w.upload_image(shot.image.rgba, shot.image.w, shot.image.h) }
+            o.panes.push(Pane { display: shot.display, shot: shot.image.crop(shot.image.bounds()), texture })
+            break true
+        } else { false }
+        if !found {
+            s.jobs.push(.Rearrange)
+            fail .Failed
+        }
+    }
+    s.overlay = move o
+    for i in 0..s.displays.len() { let _ = kliq_native.Desktop.raise_overlay(overlay_title(i)) }
+}
+
+priv fn edit_display(mut s: App) needs { kliq_native.Capture, kliq_native.Desktop } fails { kliq_native.CaptureError } {
+    let shots = kliq_native.Capture.freeze()?
+    let best: u64 = 0
+    for i in 0..shots.len() { if (shots[i].display.flags & kliq_native.DISPLAY_POINTER) != 0 { best = i } }
+    let display = shots[best].display
+    edit(mut s, shots[best].image.crop(shots[best].image.bounds()), display)
+}
+
+priv fn edit(mut s: App, move image: kliq_core.Raster, d: kliq_native.Display) needs { kliq_native.Desktop } {
+    let id = s.new_id()
+    s.editors.push(Editor.new(id, move image, d))
+    kliq_native.Desktop.activate()
+}
+
+/// Acts on what was picked in the overlay, then closes it.
+priv fn take(mut s: App, picked: Picked) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr } {
+    if !s.overlay.is_open() { return }
+    let purpose = s.overlay.purpose
+    match picked {
+        .Point { pane, x, y } => {
+            let color = kliq_core.hex(s.overlay.panes[pane].shot.at(x, y))
+            s.close_overlay()
+            tell(mut s, if kliq_native.Desktop.copy_text(color) { "Copied ${color}" } else { "Could not copy the color" })
+        }
+        .Window { pane, id, at } => {
+            let display = s.overlay.panes[pane].display
+            // Without what covers it if the system can; else what the frozen screen shows.
+            let alone = try kliq_native.Capture.window(id)
+            let image = match move alone {
+                .Ok(r) => move r
+                .Err(_) => s.overlay.panes[pane].shot.crop(at)
+            }
+            s.close_overlay()
+            edit(mut s, move image, display)
+        }
+        .Area { pane, at } => {
+            let display = s.overlay.panes[pane].display
+            let image = s.overlay.panes[pane].shot.crop(at)
+            s.close_overlay()
+            match purpose {
+                .Text => read_text(mut s, image)
+                .Scroll => {
+                    let first = try kliq_native.Capture.area(display.id, at)
+                    match move first {
+                        .Ok(frame) => s.scrolling.push(Scrolling { display, at, stitcher: kliq_core.Stitcher.new(move frame) })
+                        .Err(e) => tell(mut s, capture_problem(e))
+                    }
+                }
+                _ => edit(mut s, move image, display)
+            }
+        }
+    }
+}
+
+/// Copies a QR code's content, or the text when there is no code.
+priv fn read_text(mut s: App, image: kliq_core.Raster) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr } {
+    let code = kliq_native.Ocr.qr(image)
+    if !code.is_empty() {
+        tell(mut s, if kliq_native.Desktop.copy_text(code) { "QR code copied" } else { "Could not copy the QR code" })
+    } else if kliq_native.Ocr.start(image) is .None {
+        tell(mut s, "Text recognition is not available")
+    }
+}
+
+priv fn watch_scroll(mut s: App) needs { kliq_native.Capture } {
+    if s.scrolling.is_empty() { return }
+    let frame = try kliq_native.Capture.area(s.scrolling[0].display.id, s.scrolling[0].at)
+    // One missed frame doesn't matter; the next tick tries again.
+    if move frame is .Ok(f) { s.scrolling[0].push(move f) }
+}
+
+priv fn copy_picture(mut s: App, picture: kliq_core.Raster) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop } {
+    let png = try encode(picture, .Png)
+    let copied = match move png {
+        .Ok(bytes) => kliq_native.Desktop.copy_png(bytes)
+        .Err(_) => false
+    }
+    tell(mut s, if copied { "Copied" } else { "Could not copy the picture" })
+}
+
+/// Saves under a name nothing else has.
+priv fn save_picture(mut s: App, picture: kliq_core.Raster, path: str, format: kliq_core.Format) needs { ui.WindowHost, kliq_native.Capture, std.sys.Fs } {
+    let bytes = try encode(picture, format)
+    let saved = match move bytes {
+        .Ok(b) => (try write_file(path, b)) is .Ok(_)
+        .Err(_) => false
+    }
+    let name = match try path.rfind("/") {
+        .Ok(cut) => path[cut + 1..].clone()
+        .Err(_) => path.clone()
+    }
+    tell(mut s, if saved { "Saved ${name}" } else { "Could not save to that folder" })
+}
+
+priv fn output(mut s: App, id: u32, what: Output) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr, std.sys.Fs } {
+    let at: u64 = 0
+    while at < s.editors.len() && s.editors[at].id != id { at += 1 }
+    if at == s.editors.len() { return }
+    s.editors[at].finish_text()
+    let flat = try flatten(s.editors[at].doc)
+    let .Ok(picture) = move flat else {
+        tell(mut s, "The picture could not be drawn")
+        return
+    }
+    let format = s.settings.format
+    match what {
+        .Copy => copy_picture(mut s, picture)
+        .Save => {
+            let stem = "${save_folder(s)}/Kliq ${kliq_native.Desktop.file_stamp()}"
+            let path = "${stem}.${format.extension()}"
+            let n: u64 = 2
+            while (try std.sys.Fs.lstat(path)) is .Ok(_) {
+                path = "${stem} ${n}.${format.extension()}"
+                n += 1
+            }
+            save_picture(mut s, picture, path, format)
+        }
+        .SaveAs => {
+            let name = "Kliq ${kliq_native.Desktop.file_stamp()}.${format.extension()}"
+            if kliq_native.Desktop.ask_save(name, save_folder(s)) is .Some(path) {
+                save_picture(mut s, picture, path, kliq_core.Format.of_path(path, format))
+            }
+        }
+        .Pin => {
+            let d = s.editors[at].display
+            let pin = s.new_id()
+            s.pins.push(Pin.new(pin, move picture, d))
+            let _ = (try s.editors.remove(at)).ok()
+        }
+        .Text => read_text(mut s, picture)
+    }
+}
+
+/// Uploads changed pictures to their windows and frees textures nothing draws. Returns whether
+/// something new has to be drawn. A window that isn't open yet gets its picture next turn.
+pub fn sync_textures(mut s: App, mut r: ui.app.Runner<Win, Msg>) -> bool needs { ui.WindowHost } {
+    let changed = false
+    for i in 0..s.unused.len() {
+        let (win, id) = s.unused[i]
+        let _ = r.with_window(win) { mut w => w.release_image(id) }
+    }
+    s.unused.clear()
+    for i in 0..s.editors.len() {
+        if !s.editors[i].stale { continue }
+        let win: Win = .Editor { id: s.editors[i].id }
+        if !r.is_open(win) {
+            changed = true
+            continue
+        }
+        let base = s.editors[i].doc.base()
+        let tiles: Vec<Tile> = []
+        let _ = r.with_window(win) { mut w =>
+            for t in s.editors[i].tiles { w.release_image(t.id) }
+            let y: u64 = 0
+            while y < base.h {
+                let at = kliq_core.PxRect { x: 0, y, w: base.w, h: std.num.min(TILE, base.h - y) }
+                let part = base.crop(at)
+                tiles.push(Tile { at, id: w.upload_image(part.rgba, part.w, part.h) })
+                y += at.h
+            }
+        }
+        s.editors[i].tiles = move tiles
+        s.editors[i].stale = false
+        changed = true
+    }
+    for i in 0..s.pins.len() {
+        if !s.pins[i].texture.is_none() { continue }
+        let win: Win = .Pin { id: s.pins[i].id }
+        changed = true
+        if !r.is_open(win) { continue }
+        let id = ui.ImageId.none()
+        let _ = r.with_window(win) { mut w => id = w.upload_image(s.pins[i].image.rgba, s.pins[i].image.w, s.pins[i].image.h) }
+        s.pins[i].texture = id
+    }
+    changed
+}
+
+priv const TILE: u64 = 8192

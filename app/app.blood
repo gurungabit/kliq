@@ -1,0 +1,309 @@
+/// The app's state, its windows, and what each message changes. Work for the operating system is
+/// queued as jobs, so everything here runs in tests without a screen.
+namespace kliq
+
+/// Names each window for the window loop.
+@derive(Copy, Eq, Show)
+pub enum Win {
+    Overlay { pane: u32 }
+    Editor { id: u32 }
+    Pin { id: u32 }
+    Settings
+    Banner
+    Frame
+    Notice
+}
+
+pub enum Msg {
+    Wake
+    Press { pane: u64, p: kliq_core.Pos }
+    Point { pane: u64, p: kliq_core.Pos }
+    Release { p: kliq_core.Pos }
+    Nudge { dx: f32, dy: f32 }
+    CloseOverlay
+    Edit { id: u32, m: EditMsg }
+    Pin { id: u32, m: PinMsg }
+    Panel { m: PanelMsg }
+    Scroll { m: ScrollMsg }
+    ScrollTick
+    NoticeOver
+}
+
+/// Something only the operating system can do; `jobs.blood` runs them after each turn.
+@derive(Copy)
+pub enum Job {
+    Start { a: kliq_core.Action, pressed_ns: u64 }
+    Take { picked: Picked }
+    Output { id: u32, what: Output }
+    CopyPin { id: u32 }
+    WatchScroll
+    FinishScroll
+    TextReady
+    Rearrange
+    SaveSettings
+    PauseHotkeys
+    ResumeHotkeys
+    ChooseFolder
+    ShowFolder
+    ShowSettings
+    Login { on: bool }
+    OpenPermission
+    Quit
+}
+
+pub struct Notice {
+    pub text: str
+    pub until_ns: u64
+    pub display: kliq_native.Display
+}
+
+pub struct App {
+    pub displays: Vec<kliq_native.Display>
+    pub settings: kliq_core.Settings
+    pub overlay: Overlay = Overlay.closed()
+    pub editors: Vec<Editor> = []
+    pub pins: Vec<Pin> = []
+    /// At most one scrolling capture runs.
+    pub scrolling: Vec<Scrolling> = []
+    pub panel: Panel = Panel {}
+    pub notice: Option<Notice> = .None
+    pub jobs: Vec<Job> = []
+    /// Textures nothing draws any more.
+    pub unused: Vec<(Win, ui.ImageId)> = []
+    pub next_id: u32 = 1
+    pub wake_fd: Option<i32> = .None
+    pub quitting: bool = false
+}
+
+pub fn overlay_title(pane: u64) -> str { "Kliq overlay ${pane}" }
+
+/// The window loop handles at most 16 windows; four are Kliq's own small ones.
+pub fn App.has_room(s: App) -> bool { s.displays.len() + s.editors.len() + s.pins.len() + 4 < 16 }
+
+pub fn App.new_id(mut s: App) -> u32 {
+    let id = s.next_id
+    s.next_id += 1
+    id
+}
+
+/// The display with the pointer on it.
+pub fn App.pointer_display(s: App) -> kliq_native.Display {
+    for d in s.displays { if (d.flags & kliq_native.DISPLAY_POINTER) != 0 { return d } }
+    s.displays[0]
+}
+
+/// Where a window of `size` with its top left corner at desktop point `at` goes, in the
+/// coordinates the window system uses: macOS counts up from the bottom left corner.
+pub fn window_origin(d: kliq_native.Display, at: kliq_core.Pos, size: ui.Size, mac: bool) -> ui.app.Point {
+    let x = d.panel_x + at.x - d.x
+    if mac { ui.app.Point.new(x, d.panel_y + d.h - (at.y - d.y) - size.h) } else { ui.app.Point.new(x, d.panel_y + at.y - d.y) }
+}
+
+/// The first size of an editor window: the picture at real size, within the display.
+pub fn editor_size(e: Editor, d: kliq_native.Display) -> ui.Size {
+    let w = e.doc.image.w.to_f32() / e.scale + 48.0
+    let h = e.doc.image.h.to_f32() / e.scale + BAR + 48.0
+    ui.Size {
+        w: kliq_core.clamp_f(w, kliq_core.min_f(EDITOR_MIN.w, d.w), d.w * 0.86)
+        h: kliq_core.clamp_f(h, kliq_core.min_f(EDITOR_MIN.h, d.h), d.h * 0.82)
+    }
+}
+
+priv const NOTICE_H: f32 = 44.0
+
+priv fn notice_width(text: str) -> f32 { kliq_core.clamp_f(text.len().to_f32() * 7.4 + 44.0, 120.0, 560.0) }
+
+pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
+    for i in 0..s.displays.len() {
+        let d = s.displays[i]
+        sh.window_with(.Overlay { pane: i.to_u32() }, overlay_title(i), ui.app.WindowSpec {
+            kind: .FloatingPanel {
+                size: ui.Size { w: d.w, h: d.h }
+                origin: .Some(ui.app.Point.new(d.panel_x, d.panel_y))
+                visible: s.overlay.is_open()
+            }
+            motion: .Instant
+        })
+    }
+    for e in s.editors {
+        let id = e.id
+        let size = editor_size(e, e.display)
+        let d = e.display
+        let at = kliq_core.Pos.new(d.x + (d.w - size.w) / 2.0, d.y + (d.h - size.h) / 2.0)
+        sh.window_with(.Editor { id }, "Kliq", ui.app.WindowSpec {
+            kind: .Standard { initial_size: size, initial_origin: .Some(window_origin(d, at, size, is_mac())), min: .Some(EDITOR_MIN) }
+        })
+        sh.on_close(.Edit { id, m: .Close })
+        sh.on_change({ info => .Edit { id, m: .Room { size: stage_of(ui.Size { w: info.w, h: info.h }) } } })
+    }
+    for p in s.pins {
+        let size = p.size()
+        sh.window_with(.Pin { id: p.id }, "Kliq pin", ui.app.WindowSpec {
+            kind: .FloatingPanel { size, origin: .Some(window_origin(s.displays[0], p.at, size, is_mac())) }
+            motion: .Instant
+        })
+    }
+    if s.panel.open {
+        let size = settings_size(s.panel)
+        sh.window_with(.Settings, "Kliq Settings", ui.app.WindowSpec.standard(size.w, size.h))
+        sh.on_close(.Panel { m: .Close })
+    }
+    if !s.scrolling.is_empty() {
+        let d = s.scrolling[0].display
+        let frame = s.scrolling[0].area().grown(4.0)
+        let frame_size = ui.Size { w: frame.w, h: frame.h }
+        sh.window_with(.Frame, "Kliq scroll area", ui.app.WindowSpec {
+            kind: .OverlayHud { size: frame_size, origin: .Some(window_origin(d, kliq_core.Pos.new(frame.x + d.x, frame.y + d.y), frame_size, is_mac())), ignores_mouse: true }
+            motion: .Instant
+        })
+        sh.window_with(.Banner, "Kliq scrolling capture", ui.app.WindowSpec {
+            kind: .FloatingPanel { size: BANNER, origin: .Some(window_origin(d, s.scrolling[0].banner_at().moved(d.x, d.y), BANNER, is_mac())) }
+            motion: .Instant
+        })
+        sh.every("scroll", std.time.millis(90), .ScrollTick)
+    }
+    if s.notice is .Some(n) {
+        let size = ui.Size { w: notice_width(n.text), h: NOTICE_H }
+        let at = kliq_core.Pos.new(n.display.x + (n.display.w - size.w) / 2.0, n.display.y + n.display.h - 130.0)
+        sh.window_with(.Notice, "Kliq notice", ui.app.WindowSpec {
+            kind: .OverlayHud { size, origin: .Some(window_origin(n.display, at, size, is_mac())), ignores_mouse: true }
+            motion: .Instant
+        })
+        sh.at("notice", n.until_ns, .NoticeOver)
+    }
+    // Windows has no descriptor to wait on, so events are fetched on a timer there.
+    if s.wake_fd is .Some(fd) { sh.fd(fd, .Wake) } else { sh.every("events", std.time.millis(20), .Wake) }
+}
+
+pub fn draw(w: Win, s: App, mut v: ui.View<Msg>) {
+    match w {
+        .Overlay { pane } => draw_overlay(s.overlay, pane.to_u64(), mut v)
+        .Editor { id } => {
+            for e in s.editors {
+                if e.id == id { v.scope("editor", { move m => .Edit { id, m: move m } }) { mut v => draw_editor(e, mut v) } }
+            }
+        }
+        .Pin { id } => {
+            for p in s.pins {
+                if p.id == id { v.scope("pin", { move m => .Pin { id, m } }) { mut v => draw_pin(p, mut v) } }
+            }
+        }
+        .Settings => v.scope("settings", { move m => .Panel { m } }) { mut v => draw_settings(s.panel, s.settings, mut v) }
+        .Banner => {
+            if !s.scrolling.is_empty() { v.scope("scrolling", { move m => .Scroll { m } }) { mut v => draw_banner(s.scrolling[0], mut v) } }
+        }
+        .Frame => {
+            if !s.scrolling.is_empty() {
+                let a = s.scrolling[0].area().grown(4.0)
+                draw_frame(ui.Size { w: a.w, h: a.h }, mut v)
+            }
+        }
+        .Notice => if s.notice is .Some(n) { draw_notice(n.text, mut v) }
+    }
+}
+
+pub fn draw_notice<M>(text: str, mut v: ui.View<M>) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.srgb(30, 30, 33, 0.97)), radius: 12.0, border_w: 1.0, border: .Some(EDGE), pad: ui.Insets.xy(16.0, 0.0) })
+    v.row("notice", ui.Box { h: .Fill, style, align: .Center, justify: .Center }) { mut v =>
+        v.text("text", text, text_style(mut v, 13.0, TEXT))
+    }
+}
+
+pub fn App.close_overlay(mut s: App) {
+    for i in 0..s.overlay.panes.len() { s.unused.push((.Overlay { pane: i.to_u32() }, s.overlay.panes[i].texture)) }
+    s.overlay = Overlay.closed()
+}
+
+pub fn update(mut s: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
+    match move m {
+        .Wake => {}
+        .Press { pane, p } => if s.overlay.is_open() { s.overlay.press(pane, p) }
+        .Point { pane, p } => if s.overlay.is_open() { s.overlay.move_to(pane, p) }
+        .Release { p } => {
+            if s.overlay.release(p) is .Some(picked) { s.jobs.push(.Take { picked }) }
+        }
+        .Nudge { dx, dy } => s.overlay.nudge(dx, dy)
+        .CloseOverlay => s.close_overlay()
+        .Edit { id, m: edit } => update_editor(mut s, id, move edit, mut cmds)
+        .Pin { id, m: pin } => update_pin(mut s, id, pin)
+        .Panel { m: change } => update_panel(mut s, change, mut cmds)
+        .Scroll { m: choice } => match choice {
+            .Done => s.jobs.push(.FinishScroll)
+            .Cancel => s.scrolling.clear()
+        }
+        .ScrollTick => s.jobs.push(.WatchScroll)
+        .NoticeOver => s.notice = .None
+    }
+}
+
+priv fn update_editor(mut s: App, id: u32, move m: EditMsg, mut cmds: ui.Cmds<Msg>) {
+    for i in 0..s.editors.len() {
+        if s.editors[i].id != id { continue }
+        if m is .Do { what } { s.jobs.push(.Output { id, what }) }
+        let was_typing = s.editors[i].entry.open
+        s.editors[i].update(move m)
+        if s.editors[i].entry.open && !was_typing { cmds.focus(entry_id()) }
+        if s.editors[i].closing { let _ = (try s.editors.remove(i)).ok() }
+        return
+    }
+}
+
+priv fn update_pin(mut s: App, id: u32, m: PinMsg) {
+    for i in 0..s.pins.len() {
+        if s.pins[i].id != id { continue }
+        match m {
+            .Close => { let _ = (try s.pins.remove(i)).ok() }
+            .Copy => s.jobs.push(.CopyPin { id })
+            _ => s.pins[i].update(m)
+        }
+        return
+    }
+}
+
+priv fn update_panel(mut s: App, m: PanelMsg, mut cmds: ui.Cmds<Msg>) {
+    s.panel.problem = ""
+    match m {
+        .Record { a } => {
+            s.panel.recording = .Some(a)
+            s.jobs.push(.PauseHotkeys)
+            cmds.focus(recorder_id())
+        }
+        .StopRecording => {
+            s.panel.recording = .None
+            s.jobs.push(.ResumeHotkeys)
+        }
+        .Heard { keys } => {
+            let .Some(a) = s.panel.recording else { return }
+            if !keys.is_safe() {
+                s.panel.problem = if is_mac() { "Add ⌘, ⌥ or ⌃, so Kliq doesn't catch normal typing." } else { "Add Ctrl or Alt, so Kliq doesn't catch normal typing." }
+                return
+            }
+            if s.settings.set_hotkey(a, keys) is .Some(other) {
+                s.panel.problem = "${keys.label(is_mac())} is already used for “${other.title()}”."
+                return
+            }
+            s.panel.recording = .None
+            s.jobs.push(.SaveSettings)
+            s.jobs.push(.ResumeHotkeys)
+        }
+        .Clear { a } => {
+            let _ = s.settings.set_hotkey(a, kliq_core.Hotkey.none())
+            s.jobs.push(.SaveSettings)
+            s.jobs.push(.ResumeHotkeys)
+        }
+        .ChooseFolder => s.jobs.push(.ChooseFolder)
+        .PickFormat { f } => {
+            s.settings.format = f
+            s.jobs.push(.SaveSettings)
+        }
+        .Login { on } => s.jobs.push(.Login { on })
+        .OpenPermission => s.jobs.push(.OpenPermission)
+        .Close => {
+            s.panel.open = false
+            if s.panel.recording is .Some(_) {
+                s.panel.recording = .None
+                s.jobs.push(.ResumeHotkeys)
+            }
+        }
+    }
+}

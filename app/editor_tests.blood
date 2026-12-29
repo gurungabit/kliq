@@ -1,0 +1,99 @@
+namespace kliq
+
+priv const SCREEN: kliq_native.Display = kliq_native.Display { id: 1, flags: 3, w: 800.0, h: 600.0, scale: 2.0, px_w: 1600, px_h: 1200 }
+
+priv fn editor() -> Editor {
+    let e = Editor.new(1, kliq_core.test_card(800, 400), SCREEN)
+    e.update(.Room { size: ui.Size { w: 448.0, h: 248.0 } })
+    e
+}
+
+priv fn drag(mut e: Editor, x0: f32, y0: f32, x1: f32, y1: f32) {
+    e.update(.Press { p: kliq_core.Pos.new(x0, y0), pan: false })
+    e.update(.Point { p: kliq_core.Pos.new(x1, y1) })
+    e.update(.Release { p: kliq_core.Pos.new(x1, y1) })
+}
+
+test "a new picture is fitted at real size and stage points map to its pixels" {
+    let e = editor()
+    assert e.zoom == 0.5
+    assert e.to_image(kliq_core.Pos.new(24.0, 24.0)) == kliq_core.Pos.new(0.0, 0.0)
+    assert e.to_image(kliq_core.Pos.new(424.0, 224.0)) == kliq_core.Pos.new(800.0, 400.0)
+}
+
+test "every drag tool adds one mark, and undo takes it away" {
+    for t in [Tool.Arrow, Tool.Line, Tool.Box, Tool.Pen, Tool.Highlight, Tool.Pixelate, Tool.Blur] {
+        let e = editor()
+        e.update(.Tool { t })
+        drag(mut e, 50.0, 50.0, 150.0, 120.0)
+        assert e.doc.marks.len() == 1
+        assert e.draft is .None && e.gesture is .None
+        e.update(.Undo)
+        assert e.doc.marks.is_empty()
+        e.update(.Redo)
+        assert e.doc.marks.len() == 1
+    }
+}
+
+test "a click without a drag draws nothing" {
+    let e = editor()
+    drag(mut e, 50.0, 50.0, 51.0, 50.0)
+    assert e.doc.marks.is_empty()
+}
+
+test "crop keeps the dragged pixels and fits them; undo restores the view" {
+    let e = editor()
+    e.update(.Tool { t: .Crop })
+    drag(mut e, 74.0, 74.0, 174.0, 124.0)
+    assert e.doc.crop == kliq_core.PxRect { x: 100, y: 100, w: 200, h: 100 }
+    e.update(.Undo)
+    assert e.doc.crop == e.doc.image.bounds() && e.zoom == 0.5
+}
+
+test "zooming keeps the point under the pointer in place" {
+    let e = editor()
+    let p = kliq_core.Pos.new(200.0, 100.0)
+    let was = e.to_image(p)
+    e.update(.Wheel { p, dx: 0.0, dy: -50.0, zoom: true })
+    assert e.zoom > 0.5 && e.to_image(p).dist(was) < 0.01
+    e.update(.Fit)
+    assert e.zoom == 0.5
+}
+
+test "typed text becomes a mark, and blank text does not" {
+    let e = editor()
+    e.update(.Tool { t: .Text })
+    e.update(.Press { p: kliq_core.Pos.new(100.0, 100.0), pan: false })
+    assert e.entry.open
+    e.entry.field.set("Hello")
+    e.update(.Typed)
+    assert !e.entry.open && e.doc.marks.len() == 1
+    e.update(.Press { p: kliq_core.Pos.new(100.0, 150.0), pan: false })
+    e.entry.field.set("   ")
+    e.update(.Tool { t: .Arrow })
+    assert e.doc.marks.len() == 1
+}
+
+test "a selected mark can be moved, restyled and deleted" {
+    let e = editor()
+    e.update(.Tool { t: .Line })
+    drag(mut e, 50.0, 50.0, 150.0, 50.0)
+    e.update(.Tool { t: .Select })
+    drag(mut e, 100.0, 50.0, 100.0, 80.0)
+    assert e.doc.marks[0].shape is .Line { from, .. } && from == kliq_core.Pos.new(52.0, 112.0)
+    e.update(.Color { c: 0x34c759 })
+    assert e.doc.marks[0].color == 0x34c759
+    e.update(.Delete)
+    assert e.doc.marks.is_empty()
+    e.update(.Undo)
+    assert e.doc.marks.len() == 1
+}
+
+test "Escape drops an unfinished drag" {
+    let e = editor()
+    e.update(.Press { p: kliq_core.Pos.new(50.0, 50.0), pan: false })
+    e.update(.Point { p: kliq_core.Pos.new(150.0, 150.0) })
+    e.update(.Escape)
+    e.update(.Release { p: kliq_core.Pos.new(150.0, 150.0) })
+    assert e.doc.marks.is_empty()
+}

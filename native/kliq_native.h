@@ -108,6 +108,8 @@ uint32_t kliq_login_item_set(uint32_t on);
 // Text recognition runs in the background; KLIQ_EVENT_OCR says when the text is ready.
 uint32_t kliq_ocr_start(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h);
 size_t kliq_ocr_text(uint8_t *out, size_t cap);
+// The content of every QR code in the picture, one per line. Shared by all platforms (qr.c).
+size_t kliq_qr_read(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, uint8_t *out, size_t cap);
 
 // Window touches the UI toolkit has no call for. `title` names one of this app's windows.
 uint32_t kliq_window_overlay(const uint8_t *title, size_t len);

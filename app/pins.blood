@@ -1,0 +1,72 @@
+/// Screenshots that float above other windows.
+namespace kliq
+
+pub struct Pin {
+    pub id: u32
+    pub image: kliq_core.Raster
+    pub texture: ui.ImageId = ui.ImageId.none()
+    /// Top left corner in desktop points, and size at scale 1.
+    pub at: kliq_core.Pos
+    pub base: ui.Size
+    pub zoom: f32 = 1.0
+    pub grabbed: Option<kliq_core.Pos> = .None
+}
+
+@derive(Copy)
+pub enum PinMsg {
+    Grab { p: kliq_core.Pos }
+    Drag { p: kliq_core.Pos }
+    Drop
+    Resize { by: f32 }
+    Close
+    Copy
+}
+
+pub fn Pin.size(p: Pin) -> ui.Size { ui.Size { w: p.base.w * p.zoom, h: p.base.h * p.zoom } }
+
+/// Shows `image` at its real size, or smaller when it would cover most of `d`.
+pub fn Pin.new(id: u32, move image: kliq_core.Raster, d: kliq_native.Display) -> Pin {
+    let w = image.w.to_f32() / d.scale
+    let h = image.h.to_f32() / d.scale
+    let fit = kliq_core.fit_scale(w, h, d.w * 0.7, d.h * 0.7, 1.0)
+    let base = ui.Size { w: kliq_core.max_f(w * fit, 40.0), h: kliq_core.max_f(h * fit, 40.0) }
+    let at = kliq_core.Pos.new(d.x + (d.w - base.w) / 2.0, d.y + (d.h - base.h) / 2.0)
+    Pin { id, image: move image, at, base }
+}
+
+/// `Close` and `Copy` are handled by the app.
+pub fn Pin.update(mut p: Pin, m: PinMsg) {
+    match m {
+        .Grab { p: at } => p.grabbed = .Some(at)
+        .Drag { p: to } => {
+            // The window follows the pointer, so positions inside it are always relative to where
+            // it was grabbed.
+            if p.grabbed is .Some(from) { p.at = p.at.moved(to.x - from.x, to.y - from.y) }
+        }
+        .Drop => p.grabbed = .None
+        .Resize { by } => p.zoom = kliq_core.clamp_f(p.zoom * by, 0.2, 4.0)
+        .Close | .Copy => {}
+    }
+}
+
+pub fn draw_pin(p: Pin, mut v: ui.View<PinMsg>) {
+    let size = p.size()
+    let edge = v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.srgb(128, 128, 134, 0.7)) })
+    v.stack("pin", ui.Box { h: .Fill }) { mut v =>
+        v.image("image", size, p.texture)
+        v.rect("edge", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: edge })
+    }
+    v.describe_label("Pinned screenshot")
+    v.on_input_masked(ui.InputMask.empty().with(.Down).with(.Move).with(.Up).with(.Cancel).with(.Wheel)) { move e =>
+        let at = kliq_core.Pos.new(e.x, e.y)
+        match e.kind {
+            .Down { button, clicks } => .Send(if button is .Left && clicks < 2 { .Grab { p: at } } else { .Close })
+            .Move => if p.grabbed is .Some(_) { .Send(.Drag { p: at }) } else { .Pass }
+            .Up { .. } | .Cancel => .Send(.Drop)
+            .Wheel { dy, precise, .. } => .Send(.Resize { by: std.f32.exp(0.0 - dy * (if precise { 0.004 } else { 0.08 })) })
+            _ => .Pass
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .Close)
+    v.key(.Char { ch: 'c' }, ui.Mods { cmd: true }, .Copy)
+}

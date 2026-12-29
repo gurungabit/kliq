@@ -1,0 +1,159 @@
+/// `kliq --screens DIR` draws every window with made-up content and saves the pictures for review.
+namespace kliq
+
+priv fn box(x: u64, y: u64, w: u64, h: u64) -> kliq_core.PxRect { kliq_core.PxRect { x, y, w, h } }
+
+priv fn at(x: f32, y: f32) -> kliq_core.Pos { kliq_core.Pos.new(x, y) }
+
+priv fn add(mut e: Editor, move shape: kliq_core.Shape, color: u32, width: f32) {
+    e.doc.add(kliq_core.Mark { shape: move shape, color, width })
+}
+
+/// A page-like picture: text rows, a coloured card and a button, so marks and effects show.
+fn sample_page(w: u64, h: u64) -> kliq_core.Raster {
+    let r = kliq_core.Raster.filled(w, h, 0xfbfbfdff)
+    r.fill_rect(box(0, 0, w, 76), 0xe9e9eeff)
+    for i in 0..3u64 { r.fill_rect(box(32 + i * 36, 28, 20, 20), [0xff5f57ffu32, 0xfebc2effu32, 0x28c840ffu32][i]) }
+    r.fill_rect(box(60, 130, 460, 40), 0x1d1d1fff)
+    for i in 0..9u64 {
+        let y = 220 + i * 44
+        let x: u64 = 60
+        // Word-sized dashes, so blur and pixelate have something to hide.
+        let n: u64 = 0
+        while x + 40 < w * 6 / 10 {
+            let word = 30 + (i * 37 + n * 53) % 90
+            r.fill_rect(box(x, y, word, 16), 0x55555cff)
+            x += word + 14
+            n += 1
+        }
+    }
+    r.fill_rect(box(w * 66 / 100, 130, w * 28 / 100, 300), 0x5e5ce6ff)
+    r.fill_rect(box(w * 66 / 100 + 40, 360, 180, 44), 0xffffffff)
+    r
+}
+
+priv const DEMO: kliq_native.Display = kliq_native.Display { id: 1, flags: 3, w: 1280.0, h: 800.0, scale: 2.0, px_w: 2560, px_h: 1600 }
+
+priv fn sample_editor(size: ui.Size) -> Editor {
+    let e = Editor.new(1, sample_page(1800, 1040), DEMO)
+    add(mut e, .Highlight { at: kliq_core.PxRect { x: 56, y: 258, w: 520, h: 28 } }, 0xffe14d, 0.0)
+    add(mut e, .Pixelate { at: kliq_core.PxRect { x: 50, y: 340, w: 480, h: 76 } }, 0, 0.0)
+    add(mut e, .Blur { at: kliq_core.PxRect { x: 50, y: 470, w: 480, h: 76 } }, 0, 0.0)
+    add(mut e, .Arrow { from: at(900.0, 760.0), to: at(1290.0, 420.0) }, 0xff3b30, 8.0)
+    add(mut e, .Box { at: kliq_core.Area { x: 1170.0, y: 110.0, w: 540.0, h: 340.0 } }, 0x34c759, 8.0)
+    add(mut e, .Line { from: at(60.0, 185.0), to: at(520.0, 185.0) }, 0x0a84ff, 8.0)
+    add(mut e, .Text { at: at(640.0, 770.0), text: "Look at this button", size: 44.0 }, 0xff3b30, 0.0)
+    let wave: Vec<kliq_core.Pos> = []
+    for i in 0..700u64 {
+        let t = i.to_f32() / 700.0
+        wave.push(at(120.0 + t * 900.0, 900.0 + std.f32.sin(t * 40.0) * 60.0))
+    }
+    add(mut e, .Pen { points: move wave }, 0xff9f0a, 8.0)
+    e.update(.Room { size: stage_of(size) })
+    e
+}
+
+/// Gives every picture in `s` a texture in `win`, which stands in for whichever window is drawn.
+priv fn upload_all(mut s: App, mut win: ui.Window) needs { ui.WindowHost } {
+    for i in 0..s.overlay.panes.len() {
+        let id = win.upload_image(s.overlay.panes[i].shot.rgba, s.overlay.panes[i].shot.w, s.overlay.panes[i].shot.h)
+        s.overlay.panes[i].texture = id
+    }
+    for i in 0..s.editors.len() {
+        let base = s.editors[i].doc.base()
+        s.editors[i].tiles = [Tile { at: base.bounds(), id: win.upload_image(base.rgba, base.w, base.h) }]
+    }
+    for i in 0..s.pins.len() {
+        let id = win.upload_image(s.pins[i].image.rgba, s.pins[i].image.w, s.pins[i].image.h)
+        s.pins[i].texture = id
+    }
+}
+
+/// Draws window `w` of `s` at 2x, exactly as the app does.
+pub fn picture_of(mut s: App, w: Win, size: ui.Size) -> kliq_core.Raster needs { ui.WindowHost } fails { OffscreenError } {
+    offscreen<Msg>((size.w * 2.0).to_u64(), (size.h * 2.0).to_u64(), true) { mut win, mut scene =>
+        upload_all(mut s, mut win)
+        let kind = scene.step_host_with((), mut win, { _s, mut v => draw(w, s, mut v) })
+        let _ = win.present_offscreen(mut scene, kind, false)
+    }?
+}
+
+priv fn save(dir: str, name: str, mut s: App, w: Win, size: ui.Size) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let drawn: Option<kliq_core.Raster> = try picture_of(mut s, w, size)
+    write_screen(dir, name, move drawn)
+}
+
+priv fn write_screen(dir: str, name: str, move drawn: Option<kliq_core.Raster>) needs { std.sys.Fs, std.sys.Stdio } {
+    let picture = drawn ?? kliq_core.Raster.empty()
+    let png = try encode(picture, .Png)
+    let saved = match move png {
+        .Ok(bytes) => (try std.sys.Fs.write_atomic("${dir}/${name}.png", bytes)) is .Ok(_)
+        .Err(_) => false
+    }
+    std.sys.Stdio.eprintln(if saved { "${name}.png" } else { "${name} failed" })
+}
+
+pub fn sample_app() -> App { App { displays: [DEMO], settings: kliq_core.Settings.defaults(is_mac()) } }
+
+priv fn with_editor(move e: Editor) -> App {
+    let s = sample_app()
+    s.editors.push(move e)
+    s
+}
+
+fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let size = ui.Size { w: 1100.0, h: 660.0 }
+    let editor: Win = .Editor { id: 1 }
+    save(dir, "editor", mut with_editor(sample_editor(size)), editor, size)
+    let e = sample_editor(size)
+    e.update(.Tool { t: .Select })
+    e.update(.Wheel { p: at(640.0, 300.0), dx: 0.0, dy: -140.0, zoom: true })
+    e.selected = .Some(4)
+    save(dir, "editor-zoomed", mut with_editor(move e), editor, size)
+    let typing = sample_editor(size)
+    typing.update(.Tool { t: .Text })
+    typing.update(.Press { p: at(300.0, 420.0), pan: false })
+    typing.entry.field.set("Typing here")
+    save(dir, "editor-text", mut with_editor(move typing), editor, size)
+    let cropping = sample_editor(size)
+    cropping.update(.Tool { t: .Crop })
+    cropping.update(.Press { p: at(200.0, 100.0), pan: false })
+    cropping.update(.Point { p: at(800.0, 400.0) })
+    save(dir, "editor-crop", mut with_editor(move cropping), editor, size)
+
+    let screen = ui.Size { w: DEMO.w, h: DEMO.h }
+    for purpose in [Purpose.Shot, Purpose.Measure] {
+        let s = sample_app()
+        s.overlay = Overlay {
+            purpose
+            panes: [Pane { display: DEMO, shot: sample_page(2560, 1600) }]
+            windows: [kliq_native.DesktopWindow { id: 7, x: 820.0, y: 50.0, w: 420.0, h: 180.0 }]
+        }
+        let name = if purpose is .Shot { "overlay" } else { "ruler" }
+        let pane: Win = .Overlay { pane: 0 }
+        s.overlay.move_to(0, at(400.0, 330.0))
+        save(dir, "${name}-start", mut s, pane, screen)
+        s.overlay.move_to(0, at(900.0, 100.0))
+        save(dir, "${name}-hover", mut s, pane, screen)
+        s.overlay.press(0, at(200.0, 80.0))
+        s.overlay.move_to(0, at(700.0, 420.0))
+        save(dir, "${name}-drag", mut s, pane, screen)
+    }
+
+    let s = sample_app()
+    s.panel = Panel { open: true, folder: "/Users/someone/Pictures/Screenshots/Work", taken: [.Text] }
+    save(dir, "settings", mut s, .Settings, settings_size(s.panel))
+    s.panel.recording = .Some(.Window)
+    s.panel.allowed = false
+    s.panel.problem = "⇧⌘2 is already used for “Capture area”."
+    save(dir, "settings-permission", mut s, .Settings, settings_size(s.panel))
+    s.scrolling.push(Scrolling { display: DEMO, at: box(200, 200, 900, 700), stitcher: kliq_core.Stitcher.new(sample_page(900, 700)) })
+    save(dir, "scrolling", mut s, .Banner, BANNER)
+    s.scrolling[0].lost = true
+    save(dir, "scrolling-lost", mut s, .Banner, BANNER)
+    s.pins.push(Pin.new(1, sample_page(900, 520), DEMO))
+    save(dir, "pin", mut s, .Pin { id: 1 }, s.pins[0].size())
+    s.notice = .Some(Notice { text: "Text copied", until_ns: 0, display: DEMO })
+    save(dir, "notice", mut s, .Notice, ui.Size { w: notice_width("Text copied"), h: NOTICE_H })
+    0
+}

@@ -1,0 +1,63 @@
+/// Turns a document into the final picture, and pictures into files.
+namespace kliq
+
+/// Why a picture could not be produced.
+@derive(Copy, Eq, Show)
+pub enum ExportError {
+    /// The GPU did not draw it.
+    Drawing
+    /// The PNG or JPEG encoder refused it.
+    Encoding
+}
+
+/// Tallest strip drawn at once; taller pictures are drawn strip by strip and joined.
+priv const STRIP: u64 = 8192
+
+/// The cropped picture with everything drawn on it, at full resolution. Without drawings the
+/// pixels are copied and never pass through the GPU.
+pub fn flatten(doc: kliq_core.Document) -> kliq_core.Raster needs { ui.WindowHost } fails { ExportError } {
+    let base = doc.base().crop(doc.crop)
+    if !doc.has_drawings() { return base }
+    let out: Vec<u8> = Vec.with_capacity(base.rgba.len())
+    let y: u64 = 0
+    while y < base.h {
+        let h = std.num.min(STRIP, base.h - y)
+        let strip = base.crop(kliq_core.PxRect { x: 0, y, w: base.w, h })
+        let g = Placing { zoom: 1.0, x: 0.0 - doc.crop.x.to_f32(), y: 0.0 - (doc.crop.y + y).to_f32() }
+        let drawn = try draw_over(strip, doc.marks, g)
+        match move drawn {
+            .Ok(r) => out.push_bytes(r.rgba)
+            .Err(_) => fail .Drawing
+        }
+        y += h
+    }
+    kliq_core.Raster { w: base.w, h: base.h, rgba: move out }
+}
+
+priv fn draw_over(base: kliq_core.Raster, marks: Vec<kliq_core.Mark>, g: Placing) -> kliq_core.Raster needs { ui.WindowHost } fails { OffscreenError } {
+    offscreen<Msg>(base.w, base.h, false) { mut win, mut scene =>
+        let id = win.upload_image(base.rgba, base.w, base.h)
+        let size = ui.Size { w: base.w.to_f32(), h: base.h.to_f32() }
+        let kind = scene.step_host_with((), mut win) { _s, mut v =>
+            v.stack("page", ui.Box { h: .Fill }) { mut v =>
+                v.image("image", size, id)
+                for i in 0..marks.len() { draw_mark(mut v, "mark ${i}", marks[i], g, size) }
+            }
+        }
+        let _ = win.present_offscreen(mut scene, kind, false)
+    }?
+}
+
+priv const JPEG_QUALITY: u32 = 92
+
+pub fn encode(r: kliq_core.Raster, format: kliq_core.Format) -> Vec<u8> fails { ExportError } {
+    let picture = image.Image { w: r.w.to_u32(), h: r.h.to_u32(), pixels: r.rgba.clone() }
+    let bytes = match format {
+        .Png => try image.png_encode(picture)
+        .Jpeg => try image.jpeg_encode(picture, JPEG_QUALITY)
+    }
+    match move bytes {
+        .Ok(b) => b
+        .Err(_) => fail .Encoding
+    }
+}

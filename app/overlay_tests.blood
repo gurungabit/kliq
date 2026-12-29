@@ -1,0 +1,66 @@
+namespace kliq
+
+priv fn screen(id: u32, x: f32, w: f32, scale: f32) -> Pane {
+    let px = (w * scale).to_u64()
+    Pane {
+        display: kliq_native.Display { id, x, w, h: 100.0, scale, px_w: px.to_u32(), px_h: (100.0 * scale).to_u32() }
+        shot: kliq_core.Raster.filled(px, (100.0 * scale).to_u64(), 0xffffffff)
+    }
+}
+
+/// A Retina display with an ordinary one on its right, and two overlapping windows.
+priv fn overlay(purpose: Purpose) -> Overlay {
+    Overlay {
+        purpose
+        panes: [screen(1, 0.0, 200.0, 2.0), screen(2, 200.0, 300.0, 1.0)]
+        windows: [
+            kliq_native.DesktopWindow { id: 11, x: 150.0, y: 10.0, w: 100.0, h: 50.0 }
+            kliq_native.DesktopWindow { id: 12, x: 0.0, y: 0.0, w: 500.0, h: 100.0 }
+        ]
+    }
+}
+
+
+test "a drag picks pixels of the display it started on" {
+    let o = overlay(.Shot)
+    o.press(0, at(10.0, 10.0))
+    o.move_to(1, at(260.0, 60.0))
+    assert o.release(at(260.0, 60.0)) == .Some(.Area { pane: 0, at: kliq_core.PxRect { x: 20, y: 20, w: 380, h: 100 } })
+    o.press(1, at(10.0, 10.0))
+    assert o.release(at(60.0, 40.0)) == .Some(.Area { pane: 1, at: kliq_core.PxRect { x: 10, y: 10, w: 50, h: 30 } })
+}
+
+test "a click takes the front window under the pointer, cut to the display" {
+    let o = overlay(.Shot)
+    o.press(1, at(20.0, 20.0))
+    assert o.release(at(21.0, 20.0)) == .Some(.Window { pane: 1, id: 11, at: kliq_core.PxRect { x: 0, y: 10, w: 50, h: 50 } })
+    o.press(0, at(20.0, 20.0))
+    assert o.release(at(20.0, 20.0)) is .Some(.Window { id: 12, .. })
+}
+
+test "text and scrolling need an area" {
+    for purpose in [Purpose.Text, Purpose.Scroll] {
+        let o = overlay(purpose)
+        o.press(0, at(20.0, 20.0))
+        assert o.release(at(20.0, 20.0)) is .None
+        assert o.is_open()
+    }
+}
+
+test "window capture ignores drags" {
+    let o = overlay(.Window)
+    o.press(0, at(10.0, 10.0))
+    assert o.release(at(100.0, 80.0)) is .Some(.Window { .. })
+}
+
+test "the ruler keeps a finished measurement until the next press and picks single pixels" {
+    let o = overlay(.Measure)
+    o.press(0, at(10.0, 10.0))
+    assert o.release(at(60.0, 40.0)) is .None
+    o.move_to(0, at(100.0, 90.0))
+    assert o.dragged(0) == .Some(kliq_core.Area { x: 10.0, y: 10.0, w: 50.0, h: 30.0 })
+    o.press(0, at(30.5, 20.0))
+    assert o.release(at(30.5, 20.0)) == .Some(.Point { pane: 0, x: 61, y: 40 })
+    o.nudge(-1.0, 0.0)
+    assert o.pointer == .Some((0, at(30.0, 20.0)))
+}

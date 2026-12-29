@@ -1,0 +1,156 @@
+/// The settings window, which also explains the screen recording permission.
+namespace kliq
+
+/// What the settings window shows besides the settings themselves.
+pub struct Panel {
+    pub open: bool = false
+    /// The hotkey being recorded.
+    pub recording: Option<kliq_core.Action> = .None
+    /// Why the last change was refused.
+    pub problem: str = ""
+    pub allowed: bool = true
+    pub at_login: bool = false
+    /// The folder captures go to, with the default filled in.
+    pub folder: str = ""
+    /// Hotkeys another app already holds.
+    pub taken: Vec<kliq_core.Action> = []
+}
+
+@derive(Copy)
+pub enum PanelMsg {
+    Record { a: kliq_core.Action }
+    Heard { keys: kliq_core.Hotkey }
+    Clear { a: kliq_core.Action }
+    StopRecording
+    ChooseFolder
+    PickFormat { f: kliq_core.Format }
+    Login { on: bool }
+    OpenPermission
+    Close
+}
+
+/// Tall enough for everything; the permission notice needs more.
+pub fn settings_size(p: Panel) -> ui.Size { ui.Size { w: 520.0, h: if p.allowed { 540.0 } else { 670.0 } } }
+
+pub fn recorder_id() -> ui.Id { ui.key("settings").child("page") }
+
+/// The hotkey a key press means, or `None` for a key Kliq can't register.
+pub fn heard(key: ui.KeyIn, mods: ui.Mods, mac: bool) -> Option<kliq_core.Hotkey> {
+    let code: u32 = match key {
+        .F { n } => kliq_core.FN_BASE + n.to_u32()
+        .Char { ch } => plain_key(ch)
+        _ => 0
+    }
+    if code == 0 { return .None }
+    // Off macOS the toolkit reports Ctrl as `cmd` and the Windows key as `ctrl`.
+    let (main, second) = if mac { (kliq_core.MOD_CMD, kliq_core.MOD_CTRL) } else { (kliq_core.MOD_CTRL, kliq_core.MOD_CMD) }
+    let m: u32 = 0
+    if mods.cmd { m |= main }
+    if mods.ctrl { m |= second }
+    if mods.opt { m |= kliq_core.MOD_ALT }
+    if mods.shift { m |= kliq_core.MOD_SHIFT }
+    .Some(kliq_core.Hotkey { key: code, mods: m })
+}
+
+/// The unshifted key behind a character. Shifted digits follow the US layout.
+priv fn plain_key(ch: u32) -> u32 {
+    if ch >= 'a' && ch <= 'z' { return ch - 32 }
+    if (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') { return ch }
+    let shifted: [u32; 10] = [')', '!', '@', '#', '$', '%', '^', '&', '*', '(']
+    for i in 0..10u64 { if shifted[i] == ch { return 48 + i.to_u32() } }
+    0
+}
+
+pub fn draw_settings(p: Panel, s: kliq_core.Settings, mut v: ui.View<PanelMsg>) {
+    let style = v.style(ui.Style { bg: .Some(PANEL), pad: ui.Insets.xy(28.0, 22.0) })
+    v.col("page", ui.Box { h: .Fill, style, gap: 10.0 }) { mut v =>
+        if !p.allowed { permission(mut v) }
+        heading(mut v, "Hotkeys")
+        for a in kliq_core.ACTIONS { hotkey_row(p, s, a, mut v) }
+        let note = if p.problem.is_empty() { "Click a hotkey, then press the new keys." } else { p.problem.clone() }
+        v.text("note", note, text_style(mut v, 12.0, if p.problem.is_empty() { MUTED } else { ui.Color.srgb(255, 179, 64, 1.0) }))
+        v.spacer("space", .Fill, .Fixed { pt: 6.0 })
+        heading(mut v, "Saving")
+        line(mut v, "folder", "Folder") { mut v =>
+            v.text("path", shorten(p.folder, 34), text_style(mut v, 12.0, MUTED))
+            ui.kit.button(mut v, "choose", "Choose", ui.kit.ButtonStyle { size: .Sm }, .Dark, .ChooseFolder)
+        }
+        line(mut v, "format", "Format") { mut v =>
+            ui.kit.segments(mut v, "pick", ["PNG", "JPEG"], if s.format is .Png { 0 } else { 1 }, 132.0, .Dark, { i => .PickFormat { f: if i == 0 { .Png } else { .Jpeg } } })
+        }
+        v.spacer("space 2", .Fill, .Fixed { pt: 6.0 })
+        heading(mut v, "General")
+        ui.kit.switch_compact(mut v, "login", "Open Kliq at login", p.at_login, .Login { on: !p.at_login }, .Dark)
+    }
+    if p.recording is .Some(_) {
+        v.on_input_masked(ui.InputMask.empty().with(.Key)) { move e =>
+            match e.kind {
+                .Key { key, .. } => {
+                    if key is .Escape { return .Send(.StopRecording) }
+                    match heard(key, e.mods, is_mac()) {
+                        .Some(keys) => .Send(.Heard { keys })
+                        .None => .Take
+                    }
+                }
+                _ => .Pass
+            }
+        }
+    }
+    v.key(.Escape, ui.Mods {}, .Close)
+    v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Close)
+}
+
+priv fn heading<M>(mut v: ui.View<M>, title: str) {
+    let style = v.style(ui.Style { font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD }, color: .Some(TEXT) })
+    v.text(title, title, style)
+    v.describe_heading()
+}
+
+/// One setting: its name on the left, its control on the right.
+@inline
+priv fn line<M>(mut v: ui.View<M>, key: str, title: str, control: |mut ui.View<M>| -> ()) {
+    v.row(key, ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 10.0 }) { mut v =>
+        v.text("title", title, text_style(mut v, 13.0, TEXT))
+        v.space()
+        control(mut v)
+    }
+}
+
+priv fn hotkey_row(p: Panel, s: kliq_core.Settings, a: kliq_core.Action, mut v: ui.View<PanelMsg>) {
+    let keys = s.hotkey(a)
+    let on = p.recording == .Some(a)
+    line(mut v, a.title(), a.title()) { mut v =>
+        if p.taken.contains(a) { v.text("taken", "Used by another app", text_style(mut v, 11.0, ui.Color.srgb(255, 179, 64, 1.0))) }
+        if !keys.is_none() && !on { ui.kit.button(mut v, "clear", "Clear", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Clear { a }) }
+        let style = v.style(ui.Style {
+            font: ui.Font { size_pt: 13.0, align: .Center }
+            color: .Some(if keys.is_none() && !on { MUTED } else { TEXT })
+            bg: .Some(STAGE)
+            hover_bg: .Some(ui.Color.srgb(44, 44, 48, 1.0))
+            radius: 7.0
+            border_w: 1.0
+            border: .Some(if on { ACCENT } else { EDGE })
+        })
+        let label = if on { "Press keys" } else { keys.label(is_mac()) }
+        v.button_box("keys", label, .Fixed { pt: 132.0 }, .Fixed { pt: 28.0 }, style, .Record { a })
+    }
+}
+
+/// The end of a path matters most, so the start gives way.
+fn shorten(path: str, most: u64) -> str {
+    if path.len() <= most { return path.clone() }
+    let from = path.len() - most
+    while from < path.len() && (path.byte(from) & 0xc0) == 0x80 { from += 1 }
+    "…${path[from..]}"
+}
+
+priv fn permission(mut v: ui.View<PanelMsg>) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.srgb(58, 44, 20, 1.0)), radius: 10.0, pad: ui.Insets.xy(14.0, 12.0) })
+    v.col("permission", ui.Box { style, gap: 8.0 }) { mut v =>
+        let title = v.style(ui.Style { font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD }, color: .Some(TEXT) })
+        v.text("title", "Kliq needs permission to see your screen", title)
+        v.text_box("how", "Turn on Kliq under Screen & System Audio Recording, then quit and reopen Kliq. Screenshots stay on this computer.", .Fill, .Hug, text_style(mut v, 12.0, TEXT))
+        main_button(mut v, "open", "Open System Settings", .OpenPermission)
+    }
+    v.spacer("space 0", .Fill, .Fixed { pt: 4.0 })
+}

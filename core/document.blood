@@ -213,7 +213,7 @@ pub fn Mark.moved(m: Mark, dx: f32, dy: f32) -> Mark {
 }
 
 /// Coarse enough that text under the effect can't be read back.
-priv fn effect_size(at: PxRect) -> u64 { std.num.clamp(std.num.min(at.w, at.h) / 6, 12, 48) }
+priv fn effect_size(at: PxRect) -> u64 { std.num.clamp(std.num.min(at.w, at.h) / 4, 16, 64) }
 
 /// The two outer corners of an arrow head at `to`, `size` long.
 pub fn arrow_head(from: Pos, to: Pos, size: f32) -> (Pos, Pos) {

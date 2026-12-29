@@ -1,0 +1,199 @@
+/// The editor window: a toolbar over the stage.
+namespace kliq
+
+pub const BAR: f32 = 48.0
+
+/// Smallest editor window that shows the whole toolbar.
+pub const EDITOR_MIN: ui.Size = ui.Size { w: 900.0, h: 420.0 }
+
+/// The stage left under the toolbar in a window of `size`.
+pub fn stage_of(size: ui.Size) -> ui.Size { ui.Size { w: size.w, h: kliq_core.max_f(size.h - BAR, 1.0) } }
+
+/// The focus target for text being typed; `scope` is the key the editor is drawn under.
+pub fn entry_id() -> ui.Id { ui.key("editor").child("window").child("stage").child("entry").child("field") }
+
+pub fn draw_editor(e: Editor, mut v: ui.View<EditMsg>) {
+    let back = v.style(ui.Style { bg: .Some(STAGE) })
+    v.col("window", ui.Box { h: .Fill, style: back }) { mut v =>
+        toolbar(e, mut v)
+        let stage = v.style(ui.Style { clip_children: true })
+        v.stack("stage", ui.Box { w: .Fixed { pt: e.room.w }, h: .Fixed { pt: e.room.h }, style: stage }) { mut v =>
+            draw_stage(e, mut v)
+            if e.entry.open { draw_entry(e, mut v) }
+        }
+        v.on_input_masked(ui.InputMask.empty().with(.Down).with(.Move).with(.Up).with(.Cancel).with(.Wheel)) { move ev =>
+            let p = kliq_core.Pos.new(ev.x, ev.y)
+            match ev.kind {
+                .Down { button, .. } => .Send(.Press { p, pan: !(button is .Left) })
+                .Move => if e.gesture is .None { .Pass } else { .Send(.Point { p }) }
+                .Up { .. } => .Send(.Release { p })
+                .Cancel => .Send(.Escape)
+                .Wheel { dx, dy, precise } => {
+                    let step: f32 = if precise { 1.0 } else { 24.0 }
+                    .Send(.Wheel { p, dx: dx * step, dy: dy * step, zoom: ev.mods.cmd })
+                }
+                _ => .Pass
+            }
+        }
+    }
+    shortcuts(e, mut v)
+}
+
+priv fn letter(t: str) -> ui.KeyIn { .Char { ch: t.byte(0).to_u32() } }
+
+priv fn shortcuts(e: Editor, mut v: ui.View<EditMsg>) {
+    let cmd = ui.Mods { cmd: true }
+    let cmd_shift = ui.Mods { cmd: true, shift: true }
+    v.key(.Escape, ui.Mods {}, .Escape)
+    if e.entry.open {
+        v.key(.Enter, ui.Mods {}, .Typed)
+    } else {
+        for t in TOOLS { v.key(letter(t.letter()), ui.Mods {}, .Tool { t }) }
+        v.key(.Backspace, ui.Mods {}, .Delete)
+        v.key(.Delete, ui.Mods {}, .Delete)
+        v.key(.Enter, ui.Mods {}, .Do { what: .Copy })
+    }
+    v.key(letter("z"), cmd, .Undo)
+    v.key(letter("z"), cmd_shift, .Redo)
+    v.key(letter("y"), cmd, .Redo)
+    v.key(letter("c"), cmd, .Do { what: .Copy })
+    v.key(letter("s"), cmd, .Do { what: .Save })
+    v.key(letter("s"), cmd_shift, .Do { what: .SaveAs })
+    v.key(letter("p"), cmd, .Do { what: .Pin })
+    v.key(letter("t"), cmd, .Do { what: .Text })
+    v.key(letter("w"), cmd, .Close)
+    v.key(letter("0"), cmd, .Fit)
+    v.key(letter("1"), cmd, .Actual)
+    v.key(letter("="), cmd, .ZoomBy { by: 1.25 })
+    v.key(letter("+"), cmd_shift, .ZoomBy { by: 1.25 })
+    v.key(letter("-"), cmd, .ZoomBy { by: 0.8 })
+}
+
+priv fn gap<M>(mut v: ui.View<M>, key: str) {
+    let line = v.style(ui.Style { bg: .Some(EDGE) })
+    v.rect(key, ui.Box { style: line, w: .Fixed { pt: 1.0 }, h: .Fixed { pt: 20.0 } })
+}
+
+priv fn toolbar(e: Editor, mut v: ui.View<EditMsg>) {
+    let style = v.style(ui.Style { bg: .Some(PANEL), pad: ui.Insets.xy(10.0, 0.0) })
+    v.row("bar", ui.Box { style, h: .Fixed { pt: BAR }, gap: 3.0, align: .Center }) { mut v =>
+        for t in TOOLS {
+            icon_button(mut v, t.letter(), t.title(), if e.tool == t { .On } else { .Idle }, { mut c, st => paint_tool(mut c, st, t) }, .Tool { t })
+        }
+        gap(mut v, "gap 1")
+        for i in 0..COLORS.len() { swatch(mut v, i, COLORS[i], e.color == COLORS[i]) }
+        gap(mut v, "gap 2")
+        for w in 0..3u64 { weight_dot(mut v, w, e.weight == w) }
+        gap(mut v, "gap 3")
+        icon_button(mut v, "undo", "Undo", if e.doc.can_undo() { .Idle } else { .Disabled }, { mut c, st => paint_turn(mut c, st, false) }, .Undo)
+        icon_button(mut v, "redo", "Redo", if e.doc.can_redo() { .Idle } else { .Disabled }, { mut c, st => paint_turn(mut c, st, true) }, .Redo)
+        v.space()
+        let quiet = ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }
+        ui.kit.button(mut v, "zoom", "${(e.zoom * e.scale * 100.0 + 0.5).to_u64()}%", quiet, .Dark, .Fit)
+        ui.kit.button(mut v, "pin", "Pin", quiet, .Dark, .Do { what: .Pin })
+        ui.kit.button(mut v, "save", "Save", ui.kit.ButtonStyle { size: .Sm }, .Dark, .Do { what: .Save })
+        main_button(mut v, "copy", "Copy", .Do { what: .Copy })
+    }
+}
+
+priv const COLOR_NAMES: [str; 6] = ["Red", "Orange", "Green", "Blue", "Black", "White"]
+
+priv fn swatch(mut v: ui.View<EditMsg>, i: u64, color: u32, on: bool) {
+    let ring = v.style(ui.Style { corners: .Circle, border_w: 2.0, border: .Some(if on { TEXT } else { ui.Color.clear() }) })
+    v.stack_at("color", i, ui.Box { w: .Fixed { pt: 24.0 }, h: .Fixed { pt: 24.0 }, style: ring, pad: ui.Insets.xy(4.0, 4.0) }) { mut v =>
+        let dot = v.style(ui.Style { corners: .Circle, bg: .Some(ui.Color.from_rgb(color, 1.0)), border_w: 1.0, border: .Some(EDGE) })
+        v.rect("dot", ui.Box { w: .Fixed { pt: 16.0 }, h: .Fixed { pt: 16.0 }, style: dot })
+    }
+    v.describe_label(COLOR_NAMES[i])
+    v.on_click(.Color { c: color })
+}
+
+priv const WEIGHT_NAMES: [str; 3] = ["Thin", "Medium", "Thick"]
+
+priv fn weight_dot(mut v: ui.View<EditMsg>, w: u64, on: bool) {
+    let side = 5.0 + w.to_f32() * 4.0
+    let inset = (26.0 - side) / 2.0
+    let back = v.style(ui.Style { radius: 7.0, bg: .Some(if on { ui.Color.srgb(255, 255, 255, 0.16) } else { ui.Color.clear() }) })
+    v.stack_at("weight", w, ui.Box { w: .Fixed { pt: 26.0 }, h: .Fixed { pt: 26.0 }, style: back, pad: ui.Insets.xy(inset, inset) }) { mut v =>
+        let dot = v.style(ui.Style { corners: .Circle, bg: .Some(TEXT) })
+        v.rect("dot", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: dot })
+    }
+    v.describe_label(WEIGHT_NAMES[w])
+    v.on_click(.Weight { w })
+}
+
+/// The picture and its marks, clipped to the crop.
+priv fn draw_stage(e: Editor, mut v: ui.View<EditMsg>) {
+    let whole = e.placing()
+    let page = whole.area(kliq_core.Area.of_px(e.doc.crop))
+    let seen = page.clipped(kliq_core.Area { x: 0.0, y: 0.0, w: e.room.w, h: e.room.h })
+    if seen.w <= 0.0 || seen.h <= 0.0 { return }
+    let g = Placing { zoom: whole.zoom, x: whole.x - seen.x, y: whole.y - seen.y }
+    let size = ui.Size { w: seen.w, h: seen.h }
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("place", ui.Box { pad: ui.Insets { left: seen.x, top: seen.y } }) { mut v =>
+        v.stack("page", ui.Box { w: .Fixed { pt: seen.w }, h: .Fixed { pt: seen.h }, style: clip }) { mut v =>
+            for i in 0..e.tiles.len() { draw_tile(mut v, i, e.tiles[i], g) }
+            let moving: Option<u64> = if e.gesture is .Move { index, .. } && e.draft is .Some(_) { .Some(index) } else { .None }
+            for i in 0..e.doc.marks.len() {
+                if moving != .Some(i) { draw_mark(mut v, "mark ${i}", e.doc.marks[i], g, size) }
+            }
+            if e.draft is .Some(m) {
+                if m.is_effect() { effect_preview(mut v, m, g) } else { draw_mark(mut v, "draft", m, g, size) }
+            }
+            if moving is .None && e.selected is .Some(i) { outline(mut v, "selection", g.area(e.doc.marks[i].bounds().grown(4.0 / e.zoom))) }
+            if e.crop_draft is .Some(at) { crop_preview(mut v, g.area(kliq_core.Area.of_px(at)), size) }
+        }
+    }
+}
+
+/// Draws one texture at any offset, even a negative one, which layout can't express: the tile is
+/// laid out at the top left at twice its size, then scaled by half around an anchor chosen so
+/// that it lands where it should.
+priv fn draw_tile<M>(mut v: ui.View<M>, i: u64, t: Tile, g: Placing) {
+    let a = g.area(kliq_core.Area.of_px(t.at))
+    let style = v.style(ui.Style { scale: 0.5, anchor_x: a.x / a.w, anchor_y: a.y / a.h })
+    v.image_styled("tile ${i}", ui.Size { w: a.w * 2.0, h: a.h * 2.0 }, t.id, style)
+}
+
+priv fn outline<M>(mut v: ui.View<M>, key: str, a: kliq_core.Area) {
+    v.stack(key, ui.Box { h: .Fill }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a.x, a.y, a.w, a.h), fill: ui.Color.clear(), radius: 3.0, border_w: 1.5, border_color: ACCENT })
+    }
+}
+
+/// What a pixel effect will cover; its pixels are computed when the drag ends.
+priv fn effect_preview<M>(mut v: ui.View<M>, m: kliq_core.Mark, g: Placing) {
+    let a = g.area(m.bounds())
+    let marker = m.shape is .Highlight { .. }
+    let fill = if marker { ui.Color.from_rgb(m.color, 0.45) } else { ui.Color.srgb(128, 128, 136, 0.6) }
+    v.stack("effect", ui.Box { h: .Fill }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a.x, a.y, a.w, a.h), fill, border_w: if marker { 0.0 } else { 1.0 }, border_color: TEXT })
+    }
+}
+
+priv fn crop_preview<M>(mut v: ui.View<M>, a: kliq_core.Area, size: ui.Size) {
+    let shade = ui.Color.srgb(0, 0, 0, 0.55)
+    let bands: [ui.Rect; 4] = [
+        ui.Rect.new(0.0, 0.0, size.w, kliq_core.max_f(a.y, 0.0))
+        ui.Rect.new(0.0, a.bottom(), size.w, kliq_core.max_f(size.h - a.bottom(), 0.0))
+        ui.Rect.new(0.0, a.y, kliq_core.max_f(a.x, 0.0), a.h)
+        ui.Rect.new(a.right(), a.y, kliq_core.max_f(size.w - a.right(), 0.0), a.h)
+    ]
+    v.stack("crop", ui.Box { h: .Fill }) { mut v =>
+        for band in bands { let _ = v.paint_rect(ui.PaintRect { at: band, fill: shade }) }
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a.x, a.y, a.w, a.h), fill: ui.Color.clear(), border_w: 1.0, border_color: TEXT })
+    }
+}
+
+priv fn draw_entry(e: Editor, mut v: ui.View<EditMsg>) {
+    let p = e.placing().at(e.entry.at)
+    let size = e.text_size() * e.zoom
+    let x = kliq_core.clamp_f(p.x, 0.0, kliq_core.max_f(e.room.w - 60.0, 0.0))
+    let y = kliq_core.clamp_f(p.y, 0.0, kliq_core.max_f(e.room.h - size * LINE, 0.0))
+    let ink = ui.Color.from_rgb(e.color, 1.0)
+    let style = v.style(ui.Style { font: text_font(size), color: .Some(ink), caret_ink: .Some(ink), bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 0.0) })
+    v.stack("entry", ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.text_field("field", "Text", e.entry.field, ui.FieldSpec { h: .Fixed { pt: size * LINE }, style }, { move change => .Type { change: move change } })
+    }
+}

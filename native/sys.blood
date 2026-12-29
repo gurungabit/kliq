@@ -94,6 +94,7 @@ pub extern service Sys {
 
     fn ocr_start(rgba: [u8], w: u32, h: u32) -> u32 = "kliq_ocr_start"
     fn ocr_text(mut out: [u8]) -> u64 = "kliq_ocr_text"
+    fn qr_read(rgba: [u8], w: u32, h: u32, mut out: [u8]) -> u64 = "kliq_qr_read"
 
     fn window_overlay(title: [u8]) -> u32 = "kliq_window_overlay"
     fn app_activate() = "kliq_app_activate"

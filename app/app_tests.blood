@@ -1,0 +1,52 @@
+namespace kliq
+
+priv fn turn(mut s: App, move m: Msg) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    update(mut s, move m, mut cmds)
+}
+
+test "closing one editor leaves the others" {
+    let s = sample_app()
+    for i in 1..4u32 { s.editors.push(Editor.new(i, kliq_core.test_card(20, 20), s.displays[0])) }
+    turn(mut s, .Edit { id: 2, m: .Close })
+    assert s.editors.len() == 2 && s.editors[0].id == 1 && s.editors[1].id == 3
+}
+
+test "only safe, free hotkeys are accepted" {
+    let s = sample_app()
+    let was = s.settings.hotkey(.Area)
+    turn(mut s, .Panel { m: .Record { a: .Area } })
+    turn(mut s, .Panel { m: .Heard { keys: kliq_core.Hotkey { key: 'Q', mods: kliq_core.MOD_SHIFT } } })
+    assert s.settings.hotkey(.Area) == was && !s.panel.problem.is_empty()
+    turn(mut s, .Panel { m: .Heard { keys: s.settings.hotkey(.Scroll) } })
+    assert s.settings.hotkey(.Area) == was && s.panel.recording == .Some(.Area)
+    let fresh = kliq_core.Hotkey { key: 'Q', mods: kliq_core.MOD_ALT }
+    turn(mut s, .Panel { m: .Heard { keys: fresh } })
+    assert s.settings.hotkey(.Area) == fresh && s.panel.recording is .None && s.panel.problem.is_empty()
+}
+
+test "recorded keys mean the same key on every layer of the keyboard" {
+    let shift = ui.Mods { shift: true, cmd: true }
+    assert heard(.Char { ch: '@' }, shift, true) == .Some(kliq_core.Hotkey { key: '2', mods: kliq_core.MOD_SHIFT | kliq_core.MOD_CMD })
+    assert heard(.Char { ch: 's' }, shift, false) == .Some(kliq_core.Hotkey { key: 'S', mods: kliq_core.MOD_SHIFT | kliq_core.MOD_CTRL })
+    assert heard(.F { n: 6u8 }, ui.Mods {}, true) == .Some(kliq_core.Hotkey { key: kliq_core.FN_BASE + 6, mods: 0 })
+    assert heard(.Tab, shift, true) is .None
+}
+
+test "a pin follows the pointer that grabbed it" {
+    let p = Pin.new(1, kliq_core.test_card(200, 100), sample_app().displays[0])
+    let was = p.at
+    p.update(.Grab { p: kliq_core.Pos.new(10.0, 10.0) })
+    p.update(.Drag { p: kliq_core.Pos.new(15.0, 7.0) })
+    assert p.at == was.moved(5.0, -3.0)
+    p.update(.Drop)
+    p.update(.Drag { p: kliq_core.Pos.new(90.0, 90.0) })
+    assert p.at == was.moved(5.0, -3.0)
+}
+
+test "macOS counts window positions up from the bottom" {
+    let d = kliq_native.Display { id: 1, x: 100.0, y: 50.0, w: 800.0, h: 600.0, panel_x: 100.0, panel_y: 250.0, px_w: 800, px_h: 600 }
+    let size = ui.Size { w: 200.0, h: 100.0 }
+    assert window_origin(d, kliq_core.Pos.new(110.0, 70.0), size, true) == ui.app.Point.new(110.0, 730.0)
+    assert window_origin(d, kliq_core.Pos.new(110.0, 70.0), size, false) == ui.app.Point.new(110.0, 270.0)
+}

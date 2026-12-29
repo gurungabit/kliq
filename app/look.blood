@@ -1,0 +1,124 @@
+/// Colours, icons and small controls shared by Kliq's windows.
+namespace kliq
+
+/// The colour of selections and active controls.
+pub const ACCENT: ui.Color = ui.Color.srgb(10, 132, 255, 1.0)
+
+pub const PANEL: ui.Color = ui.Color.srgb(30, 30, 33, 1.0)
+pub const STAGE: ui.Color = ui.Color.srgb(18, 18, 20, 1.0)
+pub const EDGE: ui.Color = ui.Color.srgb(58, 58, 63, 1.0)
+pub const TEXT: ui.Color = ui.Color.srgb(240, 240, 243, 1.0)
+pub const MUTED: ui.Color = ui.Color.srgb(152, 152, 160, 1.0)
+
+pub fn is_mac() -> bool { std.os.target() is .MacOs }
+
+@derive(Copy, Eq)
+pub enum IconState { Idle, On, Disabled }
+
+/// A pressable square with a drawn icon.
+pub fn icon_button<M>(mut v: ui.View<M>, key: str, label: str, state: IconState, paint: |mut ui.canvas.Ctx, ui.canvas.StrokeStyle| -> (), move msg: M) {
+    let ink = match state {
+        .Idle => TEXT
+        .On => ui.Color.srgb(255, 255, 255, 1.0)
+        .Disabled => ui.Color.srgb(92, 92, 98, 1.0)
+    }
+    let style = v.style(ui.Style {
+        radius: 7.0
+        bg: .Some(if state is .On { ACCENT } else { ui.Color.clear() })
+        hover_bg: if state is .Idle { .Some(ui.Color.srgb(255, 255, 255, 0.09)) } else { .None }
+    })
+    v.stack(key, ui.Box { style, w: .Fixed { pt: 30.0 }, h: .Fixed { pt: 30.0 } }) { mut v =>
+        v.canvas_static("icon", ui.Size { w: 30.0, h: 30.0 }) { mut c =>
+            paint(mut c, ui.canvas.StrokeStyle { width: 1.6, ink })
+        }
+    }
+    v.describe_label(label)
+    if !(state is .Disabled) { v.on_click(move msg) }
+}
+
+priv fn path(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, points: [(f32, f32)]) {
+    for i in 1..points.len() {
+        let (ax, ay) = points[i - 1]
+        let (bx, by) = points[i]
+        c.line(ui.canvas.Pt.new(ax, ay), ui.canvas.Pt.new(bx, by), st)
+    }
+}
+
+/// Icons are drawn on a 30 by 30 point square.
+pub fn paint_tool(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, t: Tool) {
+    match t {
+        .Select => path(mut c, st, [(10.0, 7.0), (10.0, 21.0), (13.8, 17.6), (16.2, 23.0), (18.6, 21.9), (16.2, 16.6), (21.0, 16.4), (10.0, 7.0)])
+        .Arrow => {
+            path(mut c, st, [(8.0, 22.0), (21.5, 8.5)])
+            path(mut c, st, [(13.5, 8.0), (22.0, 8.0), (22.0, 16.5)])
+        }
+        .Line => path(mut c, st, [(8.0, 22.0), (22.0, 8.0)])
+        .Box => path(mut c, st, [(8.0, 9.0), (22.0, 9.0), (22.0, 21.0), (8.0, 21.0), (8.0, 9.0)])
+        .Pen => {
+            c.quad_bezier(ui.canvas.Pt.new(7.5, 18.0), ui.canvas.Pt.new(11.0, 5.0), ui.canvas.Pt.new(14.5, 15.0), st)
+            c.quad_bezier(ui.canvas.Pt.new(14.5, 15.0), ui.canvas.Pt.new(18.0, 25.0), ui.canvas.Pt.new(22.5, 11.0), st)
+        }
+        .Text => {
+            path(mut c, st, [(9.0, 11.0), (9.0, 8.5), (21.0, 8.5), (21.0, 11.0)])
+            path(mut c, st, [(15.0, 8.5), (15.0, 22.0)])
+            path(mut c, st, [(12.5, 22.0), (17.5, 22.0)])
+        }
+        .Highlight => {
+            path(mut c, st, [(11.5, 16.0), (18.5, 7.5), (22.0, 10.5), (15.0, 19.0), (11.5, 16.0)])
+            path(mut c, st, [(11.5, 16.0), (10.5, 20.5), (15.0, 19.0)])
+            path(mut c, ui.canvas.StrokeStyle { width: 2.6, ..st }, [(8.0, 23.5), (22.0, 23.5)])
+        }
+        .Pixelate => {
+            for j in 0..3u64 {
+                for i in 0..3u64 {
+                    if (i + j) % 2 == 1 { continue }
+                    let x = 7.5 + i.to_f32() * 5.0
+                    let y = 7.5 + j.to_f32() * 5.0
+                    let (a, b, d, e) = (ui.canvas.Pt.new(x, y), ui.canvas.Pt.new(x + 5.0, y), ui.canvas.Pt.new(x + 5.0, y + 5.0), ui.canvas.Pt.new(x, y + 5.0))
+                    c.tri_solid(a, b, d, st.ink, 0u32)
+                    c.tri_solid(a, d, e, st.ink, 0u32)
+                }
+            }
+        }
+        .Blur => {
+            c.quad_bezier(ui.canvas.Pt.new(15.0, 6.5), ui.canvas.Pt.new(8.5, 14.0), ui.canvas.Pt.new(9.5, 18.0), st)
+            c.quad_bezier(ui.canvas.Pt.new(15.0, 6.5), ui.canvas.Pt.new(21.5, 14.0), ui.canvas.Pt.new(20.5, 18.0), st)
+            c.quad_bezier(ui.canvas.Pt.new(9.5, 18.0), ui.canvas.Pt.new(11.0, 23.5), ui.canvas.Pt.new(15.0, 23.5), st)
+            c.quad_bezier(ui.canvas.Pt.new(20.5, 18.0), ui.canvas.Pt.new(19.0, 23.5), ui.canvas.Pt.new(15.0, 23.5), st)
+        }
+        .Crop => {
+            path(mut c, st, [(10.5, 6.0), (10.5, 19.5), (24.0, 19.5)])
+            path(mut c, st, [(6.0, 10.5), (19.5, 10.5), (19.5, 24.0)])
+        }
+    }
+}
+
+priv fn side(x: f32, flip: bool) -> f32 { if flip { 30.0 - x } else { x } }
+
+/// A curved arrow back, or forward when `flip`.
+pub fn paint_turn(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, flip: bool) {
+    c.line(ui.canvas.Pt.new(side(9.0, flip), 12.0), ui.canvas.Pt.new(side(17.5, flip), 12.0), st)
+    c.quad_bezier(ui.canvas.Pt.new(side(17.5, flip), 12.0), ui.canvas.Pt.new(side(22.5, flip), 12.0), ui.canvas.Pt.new(side(22.5, flip), 16.5), st)
+    c.quad_bezier(ui.canvas.Pt.new(side(22.5, flip), 16.5), ui.canvas.Pt.new(side(22.5, flip), 21.0), ui.canvas.Pt.new(side(17.5, flip), 21.0), st)
+    c.line(ui.canvas.Pt.new(side(17.5, flip), 21.0), ui.canvas.Pt.new(side(12.0, flip), 21.0), st)
+    c.line(ui.canvas.Pt.new(side(12.5, flip), 8.0), ui.canvas.Pt.new(side(8.5, flip), 12.0), st)
+    c.line(ui.canvas.Pt.new(side(8.5, flip), 12.0), ui.canvas.Pt.new(side(12.5, flip), 16.0), st)
+}
+
+/// The one filled button in a window. `ui.kit` has no way to set its accent colour.
+pub fn main_button<M>(mut v: ui.View<M>, key: str, label: str, move msg: M) {
+    let style = v.style(ui.Style {
+        font: ui.Font { size_pt: 11.5, face: ui.FACE_MEDIUM, align: .Center }
+        color: .Some(ui.Color.srgb(255, 255, 255, 1.0))
+        bg: .Some(ACCENT)
+        hover_bg: .Some(ui.Color.srgb(50, 152, 255, 1.0))
+        pressed_bg: .Some(ui.Color.srgb(0, 108, 224, 1.0))
+        radius: 6.0
+        pad: ui.Insets.xy(10.0, 4.0)
+    })
+    v.button_box(key, label, .Hug, .Fixed { pt: 26.0 }, style, move msg)
+}
+
+pub fn text_style<M>(mut v: ui.View<M>, size: f32, color: ui.Color) -> ui.StyleId {
+    v.style(ui.Style { font: ui.Font { size_pt: size }, color: .Some(color) })
+}

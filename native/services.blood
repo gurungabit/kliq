@@ -81,6 +81,8 @@ pub service Ocr {
     /// Starts reading and returns a ticket; `Event.TextReady` carries it when `text` has the result.
     fn start(image: kliq_core.Raster) -> Option<u32>
     fn text() -> str
+    /// The content of the QR codes in `image`, one per line; empty when there are none.
+    fn qr(image: kliq_core.Raster) -> str
 }
 
 priv fn capture_error(code: i32) -> CaptureError {
@@ -261,4 +263,12 @@ pub layer Ocr.Live: Ocr needs { Sys } {
         let got = Sys.ocr_text(mut buf)
         text_of(buf, got)
     }
+    fn qr(image: kliq_core.Raster) -> str {
+        let buf: Vec<u8> = Vec.filled(QR_CAP, 0u8)
+        let n = Sys.qr_read(image.rgba, image.w.to_u32(), image.h.to_u32(), mut buf)
+        text_of(buf, n)
+    }
 }
+
+/// Room for several of the largest QR codes, which hold just under 9,000 bytes each.
+priv const QR_CAP: u64 = 40000

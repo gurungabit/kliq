@@ -2,7 +2,7 @@ namespace kliq
 
 /// Draws `card` as an image that fills the surface and returns what the GPU made of it.
 priv fn round_trip(card: kliq_core.Raster) -> kliq_core.Raster needs { ui.WindowHost } fails { OffscreenError } {
-    offscreen(card.w, card.h) { mut win, mut scene =>
+    offscreen<Msg>(card.w, card.h, false) { mut win, mut scene =>
         let id = win.upload_image(card.rgba, card.w, card.h)
         let size = ui.Size { w: card.w.to_f32(), h: card.h.to_f32() }
         let kind = scene.step_host_with((), mut win, { _s, mut v => v.image("card", size, id) })

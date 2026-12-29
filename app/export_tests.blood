@@ -1,0 +1,33 @@
+namespace kliq
+
+@target(os: "macos")
+test "a drawing changes only the pixels it covers, at full resolution" {
+    provide { ui.WindowHost } {
+        let doc = kliq_core.Document.new(kliq_core.test_card(1200, 700))
+        doc.crop_to(kliq_core.PxRect { x: 101, y: 51, w: 1000, h: 600 })
+        doc.add(kliq_core.Mark { shape: .Line { from: kliq_core.Pos.new(200.0, 300.0), to: kliq_core.Pos.new(400.0, 300.0) }, color: 0x00ff00, width: 10.0 })
+        let got = flatten(doc)?
+        let plain = doc.image.crop(doc.crop)
+        assert got.w == 1000 && got.h == 600
+        assert got.at(200, 249) == 0x00ff00ff
+        let far = kliq_core.PxRect { x: 0, y: 260, w: 1000, h: 340 }
+        assert got.crop(far) == plain.crop(far)
+    }
+}
+
+@target(os: "macos")
+test "a tall picture is drawn in strips without a seam" {
+    provide { ui.WindowHost } {
+        let doc = kliq_core.Document.new(kliq_core.test_card(40, 17000))
+        doc.add(kliq_core.Mark { shape: .Line { from: kliq_core.Pos.new(20.0, 100.0), to: kliq_core.Pos.new(20.0, 16900.0) }, color: 0xff0000, width: 6.0 })
+        let got = flatten(doc)?
+        assert got.h == 17000
+        for y in [200u64, 8191, 8192, 16383, 16384, 16800] { assert got.at(20, y) == 0xff0000ff && got.at(5, y) == doc.image.at(5, y) }
+    }
+}
+
+test "PNG keeps every pixel" {
+    let card = kliq_core.test_card(301, 99)
+    let back = image.decode(encode(card, .Png)?, image.Caps {})?
+    assert back.pixels == card.rgba
+}

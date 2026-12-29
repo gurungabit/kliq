@@ -96,3 +96,6 @@ pub fn Stitcher.push(mut s: Stitcher, move frame: Raster) -> Joined {
     s.rows = move rows
     .Added { rows: d }
 }
+
+/// The whole picture.
+pub fn Stitcher.finish(s: Stitcher) -> Raster { s.picture.crop(s.picture.bounds()) }
