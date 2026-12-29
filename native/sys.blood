@@ -54,6 +54,7 @@ pub const EVENT_MENU: u32 = 2
 pub const EVENT_DISPLAYS: u32 = 3
 pub const EVENT_OCR: u32 = 4
 pub const EVENT_LOOK: u32 = 5
+pub const EVENT_OPEN: u32 = 6
 
 pub extern service Sys {
     fn start() -> i32 = "kliq_start"

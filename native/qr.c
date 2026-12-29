@@ -1,5 +1,6 @@
 // QR codes on every platform, read with quirc.
 #include "kliq_native.h"
+#include <stdbool.h>
 #include "quirc/quirc.h"
 #include <stdlib.h>
 #include <string.h>

@@ -20,6 +20,7 @@ pub fn queue_event(mut s: App, e: kliq_native.Event) {
         .DisplaysChanged => s.jobs.push(.Rearrange)
         .TextReady { .. } => s.jobs.push(.TextReady)
         .LookChanged => s.jobs.push(.ReadLook)
+        .OpenedAgain => s.jobs.push(.ShowSettings)
     }
 }
 
@@ -139,7 +140,7 @@ pub fn apply_hotkeys(mut s: App) needs { kliq_native.Desktop } {
     items.push(kliq_native.MenuItem { id: MENU_SETTINGS, label: "Settings…" })
     items.push(kliq_native.MenuItem {})
     items.push(kliq_native.MenuItem { id: MENU_QUIT, label: "Quit Kliq" })
-    let _ = kliq_native.Desktop.show_tray(items)
+    s.has_tray = kliq_native.Desktop.show_tray(items)
 }
 
 priv fn start(mut s: App, mut r: ui.app.Runner<Win, Msg>, a: kliq_core.Action) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop } {

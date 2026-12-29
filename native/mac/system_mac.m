@@ -44,6 +44,17 @@ void kliq_wake_drain(void) {
     while (g_pipe[0] >= 0 && read(g_pipe[0], buf, sizeof buf) > 0) {}
 }
 
+// Opening the app again, from Finder or Spotlight, only sends the running one an event.
+@interface KliqReopen : NSObject
+@end
+@implementation KliqReopen
+- (void)open:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply {
+    (void)event;
+    (void)reply;
+    kliq_mac_push(KLIQ_EVENT_OPEN, 0, kliq_now_ns());
+}
+@end
+
 int32_t kliq_start(void) {
     if (g_pipe[0] >= 0) return KLIQ_OK;
     if (pipe(g_pipe) != 0) return KLIQ_ERR_FAILED;
@@ -51,6 +62,13 @@ int32_t kliq_start(void) {
         fcntl(g_pipe[i], F_SETFL, O_NONBLOCK);
         fcntl(g_pipe[i], F_SETFD, FD_CLOEXEC);
     }
+    // Later, because AppKit puts its own handler there while the app launches.
+    dispatch_async(dispatch_get_main_queue(), ^{
+        static KliqReopen *again;
+        again = [KliqReopen new];
+        [NSAppleEventManager.sharedAppleEventManager setEventHandler:again andSelector:@selector(open:reply:)
+            forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
+    });
     [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidChangeScreenParametersNotification
         object:nil queue:nil usingBlock:^(NSNotification *note) {
             (void)note;

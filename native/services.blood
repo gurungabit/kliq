@@ -40,6 +40,8 @@ pub enum Event {
     DisplaysChanged
     TextReady { ticket: u32 }
     LookChanged
+    /// The user started Kliq again while it was running.
+    OpenedAgain
 }
 
 /// One line of the tray menu; an empty label draws a separator.
@@ -52,6 +54,7 @@ pub struct MenuItem {
 
 /// The parts of the desktop around the app: events, hotkeys, tray, clipboard, dialogs and folders.
 pub service Desktop {
+    /// Connects to the desktop; false when that fails or another Kliq is already running.
     fn start() -> bool
     fn next_event() -> Option<Event>
     /// A descriptor that becomes readable with a new event, where the platform has one.
@@ -60,6 +63,7 @@ pub service Desktop {
     fn now_ns() -> u64
     fn set_hotkey(id: u32, keys: kliq_core.Hotkey) -> bool
     fn clear_hotkey(id: u32)
+    /// False when this desktop has no place for a tray icon.
     fn show_tray(items: [MenuItem]) -> bool
     fn copy_png(png: [u8]) -> bool
     fn copy_text(text: str) -> bool
@@ -201,6 +205,7 @@ pub layer Desktop.Live: Desktop needs { Sys } {
                 EVENT_MENU => return .Some(.Menu { id: ev.id })
                 EVENT_DISPLAYS => return .Some(.DisplaysChanged)
                 EVENT_LOOK => return .Some(.LookChanged)
+                EVENT_OPEN => return .Some(.OpenedAgain)
                 EVENT_OCR => return .Some(.TextReady { ticket: ev.id })
                 _ => {}
             }

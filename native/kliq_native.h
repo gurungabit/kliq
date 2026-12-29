@@ -45,6 +45,7 @@ typedef struct KliqEvent {
 #define KLIQ_EVENT_DISPLAYS 3u  // displays were added, removed or rearranged
 #define KLIQ_EVENT_LOOK 5u      // the system switched between light and dark
 #define KLIQ_EVENT_OCR 4u       // id: the ticket kliq_ocr_start returned
+#define KLIQ_EVENT_OPEN 6u      // the user started Kliq again while it was running
 
 #define KLIQ_MOD_CMD 1u
 #define KLIQ_MOD_SHIFT 2u

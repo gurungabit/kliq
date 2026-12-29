@@ -75,6 +75,7 @@ pub struct App {
     pub wake_fd: Option<i32> = .None
     pub look: Look = Look { dark: true }
     pub quitting: bool = false
+    pub has_tray: bool = true
     /// `--check` is running and needs regular turns.
     pub checking: bool = false
 }
