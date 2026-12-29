@@ -5,7 +5,7 @@
 namespace kliq
 
 @derive(Copy, Eq, Show)
-priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Shelf, Shelved, Timer, Timed, Bare, Read, Reading, Hide, Hidden, Scroll, Scrolling, Record, Recording, Recorded, Trimming, Trimmed, Again, Gif, Done }
+priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Shelf, Shelved, Timer, Timed, Bare, Read, Reading, Hide, Hidden, Scroll, Scrolling, Record, Recording, Recorded, Trimming, TrimShown, Trimmed, Again, Gif, Done }
 
 pub struct Check {
     pub dir: str
@@ -509,6 +509,11 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             for one in s.trim[0].stills { if one.texture.is_none() { return true } }
             let long = s.trim[0].info.ms
             c.say("trim window", long > 3500 && long < 5000 && s.trim[0].info.sound == 1, "${long} ms, ${s.trim[0].info.w} by ${s.trim[0].info.h} pixels, ${s.trim[0].stills.len()} pictures in the strip")
+            // The pictures can be there before the window has appeared.
+            c.go(.TrimShown, 700)
+        }
+        .TrimShown => {
+            let long = s.trim[0].info.ms
             let _ = c.own_window(s, "trim window on the screen", s.trim[0].size)
             s.trim[0].part = kliq_core.Part { from: 1000, to: 3000, long }
             s.saved = .None
