@@ -698,7 +698,7 @@ void kliq_tray_group_end(void) {
     g_mutex_unlock(&g_menu_mu);
 }
 
-void kliq_tray_picture(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, uint32_t exact) {
+void kliq_tray_picture(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h) {
     if (!rgba || w == 0 || h == 0 || len < (size_t)w * h * 4) return;
     png_image img = { .version = PNG_IMAGE_VERSION, .width = w, .height = h, .format = PNG_FORMAT_RGBA };
     png_alloc_size_t n = PNG_IMAGE_PNG_SIZE_MAX(img);
@@ -837,57 +837,442 @@ void kliq_reveal(const uint8_t *path, size_t len) {
 
 // Text recognition with Tesseract, a separate program the user installs
 
-typedef struct OcrJob { uint32_t ticket; GBytes *picture; } OcrJob;
+typedef struct Picture { const uint8_t *rgba; int32_t w, h; } Picture;
+// A word, or for a moment a line: a place in the picture and its text.
+typedef struct Found { uint32_t line; int32_t x0, y0, x1, y1; char *text; } Found;
+typedef struct OcrJob { uint32_t ticket; Picture all; bool exact; } OcrJob;
 static GMutex g_ocr_mu;
-static char *g_ocr_text;
-static uint32_t g_ocr_ticket;
+static char *g_ocr_text, *g_ocr_words;
+static uint32_t g_ocr_ticket, g_ocr_done;
 
-static gpointer ocr_thread(gpointer data) {
-    OcrJob *job = data;
+static const uint8_t *pixel(Picture p, int32_t x, int32_t y) { return p.rgba + ((size_t)y * (size_t)p.w + (size_t)x) * 4; }
+static int32_t apart(const uint8_t *a, const uint8_t *b) { return MAX(MAX(abs(a[0] - b[0]), abs(a[1] - b[1])), abs(a[2] - b[2])); }
+
+static void forget_word(gpointer w) { g_free(((Found *)w)->text); }
+
+// Runs Tesseract over a picture in one of the plain formats. Its answer holds the text, and a table
+// with the places.
+static char *tesseract(GBytes *picture, bool exact) {
+    static const char *const usual[] = { "tesseract", "stdin", "stdout", "-c", "tessedit_create_txt=1", "-c", "tessedit_create_tsv=1", NULL };
+    // 11: text in any place and no order, which is what a screen is. Without the lists of words.
+    static const char *const letters[] = { "tesseract", "stdin", "stdout", "--psm", "11", "-c", "load_system_dawg=0", "-c", "load_freq_dawg=0", "-c", "tessedit_create_tsv=1", NULL };
+    GSubprocessLauncher *l = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);
+    // Parts are read at the same time. One of them is no quicker with more threads.
+    if (exact) g_subprocess_launcher_setenv(l, "OMP_THREAD_LIMIT", "1", TRUE);
+    GSubprocess *p = g_subprocess_launcher_spawnv(l, exact ? letters : usual, NULL);
     GBytes *said = NULL;
-    GSubprocess *p = g_subprocess_new(G_SUBPROCESS_FLAGS_STDIN_PIPE | G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL,
-        "tesseract", "stdin", "stdout", NULL);
-    char *text = NULL;
-    if (p && g_subprocess_communicate(p, job->picture, NULL, &said, NULL, NULL) && g_subprocess_get_successful(p) && said) {
+    char *out = NULL;
+    if (p && g_subprocess_communicate(p, picture, NULL, &said, NULL, NULL) && g_subprocess_get_successful(p) && said) {
         gsize n = 0;
         const char *s = g_bytes_get_data(said, &n);
-        text = g_strstrip(g_utf8_make_valid(s ? s : "", (gssize)n));
+        out = g_utf8_make_valid(s ? s : "", (gssize)n);
     }
     if (said) g_bytes_unref(said);
     if (p) g_object_unref(p);
+    g_object_unref(l);
+    return out;
+}
+
+// Splits an answer into its text and its words. The table has twelve columns: the kind of row, five
+// numbers that count, the place, how sure it is, and the word.
+static char *split_answer(const char *said, GArray *words) {
+    GString *text = g_string_new(NULL);
+    char **rows = g_strsplit(said, "\n", -1), last[64] = "";
+    uint32_t line = 0;
+    for (char **r = rows; *r; r++) {
+        char **c = g_strsplit(*r, "\t", 12);
+        if (g_strv_length(c) < 12) {
+            g_string_append(text, *r);
+            if (r[1]) g_string_append_c(text, '\n');
+        } else if (strcmp(c[0], "5") == 0) {
+            char here[64];
+            g_snprintf(here, sizeof here, "%s %s %s", c[2], c[3], c[4]);
+            int32_t x = atoi(c[6]), y = atoi(c[7]);
+            GString *word = g_string_new(NULL);
+            for (const char *t = c[11]; *t; t = g_utf8_next_char(t)) if (!g_unichar_isspace(g_utf8_get_char(t))) g_string_append_unichar(word, g_utf8_get_char(t));
+            if (word->len > 0) {
+                if (words->len > 0 && strcmp(here, last) != 0) line++;
+                g_strlcpy(last, here, sizeof last);
+                g_array_append_val(words, ((Found){ .line = line, .x0 = x, .y0 = y, .x1 = x + atoi(c[8]), .y1 = y + atoi(c[9]), .text = g_strdup(word->str) }));
+            }
+            g_string_free(word, TRUE);
+        }
+        g_strfreev(c);
+    }
+    g_strfreev(rows);
+    return g_strstrip(g_string_free(text, FALSE));
+}
+
+// Places. Tesseract is often wrong by some pixels, and by whole letters where it cuts a word in two.
+// The picture shows better where the ink is: a row or a column that is all one colour has none.
+
+static bool inked(Picture p, int32_t x, int32_t y, int32_t dx, int32_t dy, int32_t n) {
+    if (x < 0 || y < 0 || x >= p.w || y >= p.h) return false;
+    uint8_t low[3] = { 255, 255, 255 }, high[3] = { 0, 0, 0 };
+    for (; n-- > 0 && x < p.w && y < p.h; x += dx, y += dy) {
+        const uint8_t *c = pixel(p, x, y);
+        for (int k = 0; k < 3; k++) { low[k] = MIN(low[k], c[k]); high[k] = MAX(high[k], c[k]); }
+    }
+    return apart(low, high) > 24;
+}
+
+// Moves an edge outwards over the ink that follows, across gaps of up to `gap`, at most to `end`.
+static int32_t follow(Picture p, int32_t from, int32_t end, int32_t y, int32_t n, int32_t gap) {
+    int32_t step = end < from ? -1 : 1, edge = from;
+    for (int32_t x = from; x != end && abs(x - edge) <= gap; x += step)
+        if (inked(p, step < 0 ? x - 1 : x, y, 0, 1, n)) edge = x + step;
+    return edge;
+}
+
+static int by_size(const void *a, const void *b) { return *(const int32_t *)a - *(const int32_t *)b; }
+
+// Whether two words that stand this close are parts of one, `high` being the height of the line. A
+// space is hardly ever less than a quarter of that. Typewriter fonts have wide gaps beside narrow
+// signs, so there what the words say helps: a sentence doesn't go on in small letters after its dot.
+static bool belongs_together(const char *a, const char *b, int32_t gap, int32_t high) {
+    static const char links[] = "-_@=/";
+    bool plain = true;  // two ordinary words, which small print can bring close
+    for (const char *c = a; *c; c++) plain = plain && !g_ascii_isdigit(*c) && !g_ascii_ispunct(*c);
+    for (const char *c = b; *c; c++) plain = plain && !g_ascii_isdigit(*c) && !g_ascii_ispunct(*c);
+    if (gap <= MAX(high / (plain ? 9 : 5), 1)) return true;
+    char end = a[strlen(a) - 1];
+    if (gap * 20 > high * 9 || !a[1] || !b[1]) return false;
+    return (end == '.' && (g_ascii_islower(*b) || g_ascii_isdigit(*b) || strchr(b, '@'))) || strchr(links, end) || strchr(links, *b);
+}
+
+// Puts the words of one line where their ink is. With `join`, two of them become one when there is
+// no room for a space in between.
+static void tidy_line(Picture p, GArray *out, Found *w, uint32_t n, bool join) {
+    int32_t top = p.h, bottom = 0, *highs = g_new(int32_t, n);
+    for (uint32_t i = 0; i < n; i++) highs[i] = w[i].y1 - w[i].y0;
+    qsort(highs, n, sizeof *highs, by_size);
+    int32_t high = MAX(highs[n / 2], 4);
+    g_free(highs);
+    for (uint32_t i = 0; i < n; i++) {
+        if (w[i].y1 - w[i].y0 > high * 2) continue;
+        top = MIN(top, w[i].y0);
+        bottom = MAX(bottom, w[i].y1);
+    }
+    high = MAX(bottom - top, 4);
+    // A little more than the line, or a letter as high as the line looks like one colour.
+    top = MAX(top - 2, 0);
+    bottom = MIN(bottom + 2, p.h);
+    w[0].x0 = follow(p, w[0].x0, MAX(w[0].x0 - high * 3 / 2, 0), top, bottom - top, high / 3);
+    w[n - 1].x1 = follow(p, w[n - 1].x1, MIN(w[n - 1].x1 + high * 3 / 2, p.w), top, bottom - top, high / 3);
+    uint32_t begin = out->len;
+    g_array_append_val(out, w[0]);
+    for (uint32_t i = 1; i < n; i++) {
+        Found *a = &g_array_index(out, Found, out->len - 1), *b = &w[i];
+        // The widest gap that touches the space between the two is where one ends and the other begins.
+        int32_t from = MAX(a->x1 - high / 2, a->x0), to = MIN(b->x0 + high / 2, b->x1), best = 0, best_at = a->x1, run = 0;
+        for (int32_t x = from; x <= to; x++) {
+            if (x < to && !inked(p, x, top, 0, 1, bottom - top)) { run++; continue; }
+            if (run > best && x > a->x1 - 1 && x - run < b->x0 + 1) { best = run; best_at = x - run; }
+            run = 0;
+        }
+        if (join && belongs_together(a->text, b->text, best, high)) {
+            char *both = g_strconcat(a->text, b->text, NULL);
+            g_free(a->text);
+            g_free(b->text);
+            *a = (Found){ .line = a->line, .x0 = a->x0, .y0 = MIN(a->y0, b->y0), .x1 = MAX(a->x1, b->x1), .y1 = MAX(a->y1, b->y1), .text = both };
+            continue;
+        }
+        if (best > 0) {
+            a->x1 = MAX(a->x1, best_at);
+            b->x0 = MIN(b->x0, best_at + best);
+        }
+        g_array_append_val(out, *b);
+    }
+    for (uint32_t i = begin; i < out->len; i++) {
+        Found *a = &g_array_index(out, Found, i);
+        for (int32_t k = 0; k < high / 3 && inked(p, a->x0, a->y0 - 1, 1, 0, a->x1 - a->x0); k++) a->y0--;
+        for (int32_t k = 0; k < high / 3 && inked(p, a->x0, a->y1, 1, 0, a->x1 - a->x0); k++) a->y1++;
+        // The palest edge of a letter.
+        a->x0 = MAX(a->x0 - 1, 0);
+        a->y0 = MAX(a->y0 - 1, 0);
+        a->x1 = MIN(a->x1 + 1, p.w);
+        a->y1 = MIN(a->y1 + 1, p.h);
+    }
+}
+
+static GArray *tidy(Picture p, GArray *words, bool join) {
+    GArray *out = g_array_new(FALSE, FALSE, sizeof(Found));
+    g_array_set_clear_func(out, forget_word);
+    for (uint32_t i = 0, n; i < words->len; i += n) {
+        Found *w = &g_array_index(words, Found, i);
+        for (n = 1; i + n < words->len && w[n].line == w->line; n++) {}
+        tidy_line(p, out, w, n, join);
+    }
+    g_array_free(words, TRUE);  // its texts live on in `out`
+    return out;
+}
+
+// Reading exactly. A screen has light and dark parts, buttons and bubbles, and Tesseract looks for
+// dark text on light paper. So everything becomes that first: how far each pixel is from the colour
+// behind it. That colour is the one of the nearest small square without any drawing in it; lines of
+// letters are thinner than such a square.
+
+#define SQUARE 6
+
+static uint8_t *on_paper(Picture p) {
+    size_t w = (size_t)p.w, size = w * (size_t)p.h;
+    uint32_t *behind = g_try_malloc_n(size, 4);
+    uint16_t *far = g_try_malloc_n(size, 2);
+    uint8_t *out = g_try_malloc(size);
+    int32_t *rows = g_new0(int32_t, w);
+    if (!behind || !far || !out) { g_free(behind); g_free(far); g_free(out); g_free(rows); return NULL; }
+    memset(far, 0xff, size * 2);
+    for (int32_t y = 0; y < p.h; y++) {
+        int32_t same = 0;
+        for (int32_t x = p.w - 1; x >= 0; x--) {
+            const uint8_t *c = pixel(p, x, y);
+            same = x + 1 < p.w && apart(c, c + 4) <= 3 ? same + 1 : 1;
+            rows[x] = same < SQUARE ? 0 : y > 0 && rows[x] > 0 && apart(c, c - w * 4) <= 3 ? rows[x] + 1 : 1;
+            for (int32_t up = rows[x] < SQUARE ? SQUARE : rows[x] == SQUARE ? SQUARE - 1 : 0; up >= 0 && up < SQUARE; up--)
+                for (int32_t k = 0; k < SQUARE; k++) {
+                    size_t at = (size_t)(y - up) * w + (size_t)(x + k);
+                    if (far[at] == 0) continue;
+                    far[at] = 0;
+                    memcpy(&behind[at], pixel(p, x + k, y - up), 4);
+                }
+        }
+    }
+    g_free(rows);
+    // The nearest square is found by passing it on, once in each direction.
+#define PASS(from) do { size_t f = (from); if (far[f] < 0xfffe && far[f] + 1 < far[at]) { far[at] = (uint16_t)(far[f] + 1); behind[at] = behind[f]; } } while (0)
+    for (size_t at = 0; at < size; at++) {
+        if (at >= w) PASS(at - w);
+        if (at % w > 0) PASS(at - 1);
+    }
+    for (size_t at = size; at-- > 0;) {
+        if (at + w < size) PASS(at + w);
+        if (at % w + 1 < w) PASS(at + 1);
+    }
+#undef PASS
+    for (size_t at = 0; at < size; at++)
+        out[at] = far[at] == 0xffff ? p.rgba[at * 4 + 1] : (uint8_t)(255 - MAX(apart(p.rgba + at * 4, (const uint8_t *)&behind[at]) - 4, 0));
+    g_free(behind);
+    g_free(far);
+    return out;
+}
+
+// Pale print next to black print gets lost, so it is made darker where nothing around it is dark.
+static void darken_pale(uint8_t *paper, int32_t w, int32_t h) {
+    const int32_t wide = 32, tall = 16, across = (w + wide - 1) / wide, down = (h + tall - 1) / tall;
+    uint8_t *ink = g_malloc0((size_t)across * (size_t)down);
+    for (int32_t y = 0; y < h; y++)
+        for (int32_t x = 0; x < w; x++) {
+            uint8_t *most = &ink[(y / tall) * across + x / wide];
+            *most = MAX(*most, (uint8_t)(255 - paper[(size_t)y * (size_t)w + (size_t)x]));
+        }
+    for (int32_t ty = 0; ty < down; ty++)
+        for (int32_t tx = 0; tx < across; tx++) {
+            int32_t most = 0;
+            for (int32_t y = MAX(ty - 1, 0); y <= MIN(ty + 1, down - 1); y++)
+                for (int32_t x = MAX(tx - 1, 0); x <= MIN(tx + 1, across - 1); x++) most = MAX(most, ink[y * across + x]);
+            if (most < 20 || most >= 200) continue;
+            for (int32_t y = ty * tall; y < MIN((ty + 1) * tall, h); y++)
+                for (int32_t x = tx * wide; x < MIN((tx + 1) * wide, w); x++) {
+                    uint8_t *c = &paper[(size_t)y * (size_t)w + (size_t)x];
+                    *c = (uint8_t)(255 - (255 - *c) * 200 / most);
+                }
+        }
+    g_free(ink);
+}
+
+// Whether the text is small: Tesseract reads best when lines are about 25 pixels high. In strips a few
+// letters wide, rows with ink that follow each other are as high as the letters.
+static bool is_small(const uint8_t *paper, int32_t w, int32_t h) {
+    uint32_t count[64] = { 0 }, all = 0;
+    for (int32_t left = 0; left < w; left += 48) {
+        int32_t run = 0;
+        for (int32_t y = 0; y <= h; y++) {
+            uint32_t ink = 0;
+            for (int32_t x = left; y < h && x < MIN(left + 48, w); x++) ink += paper[(size_t)y * (size_t)w + (size_t)x] < 160;
+            if (ink > 0) { run++; continue; }
+            if (run >= 5 && run < 64) { count[run]++; all++; }
+            run = 0;
+        }
+    }
+    uint32_t below = 0;
+    int32_t middle = 0;
+    while (middle < 63 && below * 2 < all) below += count[++middle];
+    return middle < 16;
+}
+
+// The paper as a file, twice as large if `twice`, with a soft step between pixels.
+static GBytes *enlarged(const uint8_t *paper, int32_t w, int32_t h, bool twice) {
+    int32_t by = twice ? 2 : 1;
+    char head[48];
+    size_t n = (size_t)g_snprintf(head, sizeof head, "P5 %d %d 255\n", w * by, h * by), size = (size_t)(w * by) * (size_t)(h * by);
+    uint8_t *file = g_try_malloc(n + size), *to = file + n;
+    if (!file) return NULL;
+    memcpy(file, head, n);
+    if (!twice) memcpy(to, paper, size);
+    for (int32_t y = 0; twice && y < h * 2; y++) {
+        const uint8_t *near = paper + (size_t)(y / 2) * (size_t)w, *next = paper + (size_t)CLAMP(y / 2 + (y % 2 ? 1 : -1), 0, h - 1) * (size_t)w;
+        for (int32_t x = 0; x < w * 2; x++) {
+            int32_t a = x / 2, b = CLAMP(a + (x % 2 ? 1 : -1), 0, w - 1);
+            *to++ = (uint8_t)((9 * near[a] + 3 * near[b] + 3 * next[a] + next[b] + 8) / 16);
+        }
+    }
+    return g_bytes_new_take(file, n + size);
+}
+
+// Part of a picture between two of its rows, and the words in it.
+typedef struct Part { Picture all; int32_t top, bottom; GArray *words; } Part;
+
+static void read_part(gpointer data, gpointer unused) {
+    (void)unused;
+    Part *t = data;
+    // Some rows more on both sides, so that a line beside the cut is whole in the part it belongs to.
+    int32_t from = MAX(t->top - 40, 0), to = MIN(t->bottom + 40, t->all.h);
+    Picture p = { pixel(t->all, 0, from), t->all.w, to - from };
+    uint8_t *paper = on_paper(p);
+    if (!paper) return;
+    darken_pale(paper, p.w, p.h);
+    bool twice = is_small(paper, p.w, p.h);
+    GBytes *file = enlarged(paper, p.w, p.h, twice);
+    g_free(paper);
+    char *said = file ? tesseract(file, true) : NULL;
+    if (file) g_bytes_unref(file);
+    if (!said) return;
+    GArray *words = g_array_new(FALSE, FALSE, sizeof(Found));
+    g_free(split_answer(said, words));
+    g_free(said);
+    for (guint i = 0; i < words->len;) {
+        Found *w = &g_array_index(words, Found, i);
+        if (twice) { w->x0 /= 2; w->y0 /= 2; w->x1 = (w->x1 + 1) / 2; w->y1 = (w->y1 + 1) / 2; }
+        w->y0 += from;
+        w->y1 += from;
+        int32_t middle = (w->y0 + w->y1) / 2;
+        if (middle >= t->top && middle < t->bottom) { i++; continue; }
+        g_free(w->text);
+        g_array_remove_index(words, i);
+    }
+    t->words = tidy(t->all, words, true);
+}
+
+// Where to cut below `top`: a row without anything in it if there is one, else the calmest.
+static int32_t cut_below(Picture p, int32_t top) {
+    const int32_t least = 200, most = 400;
+    if (p.h - top <= most) return p.h;
+    int32_t best = 0;
+    uint32_t calmest = UINT32_MAX;
+    for (int32_t y = top + most; y > top + least && calmest > 0; y--) {
+        uint32_t steps = 0;
+        for (int32_t x = 1; x < p.w; x++) steps += apart(pixel(p, x, y), pixel(p, x - 1, y)) > 12;
+        if (steps < calmest) { calmest = steps; best = y; }
+    }
+    return best;
+}
+
+// A tall picture is read in parts at the same time. False when a part could not be read.
+static bool read_exactly(Picture p, GArray **words) {
+    GArray *parts = g_array_new(FALSE, FALSE, sizeof(Part));
+    for (int32_t top = 0, next; top < p.h; top = next) {
+        next = cut_below(p, top);
+        g_array_append_val(parts, ((Part){ .all = p, .top = top, .bottom = next }));
+    }
+    GThreadPool *pool = g_thread_pool_new(read_part, NULL, (gint)CLAMP(g_get_num_processors(), 1u, 4u), FALSE, NULL);
+    for (guint i = 0; i < parts->len; i++) g_thread_pool_push(pool, &g_array_index(parts, Part, i), NULL);
+    g_thread_pool_free(pool, FALSE, TRUE);
+    bool ok = true;
+    uint32_t line = 0;
+    for (guint i = 0; i < parts->len; i++) {
+        GArray *some = g_array_index(parts, Part, i).words;
+        if (!some) { ok = false; continue; }
+        uint32_t first = line;
+        for (guint k = 0; k < some->len; k++) {
+            Found w = g_array_index(some, Found, k);
+            w.line += first;
+            line = w.line + 1;
+            g_array_append_val(*words, w);
+        }
+        g_array_set_clear_func(some, NULL);
+        g_array_free(some, TRUE);
+    }
+    g_array_free(parts, TRUE);
+    return ok;
+}
+
+static char *read_usually(Picture p, GArray **words) {
+    // The simplest format there is: a line of text, then the raw colours.
+    char head[48];
+    size_t n = (size_t)g_snprintf(head, sizeof head, "P6 %d %d 255\n", p.w, p.h), size = (size_t)p.w * (size_t)p.h;
+    uint8_t *ppm = g_malloc(n + size * 3);
+    memcpy(ppm, head, n);
+    for (size_t i = 0; i < size; i++) memcpy(ppm + n + i * 3, p.rgba + i * 4, 3);
+    GBytes *file = g_bytes_new_take(ppm, n + size * 3);
+    char *said = tesseract(file, false), *text = NULL;
+    g_bytes_unref(file);
+    if (!said) return NULL;
+    GArray *raw = g_array_new(FALSE, FALSE, sizeof(Found));
+    text = split_answer(said, raw);
+    g_free(said);
+    g_array_free(*words, TRUE);
+    *words = tidy(p, raw, false);
+    return text;
+}
+
+static gpointer ocr_thread(gpointer data) {
+    OcrJob *job = data;
+    GArray *words = g_array_new(FALSE, FALSE, sizeof(Found));
+    g_array_set_clear_func(words, forget_word);
+    GString *lines = g_string_new(NULL), *rows = g_string_new(NULL);
+    char *text = NULL;
+    bool ok = true;
+    if (job->exact) ok = read_exactly(job->all, &words); else ok = (text = read_usually(job->all, &words)) != NULL;
+    for (guint i = 0; i < words->len; i++) {
+        const Found *w = &g_array_index(words, Found, i);
+        g_string_append_printf(rows, "%u %d %d %d %d %s\n", w->line, w->x0, w->y0, w->x1 - w->x0, w->y1 - w->y0, w->text);
+        if (i > 0) g_string_append_c(lines, w[-1].line == w->line ? ' ' : '\n');
+        g_string_append(lines, w->text);
+    }
+    if (job->exact && ok) text = g_strdup(lines->str);
+    g_string_free(lines, TRUE);
+    g_array_free(words, TRUE);
     g_mutex_lock(&g_ocr_mu);
-    g_free(g_ocr_text);
-    g_ocr_text = text;
+    // An earlier one that took longer doesn't replace a later one.
+    if (job->ticket > g_ocr_done) {
+        g_ocr_done = job->ticket;
+        g_free(g_ocr_text);
+        g_free(g_ocr_words);
+        g_ocr_text = text;
+        g_ocr_words = ok ? g_strdup(rows->str) : NULL;
+        text = NULL;
+    }
     g_mutex_unlock(&g_ocr_mu);
+    g_free(text);
+    g_string_free(rows, TRUE);
     kliq_linux_push(KLIQ_EVENT_OCR, job->ticket, kliq_now_ns());
-    g_bytes_unref(job->picture);
+    free((void *)job->all.rgba);
     g_free(job);
     return NULL;
 }
 
-uint32_t kliq_ocr_start(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h) {
-    if (!rgba || w == 0 || h == 0 || len < (size_t)w * h * 4) return 0;
+uint32_t kliq_ocr_start(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, uint32_t exact) {
+    if (!rgba || w == 0 || h == 0 || w > INT32_MAX / 4 || h > INT32_MAX / 4 || len < (size_t)w * h * 4) return 0;
     char *program = g_find_program_in_path("tesseract");
     if (!program) return 0;
     g_free(program);
-    // Tesseract reads the simplest format there is: a line of text, then the raw colours.
-    char head[48];
-    size_t n = (size_t)g_snprintf(head, sizeof head, "P6 %u %u 255\n", w, h);
-    uint8_t *ppm = g_malloc(n + (size_t)w * h * 3);
-    memcpy(ppm, head, n);
-    for (size_t i = 0; i < (size_t)w * h; i++) memcpy(ppm + n + i * 3, rgba + i * 4, 3);
+    size_t size = (size_t)w * h * 4;
+    uint8_t *copy = malloc(size);
+    if (!copy) return 0;
+    memcpy(copy, rgba, size);
     OcrJob *job = g_new0(OcrJob, 1);
-    *job = (OcrJob){ .ticket = ++g_ocr_ticket, .picture = g_bytes_new_take(ppm, n + (size_t)w * h * 3) };
+    *job = (OcrJob){ .ticket = ++g_ocr_ticket, .all = { copy, (int32_t)w, (int32_t)h }, .exact = exact != 0 };
     uint32_t ticket = job->ticket;
     g_thread_unref(g_thread_new("kliq-ocr", ocr_thread, job));
     return ticket;
 }
 
-size_t kliq_ocr_text(uint8_t *out, size_t cap) {
+static size_t ocr_answer(char *const *which, uint8_t *out, size_t cap) {
     g_mutex_lock(&g_ocr_mu);
-    size_t n = kliq_linux_copy_text(g_ocr_text, out, cap);
+    size_t n = kliq_linux_copy_text(*which, out, cap);
     g_mutex_unlock(&g_ocr_mu);
     return n;
 }
 
-size_t kliq_ocr_words(uint8_t *out, size_t cap) { return 0; }  // to be written
+size_t kliq_ocr_text(uint8_t *out, size_t cap) { return ocr_answer(&g_ocr_text, out, cap); }
+size_t kliq_ocr_words(uint8_t *out, size_t cap) { return ocr_answer(&g_ocr_words, out, cap); }

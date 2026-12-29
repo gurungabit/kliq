@@ -963,11 +963,14 @@ static bool save_mp4(Save *s) {
     return ok && as_asked(s, count, sound);
 }
 
+static GMutex g_gif;  // the writer is for one thread at a time, and a cancelled save may still be ending
+
 static bool save_gif(Save *s) {
     const Track *v = &s->clip->movie.video;
     uint32_t w, h, n = 0, side = CLAMP(s->what.max_side, 1u, 65535u), fps = CLAMP(s->what.fps, 1u, 100u);
     fit(v, side, side, &w, &h);
     FILE *file = fdopen(fcntl(s->fd, F_DUPFD_CLOEXEC, 3), "wb");
+    g_mutex_lock(&g_gif);
     KliqGif *g = file ? kliq_gif_open(file, w, h) : NULL;
     Decoder d = { 0 };
     bool ok = g && decode_part(s, &d, "RGBA", w, h);
@@ -985,6 +988,7 @@ static bool save_gif(Save *s) {
     ok = ok && count > 0 && n == s->last;
     stop_decoder(&d);
     if (g) ok = kliq_gif_close(g, (uint64_t)((s->to - s->from) / MS)) && ok;
+    g_mutex_unlock(&g_gif);
     if (file) ok = fclose(file) == 0 && ok;
     return ok;
 }
