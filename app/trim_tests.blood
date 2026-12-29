@@ -1,0 +1,761 @@
+namespace kliq
+
+/// What the fake `Clips` was asked, and what it will answer.
+priv struct FakeClips {
+    pub calls: Vec<str> = []
+    pub info: kliq_native.ClipInfo = kliq_native.ClipInfo { ms: 60_000, w: 1600, h: 1000, sound: 1 }
+    pub opened: bool = false
+    pub wants: Vec<Wish> = []
+    pub ready: Vec<Wish> = []
+    pub saved: Option<kliq_native.ClipSave> = .None
+    pub path: str = ""
+    pub busy: bool = false
+    pub can: u32 = 3
+}
+
+/// The test's side of the fake.
+priv service Studio {
+    /// What was called since the last look, in order.
+    fn calls() -> Vec<str>
+    /// The pictures asked for since the last look.
+    fn wants() -> Vec<Wish>
+    /// Puts a generated picture into the queue of `Clips`.
+    fn draw(want: Wish)
+    fn show(info: kliq_native.ClipInfo)
+    fn saved() -> Option<kliq_native.ClipSave>
+    fn path() -> str
+    /// Whether another save runs, and what the system can do.
+    fn set(busy: bool)
+    fn allow(can: u32)
+}
+
+priv layer FakeStudio(): kliq_native.Clips, Studio {
+    let state: std.sync.Shared<std.sync.Mutex<FakeClips>> = std.sync.Shared.new_mutex<FakeClips>(FakeClips {})
+    fn abilities() -> u32 { state.with_mutex<FakeClips, u32> { mut f => f.can } }
+    fn open(path: str) { state.with_mutex<FakeClips, ()> { mut f =>
+        f.calls.push("open ${path}")
+        f.opened = true
+    } }
+    fn info() -> Option<kliq_native.ClipInfo> { state.with_mutex<FakeClips, Option<kliq_native.ClipInfo>> { mut f => if f.opened { .Some(f.info) } else { .None } } }
+    fn want(slot: u32, ms: u64, max_w: u32, max_h: u32) { state.with_mutex<FakeClips, ()> { mut f => f.wants.push(Wish { slot, ms, w: max_w, h: max_h }) } }
+    fn take_picture() -> Option<(kliq_native.ClipPicture, kliq_core.Raster)> { state.with_mutex<FakeClips, Option<(kliq_native.ClipPicture, kliq_core.Raster)>> { mut f =>
+        if f.ready.is_empty() { .None } else {
+            let want = f.ready[0]
+            let _ = (try f.ready.remove(0)).ok()
+            let image = sample_moment(f.info, want)
+            .Some((kliq_native.ClipPicture { ms: want.ms, slot: want.slot, w: image.w.to_u32(), h: image.h.to_u32() }, move image))
+        }
+    } }
+    fn save(what: kliq_native.ClipSave, path: str) -> bool { state.with_mutex<FakeClips, bool> { mut f =>
+        f.calls.push("save")
+        f.saved = .Some(what)
+        f.path = path.clone()
+        !f.busy
+    } }
+    fn progress() -> f32 { 0.5 }
+    fn cancel() { state.with_mutex<FakeClips, ()> { mut f => f.calls.push("cancel") } }
+    fn close() { state.with_mutex<FakeClips, ()> { mut f =>
+        f.calls.push("close")
+        f.opened = false
+    } }
+    fn calls() -> Vec<str> { state.with_mutex<FakeClips, Vec<str>> { mut f => std.mem.take(mut f.calls) } }
+    fn wants() -> Vec<Wish> { state.with_mutex<FakeClips, Vec<Wish>> { mut f => std.mem.take(mut f.wants) } }
+    fn draw(want: Wish) { state.with_mutex<FakeClips, ()> { mut f => f.ready.push(want) } }
+    fn show(info: kliq_native.ClipInfo) { state.with_mutex<FakeClips, ()> { mut f => f.info = info } }
+    fn saved() -> Option<kliq_native.ClipSave> { state.with_mutex<FakeClips, Option<kliq_native.ClipSave>> { mut f => f.saved } }
+    fn path() -> str { state.with_mutex<FakeClips, str> { mut f => f.path.clone() } }
+    fn set(busy: bool) { state.with_mutex<FakeClips, ()> { mut f => f.busy = busy } }
+    fn allow(can: u32) { state.with_mutex<FakeClips, ()> { mut f => f.can = can } }
+}
+
+/// A desktop that does nothing, with its folders in memory.
+priv layer QuietDesktop: kliq_native.Desktop {
+    fn start() -> bool { true }
+    fn next_event() -> Option<kliq_native.Event> { .None }
+    fn wake_fd() -> Option<i32> { .None }
+    fn wake_drain() {}
+    fn now_ns() -> u64 { 0 }
+    fn set_hotkey(id: u32, keys: kliq_core.Hotkey) -> bool { true }
+    fn clear_hotkey(id: u32) {}
+    fn show_tray(items: [kliq_native.MenuItem]) -> bool { true }
+    fn copy_png(png: [u8]) -> bool { false }
+    fn copy_text(text: str) -> bool { false }
+    fn ask_save(name: str, dir: str) -> Option<str> { .None }
+    fn ask_folder(dir: str) -> Option<str> { .None }
+    fn reveal(path: str) {}
+    fn config_dir() -> str { "/config" }
+    fn pictures_dir() -> str { "/rec" }
+    fn file_stamp() -> str { "2026-01-09 at 10.00.00" }
+    fn time_text(ms: u64) -> str { "Today 10:00" }
+    fn opens_at_login() -> bool { false }
+    fn set_opens_at_login(on: bool) -> bool { false }
+    fn raise_overlay(title: str) -> bool { true }
+    fn activate() {}
+    fn drag_file(path: str) -> bool { false }
+    fn scroll_access() -> kliq_native.ScrollAccess { .Never }
+    fn ask_to_scroll() {}
+    fn scroll_at(display: u32, x: u64, y: u64) {}
+    fn scroll(dx: i32, dy: i32) -> bool { false }
+    fn show_in_dock(on: bool) {}
+    fn is_dark() -> bool { true }
+}
+
+priv layer OneDisplay: kliq_native.Capture {
+    fn allowed() -> bool { true }
+    fn see_through() -> bool { true }
+    fn leave_out(title: str) {}
+    fn request() {}
+    fn open_settings() {}
+    fn displays() -> Vec<kliq_native.Display> { sample_app().displays }
+    fn windows() -> Vec<kliq_native.DesktopWindow> { [] }
+    fn freeze() -> Vec<kliq_native.Shot> fails { kliq_native.CaptureError } { fail .Unsupported }
+    fn window(id: u64) -> kliq_core.Raster fails { kliq_native.CaptureError } { fail .Unsupported }
+    fn area(display: u32, at: kliq_core.PxRect) -> kliq_core.Raster fails { kliq_native.CaptureError } { fail .Unsupported }
+}
+
+/// A disk with this much room.
+priv layer Disk(free: u64): kliq_native.Recorder {
+    fn abilities() -> u32 { 15 }
+    fn start(what: kliq_native.Target, path: str) -> bool { true }
+    fn pause(on: bool) {}
+    fn stop() {}
+    fn wait() {}
+    fn free_space(path: str) -> u64 { free }
+    fn show_time(seconds: Option<u64>, paused: bool) {}
+    fn mic() -> kliq_native.Mic { .Ready }
+    fn ask_mic() {}
+}
+
+priv const ROOMY: u64 = 500_000_000_000
+priv const FIRST: str = "/rec/Kliq 2026-01-01 at 09.00.00.mp4"
+
+priv fn put_file(path: str, size: u64) needs { std.sys.Fs } {
+    let _ = (try std.sys.Fs.make_dir_all("/rec")).ok()
+    let bytes: Vec<u8> = Vec.filled(size, 1u8)
+    let _ = (try std.sys.Fs.write(path, bytes)).ok()
+}
+
+/// Runs the jobs that wait, as the window loop does.
+priv fn work(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, kliq_native.Recorder, std.sys.Fs } {
+    while !s.jobs.is_empty() {
+        let jobs = move s.jobs
+        s.jobs = []
+        for job in move jobs {
+            if job is .Trim { what } { trim_job(mut s, what) }
+            if job is .TimeSaved { time_saved(mut s) }
+        }
+    }
+}
+
+priv fn act(mut s: App, m: TrimMsg) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, kliq_native.Recorder, std.sys.Fs } {
+    turn(mut s, .Trim { m })
+    work(mut s)
+}
+
+priv fn news(mut s: App, is: kliq_native.ClipNews) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, kliq_native.Recorder, std.sys.Fs } {
+    queue_event(mut s, .Clip { is })
+    work(mut s)
+}
+
+/// A recording that has just finished, with its card.
+priv fn finished() -> App needs { std.sys.Fs } {
+    put_file(FIRST, 6000)
+    let s = sample_app()
+    s.saved = .Some(Saved { path: FIRST, seconds: 60, bytes: 6000, ended: "", display: s.displays[0], until_ns: 9, trim: true })
+    s
+}
+
+/// The same, open for trimming.
+priv fn opened() -> App needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, kliq_native.Recorder, std.sys.Fs } {
+    let s = finished()
+    turn(mut s, .Record { m: .Trim })
+    work(mut s)
+    news(mut s, .Opened)
+    s
+}
+
+/// Drags from `x` by `by` points and lets go.
+priv fn pull(mut s: App, x: f32, by: f32) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, kliq_native.Recorder, std.sys.Fs } {
+    act(mut s, .Press { x })
+    act(mut s, .Point { x: x + by })
+    act(mut s, .LetGo)
+}
+
+test "Trim on the card opens the recording, and only its window asks for pictures" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = finished()
+        turn(mut s, .Record { m: .Trim })
+        work(mut s)
+        assert s.saved is .None && s.trim.len() == 1 && !s.trim[0].shown && !s.in_dock()
+        assert Studio.calls() == ["open ${FIRST}"] && Studio.wants().is_empty()
+        news(mut s, .Opened)
+        assert s.trim[0].shown && s.in_dock() && s.trim[0].part == kliq_core.Part.whole(60_000)
+        // Every size is whole, and the window shows the picture in its own shape.
+        let size = s.trim[0].size
+        assert size.w == size.w.to_u64().to_f32() && size.h == size.h.to_u64().to_f32() && size.w <= 1280.0 && size.h <= 800.0
+        let wants = Studio.wants()
+        assert wants[0].slot == 0 && wants[0].ms == 0 && wants.len() == s.trim[0].stills.len() + 1
+        for i in 1..wants.len() { assert wants[i].slot == i.to_u32() }
+        // The same window for the same recording.
+        s.old_clips = [OldClip { path: FIRST, ms: 0 }]
+        queue_event(mut s, .Menu { id: 200 })
+        work(mut s)
+        assert Studio.calls().is_empty() && s.trim.len() == 1
+    }
+}
+
+test "a file that takes long to open shows a window meanwhile, and a broken one says so" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = finished()
+        turn(mut s, .Record { m: .Trim })
+        work(mut s)
+        act(mut s, .Late)
+        assert s.trim[0].shown && s.trim[0].phase is .Opening
+        act(mut s, .Save { gif: true })
+        news(mut s, .Broken)
+        assert s.trim[0].phase == .Broken { gone: false } && Studio.saved() is .None
+        let _ = (try std.sys.Fs.remove(FIRST)).ok()
+        news(mut s, .Broken)
+        assert s.trim[0].phase == .Broken { gone: true }
+        assert Studio.wants().is_empty()
+        act(mut s, .Escape)
+        assert s.trim.is_empty() && Studio.calls() == ["open ${FIRST}", "close"]
+    }
+}
+
+test "a recording that is gone opens no window" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = finished()
+        let _ = (try std.sys.Fs.remove(FIRST)).ok()
+        turn(mut s, .Record { m: .Trim })
+        work(mut s)
+        assert s.trim.is_empty() && s.saved is .None && Studio.calls().is_empty()
+        assert s.notice is .Some(n) && n.text == "This recording is not in its folder any more"
+    }
+}
+
+test "without room for a window the card stays" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = finished()
+        for i in 0..7u32 { s.pins.push(Pin.new(i + 1, kliq_core.test_card(20, 20), s.displays[0])) }
+        assert !s.has_room()
+        turn(mut s, .Record { m: .Trim })
+        work(mut s)
+        assert s.trim.is_empty() && s.saved is .Some(_) && s.notice is .Some(_)
+    }
+}
+
+test "a dragged handle keeps its distance to the pointer and shows its moment" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = opened()
+        let _ = Studio.wants()
+        let start = s.trim[0].x_of(0)
+        act(mut s, .Press { x: start - 8.0 })
+        // Holding a handle still changes nothing.
+        assert s.trim[0].part.is_whole() && Studio.wants().is_empty()
+        let ten = s.trim[0].x_of(10_000)
+        act(mut s, .Point { x: ten - 8.0 })
+        assert s.trim[0].part.from >= 9_990 && s.trim[0].part.from <= 10_010
+        let wants = Studio.wants()
+        assert wants.len() == 1 && wants[0].slot == 0 && wants[0].ms == s.trim[0].part.from
+        act(mut s, .LetGo)
+        act(mut s, .Point { x: ten + 200.0 })
+        assert s.trim[0].part.from <= 10_010 && Studio.wants().is_empty()
+        // The other end shows the last picture that stays.
+        pull(mut s, s.trim[0].x_of(60_000) + 20.0, s.trim[0].x_of(50_000) - s.trim[0].x_of(60_000))
+        let part = s.trim[0].part
+        assert part.to >= 49_990 && part.to <= 50_010 && s.trim[0].moment() == part.to - 1
+        // It can't pass the start.
+        pull(mut s, s.trim[0].x_of(part.to) + 5.0, -2000.0)
+        assert s.trim[0].part.to == s.trim[0].part.from + kliq_core.SHORTEST_MS
+    }
+}
+
+test "a click in the film strip shows that moment and cuts nothing" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = opened()
+        let _ = Studio.wants()
+        act(mut s, .Press { x: s.trim[0].x_of(30_000) })
+        let near = s.trim[0].moment()
+        assert near >= 29_990 && near <= 30_010 && s.trim[0].part.is_whole()
+        act(mut s, .Point { x: 5000.0 })
+        assert s.trim[0].moment() == 59_999
+        act(mut s, .Point { x: -5000.0 })
+        act(mut s, .LetGo)
+        assert s.trim[0].moment() == 0 && s.trim[0].part.is_whole()
+        // Outside of everything nothing happens.
+        let _ = Studio.wants()
+        act(mut s, .Press { x: 1.0 })
+        assert s.trim[0].grip is .None && Studio.wants().is_empty()
+        // Even the middle of the shortest part can be clicked.
+        s.trim[0].part = kliq_core.Part { from: 30_000, to: 30_500, long: 60_000 }
+        act(mut s, .Press { x: s.trim[0].x_of(30_250) })
+        assert s.trim[0].grip is .Film
+    }
+}
+
+test "the arrow keys move the handle used last" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = opened()
+        act(mut s, .Step { ms: 1000 })
+        act(mut s, .Step { ms: 100 })
+        assert s.trim[0].part.from == 1100 && s.trim[0].moment() == 1100
+        let end = s.trim[0].x_of(60_000)
+        pull(mut s, end + 6.0, 0.0)
+        act(mut s, .Step { ms: -1000 })
+        assert s.trim[0].part == kliq_core.Part { from: 1100, to: 59_000, long: 60_000 }
+        act(mut s, .Step { ms: 90_000 })
+        assert s.trim[0].part.to == 60_000
+    }
+}
+
+/// Lets the fake answer everything that was asked for.
+priv fn answer_all(mut s: App, wants: Vec<Wish>) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, kliq_native.Recorder, std.sys.Fs, Studio } {
+    for w in wants { Studio.draw(w) }
+    news(mut s, .Picture)
+}
+
+/// Stands in for the upload: the strip has textures, and no pixels any more.
+priv fn uploaded(mut t: Trim) {
+    for i in 0..t.stills.len() {
+        if t.stills[i].picture.is_empty() { continue }
+        t.stills[i].picture = kliq_core.Raster.empty()
+        t.stills[i].texture = ui.ImageId { raw: 100 + i.to_u32() }
+    }
+    t.picture = kliq_core.Raster.empty()
+}
+
+test "a picture nothing waits for any more is dropped" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = opened()
+        let first = Studio.wants()
+        answer_all(mut s, first)
+        for one in s.trim[0].stills { assert !one.picture.is_empty() }
+        assert !s.trim[0].picture.is_empty() && !s.trim[0].due
+        uploaded(mut s.trim[0])
+        // Twice the same, and a slot that isn't there.
+        answer_all(mut s, first)
+        answer_all(mut s, [Wish { slot: 99, ..first[1] }, Wish { ms: first[1].ms + 1, ..first[1] }])
+        assert s.trim[0].picture.is_empty()
+        for one in s.trim[0].stills { assert one.picture.is_empty() }
+        // On the way to 0:30 the moments before are shown, until the wanted one is there.
+        act(mut s, .Press { x: s.trim[0].x_of(20_000) })
+        act(mut s, .Point { x: s.trim[0].x_of(30_000) })
+        let two = Studio.wants()
+        assert two.len() == 2
+        answer_all(mut s, [two[0]])
+        assert !s.trim[0].picture.is_empty() && s.trim[0].due
+        answer_all(mut s, [two[1]])
+        assert !s.trim[0].due
+        uploaded(mut s.trim[0])
+        answer_all(mut s, [two[0]])
+        assert s.trim[0].picture.is_empty()
+        // A size from before the window was made larger.
+        s.trim[0].due = true
+        answer_all(mut s, [Wish { w: two[1].w / 2, h: two[1].h / 2, ..two[1] }])
+        assert s.trim[0].picture.is_empty()
+    }
+}
+
+test "a resize asks for pictures once, when the window rests" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = opened()
+        let first = Studio.wants()
+        answer_all(mut s, first)
+        uploaded(mut s.trim[0])
+        // The window reports the size it already has.
+        act(mut s, .Room { size: s.trim[0].room, scale: 2.0 })
+        assert s.trim[0].resizing is .None
+        for i in 0..50u64 {
+            act(mut s, .Room { size: ui.Size { w: 700.0 + i.to_f32() * 10.0, h: 600.0 }, scale: 2.0 })
+            if i % 5 == 0 { act(mut s, .Settle) }
+        }
+        assert Studio.wants().is_empty()
+        act(mut s, .Settle)
+        assert Studio.wants().is_empty() && s.trim[0].resizing is .Some(_)
+        act(mut s, .Settle)
+        let wants = Studio.wants()
+        assert s.trim[0].resizing is .None && wants.len() == s.trim[0].stills.len() + 1
+        // Until the new film strip is there, the old one stays.
+        assert s.trim[0].behind.len() == first.len() - 1 && s.trim[0].freed.is_empty()
+        // Resized again before that: the unfinished one goes, not the complete one.
+        act(mut s, .Room { size: ui.Size { w: 700.0, h: 500.0 }, scale: 1.0 })
+        act(mut s, .Settle)
+        act(mut s, .Settle)
+        assert !Studio.wants().is_empty() && s.trim[0].behind.len() == first.len() - 1
+        act(mut s, .Close)
+        // Every texture goes back.
+        let given: u64 = 0
+        for (_, id) in s.unused { if !id.is_none() { given += 1 } }
+        assert given == first.len() - 1
+    }
+}
+
+test "Save writes the part to a new file next to the recording" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        put_file("/rec/Kliq 2026-01-01 at 09.00.00 trimmed.mp4", 10)
+        let s = opened()
+        let _ = Studio.calls()
+        // A copy of the whole recording is not worth a file.
+        act(mut s, .Save { gif: false })
+        assert Studio.calls().is_empty() && s.trim[0].phase is .Ready
+        act(mut s, .Step { ms: 10_000 })
+        act(mut s, .Save { gif: false })
+        assert Studio.path() == "/rec/Kliq 2026-01-01 at 09.00.00 trimmed 2.mp4"
+        assert Studio.saved() == .Some(kliq_native.ClipSave { from_ms: 10_000, to_ms: 60_000 })
+        // While it runs nothing else changes the part, and Enter doesn't save twice.
+        act(mut s, .Step { ms: 5_000 })
+        act(mut s, .Press { x: s.trim[0].x_of(10_000) })
+        act(mut s, .Save { gif: true })
+        act(mut s, .Tick)
+        assert s.trim[0].part.from == 10_000 && s.trim[0].done == 0.5 && Studio.calls() == ["save"]
+        put_file(Studio.path(), 5000)
+        news(mut s, .Saved)
+        assert s.trim.is_empty() && Studio.calls() == ["close"]
+        assert s.saved is .Some(done) && done.path == Studio.path() && done.seconds == 50 && done.bytes == 5000 && !done.trim
+        // The original is as it was.
+        assert size_of(FIRST) == 6000
+    }
+}
+
+test "a GIF can be made of the whole recording, and of one too short to trim" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        Studio.show(kliq_native.ClipInfo { ms: 400, w: 300, h: 200 })
+        let s = opened()
+        assert !s.trim[0].can_save(false) && s.trim[0].can_save(true)
+        act(mut s, .Step { ms: 100 })
+        act(mut s, .Press { x: 25.0 })
+        assert s.trim[0].part.is_whole() && s.trim[0].words(false).0 == "Too short to trim"
+        act(mut s, .Save { gif: true })
+        assert Studio.path() == "/rec/Kliq 2026-01-01 at 09.00.00.gif"
+        assert Studio.saved() == .Some(kliq_native.ClipSave { from_ms: 0, to_ms: 400, kind: kliq_native.CLIP_GIF, fps: 15, max_side: 960 })
+        put_file(Studio.path(), 70)
+        news(mut s, .Saved)
+        assert s.saved is .Some(done) && done.path.ends_with(".gif") && done.seconds == 1
+    }
+}
+
+test "what a GIF will be is said before and while it is made" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = opened()
+        assert s.trim[0].words(false).0 == "Drag either end to trim"
+        assert s.trim[0].words(true).0 == "A GIF this long can get very large"
+        act(mut s, .Step { ms: 40_000 })
+        assert s.trim[0].words(true).0 == "A GIF has no sound" && s.trim[0].words(false).0 == "0:20.0"
+        act(mut s, .Step { ms: -39_000 })
+        act(mut s, .Save { gif: true })
+        assert s.trim[0].is_saving() && s.trim[0].words(false).0 == "A GIF this long can get very large"
+    }
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        Studio.allow(kliq_native.CAN_TRIM)
+        let s = opened()
+        act(mut s, .Save { gif: true })
+        assert !s.trim[0].is_saving() && Studio.saved() is .None
+    }
+}
+
+test "Escape cancels a running save first, and closes the window after that" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = opened()
+        act(mut s, .Step { ms: 10_000 })
+        act(mut s, .Save { gif: false })
+        let _ = Studio.calls()
+        act(mut s, .Escape)
+        act(mut s, .Escape)
+        assert Studio.calls() == ["cancel"] && s.trim[0].phase == .Saving { gif: false, stopping: true }
+        news(mut s, .Cancelled)
+        assert s.trim[0].phase is .Ready && s.trim[0].part.from == 10_000 && s.saved is .None
+        act(mut s, .Escape)
+        assert s.trim.is_empty() && Studio.calls() == ["close"]
+    }
+}
+
+test "closing the window ends a save, unless the file is already complete" {
+    for complete in [false, true] {
+        provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+            let s = opened()
+            act(mut s, .Step { ms: 10_000 })
+            act(mut s, .Save { gif: false })
+            if complete { put_file(Studio.path(), 5000) }
+            act(mut s, .Close)
+            assert s.trim.is_empty() && (s.saved is .Some(_)) == complete
+            if !complete { assert s.notice is .Some(n) && n.text == "Saving was cancelled" }
+            // News that was under way does no harm.
+            for is in [kliq_native.ClipNews.Saved, .Cancelled, .Unsaved, .Picture, .Opened, .Broken] { news(mut s, is) }
+            assert s.trim.is_empty()
+        }
+    }
+}
+
+test "a failed save says why and keeps the part" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = opened()
+        act(mut s, .Step { ms: 10_000 })
+        act(mut s, .Save { gif: false })
+        news(mut s, .Unsaved)
+        assert s.trim[0].problem == "Not saved. The folder may be locked." && s.trim[0].part.from == 10_000 && s.saved is .None
+        // The next change takes the message away.
+        act(mut s, .Step { ms: 100 })
+        assert s.trim[0].problem.is_empty()
+        // “Saved” without a file is no success either.
+        act(mut s, .Save { gif: false })
+        news(mut s, .Saved)
+        assert s.trim.len() == 1 && !s.trim[0].problem.is_empty() && s.saved is .None
+        Studio.set(true)
+        act(mut s, .Save { gif: false })
+        assert s.trim[0].phase is .Ready && s.trim[0].problem.starts_with("Still finishing")
+        let _ = (try std.sys.Fs.remove(FIRST)).ok()
+        let _ = Studio.calls()
+        act(mut s, .Save { gif: false })
+        assert Studio.calls().is_empty() && s.trim[0].problem == "The recording is not in its folder any more."
+    }
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(20_000_000), FakeStudio } {
+        let s = opened()
+        act(mut s, .Save { gif: true })
+        news(mut s, .Unsaved)
+        assert s.trim[0].problem == "Not saved: the disk is too full."
+    }
+}
+
+test "another recording takes over the window, but not while one is being saved" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        put_file("/rec/Kliq 2026-01-02 at 09.00.00.mp4", 100)
+        let s = opened()
+        let _ = Studio.calls()
+        find_recordings(mut s)
+        assert s.old_clips.len() == 2 && s.old_clips[1].path == FIRST
+        act(mut s, .Step { ms: 10_000 })
+        act(mut s, .Save { gif: false })
+        queue_event(mut s, .Menu { id: 200 })
+        work(mut s)
+        assert s.trim[0].path == FIRST && Studio.calls() == ["save"]
+        news(mut s, .Cancelled)
+        act(mut s, .Room { size: ui.Size { w: 700.0, h: 500.0 }, scale: 2.0 })
+        queue_event(mut s, .Menu { id: 200 })
+        work(mut s)
+        assert s.trim.len() == 1 && s.trim[0].path == s.old_clips[0].path && s.trim[0].phase is .Opening
+        assert s.trim[0].shown && s.trim[0].room.w == 700.0
+        news(mut s, .Opened)
+        assert s.trim[0].phase is .Ready && s.trim[0].part.is_whole() && s.trim[0].room.w == 700.0
+    }
+}
+
+test "the menu offers finished recordings, and only where they can be trimmed" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        for day in 10..25u64 { put_file("/rec/Kliq 2026-01-${day} at 09.00.00.mp4", 100) }
+        put_file("/rec/Kliq 2026-01-24 at 09.00.00 trimmed.mp4", 100)
+        put_file("/rec/notes.txt", 100)
+        let s = sample_app()
+        s.recording = [Recording.new(s.displays[0], .Display, kliq_core.PxRect { x: 0, y: 0, w: 100, h: 100 }, 1)]
+        s.recording[0].path = "/rec/Kliq 2026-01-24 at 09.00.00.mp4"
+        find_recordings(mut s)
+        assert s.old_clips.len() == 10 && s.old_clips[0].path == "/rec/Kliq 2026-01-24 at 09.00.00 trimmed.mp4" && s.old_clips[1].path == "/rec/Kliq 2026-01-23 at 09.00.00.mp4"
+        let lines = old_clip_lines(s, 200)
+        assert lines.len() == 10 && lines[0].label == "Today 10:00, trimmed" && lines[1].label == "Today 10:00" && lines[9].id == 209
+        Studio.allow(0)
+        find_recordings(mut s)
+        assert s.old_clips.is_empty()
+    }
+}
+
+test "a recording that starts or ends does nothing to the trim window" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = opened()
+        act(mut s, .Step { ms: 10_000 })
+        let _ = Studio.calls()
+        let _ = Studio.wants()
+        s.recording = [Recording.new(s.displays[0], .Display, kliq_core.PxRect { x: 0, y: 0, w: 100, h: 100 }, 1)]
+        start_recording(mut s)
+        assert s.recording[0].phase is .Starting
+        recording_event(mut s, .Started)
+        put_file(s.recording[0].path, 900)
+        act(mut s, .Save { gif: false })
+        recording_event(mut s, .Done)
+        assert s.saved is .Some(done) && done.trim && s.trim[0].is_saving() && s.trim[0].part.from == 10_000
+        // The card keeps the new recording; the saved part gets a message.
+        put_file(Studio.path(), 5000)
+        news(mut s, .Saved)
+        assert s.saved is .Some(still) && still.bytes == 900 && s.notice is .Some(n) && n.text == "Saved Kliq 2026-01-01 at 09.00.00 trimmed.mp4, 5 KB"
+        assert Studio.calls() == ["save", "close"]
+    }
+}
+
+test "Kliq ends a running save before it quits" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = opened()
+        act(mut s, .Save { gif: true })
+        let _ = Studio.calls()
+        finish(mut s)
+        assert Studio.calls() == ["close"]
+    }
+}
+
+test "the card stays while the pointer is on it" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = finished()
+        turn(mut s, .Record { m: .Over })
+        // The time ran out in the same moment.
+        turn(mut s, .SavedOver)
+        assert s.saved is .Some(held) && held.until_ns == 0 && held.path == FIRST && held.trim
+        turn(mut s, .Record { m: .Leave })
+        work(mut s)
+        assert s.saved is .Some(going) && going.until_ns > 0
+        turn(mut s, .SavedOver)
+        assert s.saved is .None
+        // One that ended by itself waits for the user anyway.
+        s.saved = .Some(Saved { path: FIRST, seconds: 1, bytes: 1, ended: "the window closed", display: s.displays[0], until_ns: 0, trim: true })
+        assert s.card_size().w > CARD.w
+        turn(mut s, .Record { m: .Leave })
+        work(mut s)
+        assert s.saved is .Some(stays) && stays.until_ns == 0
+    }
+}
+
+/// Sends input to window `w`, as the system would, and draws it again.
+priv fn poke(mut scene: ui.Scene<Msg>, mut win: ui.Window, w: Win, mut s: App, ev: ui.Input) needs { ui.WindowHost } {
+    scene.input_with(mut s, ev, { s, mut v => draw(w, s, mut v) }, { mut s, move m, move c =>
+        update(mut s, move m, mut c)
+        c
+    })
+    let _ = scene.step_host_with((), mut win, { _s, mut v => draw(w, s, mut v) })
+}
+
+@target(os: "macos")
+test "the pointer and the keys reach the handles, the film strip and the buttons" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = opened()
+        let size = s.trim[0].room
+        let win = ui.Window.open(size.w, size.h, "", .Dark, .Headless { scale: .Retina2x })
+        defer win.close()
+        let scene = ui.Scene.open<Msg>(512, size.w, size.h)
+        scene.prefer(.Instant)
+        let _ = scene.step_host_with((), mut win, { _s, mut v => draw(.Trim, s, mut v) })
+        let y = BAR + s.trim[0].film_area().y + 24.0
+        // Well above the film strip, and just above it, where the handle still answers.
+        let x = s.trim[0].x_of(0) - 16.0
+        poke(mut scene, mut win, .Trim, mut s, .Down { x, y: y - 60.0 })
+        assert s.trim[0].grip is .None
+        poke(mut scene, mut win, .Trim, mut s, .Up { x, y: y - 60.0 })
+        poke(mut scene, mut win, .Trim, mut s, .Down { x, y: y - 33.0 })
+        assert s.trim[0].grip is .Edge { .. }
+        // The pointer may leave the film strip on the way.
+        poke(mut scene, mut win, .Trim, mut s, .Move { x: x + 100.0, y: y - 200.0 })
+        poke(mut scene, mut win, .Trim, mut s, .Up { x: x + 100.0, y: y - 200.0 })
+        let part = s.trim[0].part
+        assert part.from > 6_000 && part.from < 10_000 && s.trim[0].grip is .None
+        poke(mut scene, mut win, .Trim, mut s, .Down { x: size.w / 2.0, y })
+        poke(mut scene, mut win, .Trim, mut s, .Up { x: size.w / 2.0, y })
+        assert s.trim[0].part == part && s.trim[0].look is .Some(_)
+        poke(mut scene, mut win, .Trim, mut s, .Key { key: .Right })
+        poke(mut scene, mut win, .Trim, mut s, .Key { key: .Right, mods: ui.Mods { shift: true } })
+        assert s.trim[0].part.from == part.from + 1100
+        s.jobs.clear()
+        poke(mut scene, mut win, .Trim, mut s, .Key { key: .Enter })
+        assert s.jobs.len() == 1 && s.jobs[0] is .Trim { what: .Save { gif: false } }
+        s.jobs.clear()
+        // The buttons in the bar.
+        poke(mut scene, mut win, .Trim, mut s, .Move { x: size.w - 40.0, y: 26.0 })
+        poke(mut scene, mut win, .Trim, mut s, .Down { x: size.w - 40.0, y: 26.0 })
+        poke(mut scene, mut win, .Trim, mut s, .Up { x: size.w - 40.0, y: 26.0 })
+        assert s.jobs.len() == 1 && s.jobs[0] is .Trim { what: .Save { gif: false } }
+        s.jobs.clear()
+        poke(mut scene, mut win, .Trim, mut s, .Move { x: size.w - 120.0, y: 26.0 })
+        poke(mut scene, mut win, .Trim, mut s, .Down { x: size.w - 120.0, y: 26.0 })
+        poke(mut scene, mut win, .Trim, mut s, .Up { x: size.w - 120.0, y: 26.0 })
+        assert s.jobs.len() == 1 && s.jobs[0] is .Trim { what: .Save { gif: true } }
+        work(mut s)
+        assert s.trim[0].is_saving()
+        let _ = scene.step_host_with((), mut win, { _s, mut v => draw(.Trim, s, mut v) })
+        // Cancel is where Save was, so the second half of a double click must not reach it.
+        poke(mut scene, mut win, .Trim, mut s, .Move { x: size.w - 40.0, y: 26.0 })
+        poke(mut scene, mut win, .Trim, mut s, .Down { x: size.w - 40.0, y: 26.0 })
+        poke(mut scene, mut win, .Trim, mut s, .Up { x: size.w - 40.0, y: 26.0 })
+        assert s.jobs.len() == 1 && s.jobs[0] is .Trim { what: .Cancel { click: true } }
+        work(mut s)
+        assert s.trim[0].phase == .Saving { gif: true, stopping: false }
+        s.trim[0].began_ns = 0
+        act(mut s, .Cancel)
+        assert s.trim[0].phase == .Saving { gif: true, stopping: true }
+        poke(mut scene, mut win, .Trim, mut s, .Key { key: .Char { ch: 'w' }, mods: ui.Mods { cmd: true } })
+        assert s.jobs.len() == 1 && s.jobs[0] is .Trim { what: .Close }
+    }
+}
+
+@target(os: "macos")
+test "the card waits under the pointer, and its Trim button works" {
+    provide { ui.WindowHost, std.sys.MemFs } {
+        let s = finished()
+        let size = s.card_size()
+        let win = ui.Window.open(size.w, size.h, "", .Dark, .Headless { scale: .Retina2x })
+        defer win.close()
+        let scene = ui.Scene.open<Msg>(256, size.w, size.h)
+        scene.prefer(.Instant)
+        let _ = scene.step_host_with((), mut win, { _s, mut v => draw(.Card, s, mut v) })
+        // Straight onto the button, without touching the rest of the card.
+        let (x, y) = (size.w - 14.0 - 62.0 - 8.0 - 25.0, size.h / 2.0)
+        poke(mut scene, mut win, .Card, mut s, .Move { x, y })
+        assert s.saved is .Some(held) && held.until_ns == 0
+        poke(mut scene, mut win, .Card, mut s, .Down { x, y })
+        turn(mut s, .SavedOver)
+        poke(mut scene, mut win, .Card, mut s, .Up { x, y })
+        assert s.jobs.len() == 1 && s.jobs[0] is .Trim { what: .Finished }
+    }
+}
+
+@target(os: "macos")
+test "the window loop opens the window, uploads the pictures and gives everything back" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Live, QuietDesktop, OneDisplay, kliq_native.Sys, kliq_native.Ocr.Live, Disk(ROOMY), FakeStudio } {
+        let s = finished()
+        let r = ui.app.Runner.open_headless<Win, Msg>()
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+        // Its time is over in the same turn, which must not matter any more.
+        turn(mut s, .Record { m: .Trim })
+        for step in 0..12u64 {
+            r.wake_now()
+            let _ = r.next(mut s, shell, draw, { mut s, move m, mut cmds => update(mut s, move m, mut cmds) })
+            if step == 1 { queue_event(mut s, .Clip { is: .Opened }) }
+            for w in Studio.wants() { Studio.draw(w) }
+            if step == 4 { queue_event(mut s, .Clip { is: .Picture }) }
+            let jobs = move s.jobs
+            s.jobs = []
+            for job in move jobs { run_job(mut s, mut r, move job) }
+            let _ = sync_textures(mut s, mut r)
+        }
+        assert r.is_open(.Trim) && !s.trim[0].texture.is_none() && s.trim[0].picture.is_empty()
+        for one in s.trim[0].stills { assert !one.texture.is_none() && one.picture.is_empty() }
+        s.jobs.push(.Trim { what: .Close })
+        for _ in 0..3u64 {
+            let jobs = move s.jobs
+            s.jobs = []
+            for job in move jobs { run_job(mut s, mut r, move job) }
+            let _ = sync_textures(mut s, mut r)
+            r.wake_now()
+            let _ = r.next(mut s, shell, draw, { mut s, move m, mut cmds => update(mut s, move m, mut cmds) })
+        }
+        assert !r.is_open(.Trim) && s.unused.is_empty() && s.trim.is_empty()
+    }
+}
+
+/// The line under the film strip with the pointer at `x`, `y`.
+priv fn words_with_pointer(mut s: App, x: f32, y: f32) -> kliq_core.Raster needs { ui.WindowHost } fails { OffscreenError } {
+    let size = s.trim[0].room
+    let drawn = offscreen<Msg>((size.w * 2.0).to_u64(), (size.h * 2.0).to_u64(), true) { mut win, mut scene =>
+        let _ = scene.step_host_with((), mut win, { _s, mut v => draw(.Trim, s, mut v) })
+        scene.input_with(mut s, .Move { x, y }, { s, mut v => draw(.Trim, s, mut v) }, { mut _s, move _m, move c => c })
+        let kind = scene.step_host_with((), mut win, { _s, mut v => draw(.Trim, s, mut v) })
+        let _ = win.present_offscreen(mut scene, kind, false)
+    }?
+    drawn.crop(kliq_core.PxRect { x: 300, y: drawn.h - 70, w: drawn.w - 600, h: 60 })
+}
+
+@target(os: "macos")
+test "pointing at Save as GIF says what a long one will be" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = opened()
+        let w = s.trim[0].room.w
+        let away = words_with_pointer(mut s, w / 2.0, 200.0)?
+        assert away == words_with_pointer(mut s, w - 40.0, 26.0)?
+        assert away != words_with_pointer(mut s, w - 120.0, 26.0)?
+    }
+}

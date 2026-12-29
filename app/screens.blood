@@ -69,6 +69,89 @@ priv fn tall_editor(size: ui.Size, dy: f32) -> Editor {
     e
 }
 
+/// A made-up recording at `ms`: a window over a coloured desk in which a list grows and a dot travels.
+pub fn sample_moment(info: kliq_native.ClipInfo, want: Wish) -> kliq_core.Raster {
+    let k = kliq_core.fit_scale(info.w.to_f32(), info.h.to_f32(), want.w.to_f32(), want.h.to_f32(), 1.0)
+    let (w, h) = ((info.w.to_f32() * k + 0.5).to_u64(), (info.h.to_f32() * k + 0.5).to_u64())
+    let t = (want.ms * 1000 / std.num.max(info.ms, 1))
+    let r = kliq_core.Raster.filled(w, h, [0x3a4a7affu32, 0x5b4a86ff, 0x86506fff, 0x9a6a4aff][std.num.min(t / 250, 3)])
+    r.fill_rect(part_box(r, 120, 130, 760, 740), 0xfbfbfdff)
+    r.fill_rect(part_box(r, 120, 130, 760, 70), 0xe4e4eaff)
+    for i in 0..3u64 { r.fill_rect(part_box(r, 140 + i * 24, 155, 14, 22), [0xff5f57ffu32, 0xfebc2eff, 0x28c840ff][i]) }
+    for i in 0..1 + t / 125 { r.fill_rect(part_box(r, 160, 250 + i * 70, 280 + (i * 137) % 240, 24), 0x55555cff) }
+    r.fill_rect(part_box(r, 640, 250, 200, 280), 0x5e5ce6ff)
+    r.fill_rect(part_box(r, 200 + t * 6 / 10, 760, 24, 40), 0xff3b30ff)
+    r
+}
+
+/// A box in thousandths of the picture.
+priv fn part_box(r: kliq_core.Raster, x: u64, y: u64, w: u64, h: u64) -> kliq_core.PxRect {
+    box(x * r.w / 1000, y * r.h / 1000, std.num.max(w * r.w / 1000, 1), std.num.max(h * r.h / 1000, 1))
+}
+
+/// A recording open for trimming, with every picture it asks for.
+priv fn trimming(w: u32, h: u32, ms: u64, d: kliq_native.Display) -> App {
+    let s = sample_app()
+    let size = trim_size(w, h, d)
+    s.trim = [Trim {
+        path: "/Users/someone/Pictures/Kliq/Kliq 2026-12-29 at 14.05.09.mp4"
+        display: d, can: 3, size, room: size, scale: d.scale, late_ns: 0, shown: true, phase: .Ready
+        info: kliq_native.ClipInfo { ms, w, h, sound: 1 }
+        part: kliq_core.Part.whole(ms)
+    }]
+    s
+}
+
+/// Answers what the trim window asks for, as `Clips` would.
+pub fn answer_wishes(mut t: Trim) {
+    for want in t.wishes() {
+        let image = sample_moment(t.info, want)
+        t.take(kliq_native.ClipPicture { ms: want.ms, slot: want.slot, w: image.w.to_u32(), h: image.h.to_u32() }, move image)
+    }
+}
+
+priv fn save_trims(dir: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let s = trimming(2560, 1600, 62_500, DEMO)
+    save(dir, "trim", mut s, .Trim, s.trim[0].room)
+    let x = s.trim[0].x_of(0)
+    s.trim[0].update(.Press { x: x - 6.0 })
+    s.trim[0].update(.Point { x: x + 210.0 })
+    save(dir, "trim-drag", mut s, .Trim, s.trim[0].room)
+    s.trim[0].update(.LetGo)
+    s.trim[0].part.put(.End, 47_300)
+    save(dir, "trim-part", mut s, .Trim, s.trim[0].room)
+    let x = s.trim[0].x_of(30_000)
+    s.trim[0].update(.Press { x })
+    save(dir, "trim-look", mut s, .Trim, s.trim[0].room)
+    s.trim[0].update(.LetGo)
+    s.trim[0].problem = "Not saved: the disk is too full."
+    save(dir, "trim-problem", mut s, .Trim, s.trim[0].room)
+    s.trim[0].problem = ""
+    s.trim[0].done = 0.43
+    s.trim[0].phase = .Saving { gif: false, stopping: false }
+    save(dir, "trim-saving", mut s, .Trim, s.trim[0].room)
+    s.trim[0].part = kliq_core.Part { from: 2_000, to: 62_500, long: 62_500 }
+    s.trim[0].phase = .Saving { gif: true, stopping: false }
+    save(dir, "trim-saving-gif", mut s, .Trim, s.trim[0].room)
+    let tall = trimming(1180, 2556, 14_200, DEMO)
+    tall.trim[0].part.put(.Start, 3_000)
+    save(dir, "trim-tall", mut tall, .Trim, tall.trim[0].room)
+    let wide = trimming(2400, 260, 20_000, DEMO)
+    save(dir, "trim-wide", mut wide, .Trim, wide.trim[0].room)
+    let short = trimming(1200, 800, 420, DEMO)
+    save(dir, "trim-short", mut short, .Trim, short.trim[0].room)
+    let small = trimming(2560, 1600, 3_725_000, DEMO)
+    small.trim[0].room = TRIM_MIN
+    small.trim[0].part.put(.Start, 1_000_000)
+    small.trim[0].part.put(.End, 1_100_000)
+    save(dir, "trim-small", mut small, .Trim, TRIM_MIN)
+    small.trim[0].phase = .Saving { gif: true, stopping: false }
+    small.trim[0].path = "/Users/someone/Kliq 2026-12-29 at 14.05.09 trimmed 12.mp4"
+    save(dir, "trim-small-saving", mut small, .Trim, TRIM_MIN)
+    small.trim[0].phase = .Broken { gone: true }
+    save(dir, "trim-gone", mut small, .Trim, TRIM_MIN)
+}
+
 /// Gives every picture in `s` a texture in `win`, which stands in for whichever window is drawn.
 priv fn upload_all(mut s: App, mut win: ui.Window) needs { ui.WindowHost } {
     for i in 0..s.overlay.panes.len() {
@@ -82,6 +165,16 @@ priv fn upload_all(mut s: App, mut win: ui.Window) needs { ui.WindowHost } {
     for i in 0..s.shelf.len() {
         let id = win.upload_image(s.shelf[i].small.rgba, s.shelf[i].small.w, s.shelf[i].small.h)
         s.shelf[i].texture = id
+    }
+    if !s.trim.is_empty() {
+        // Each drawing has a window of its own, so its textures are new too.
+        s.trim[0].texture = ui.ImageId.none()
+        s.trim[0].asked = .None
+        s.trim[0].film = .None
+        answer_wishes(mut s.trim[0])
+        s.trim[0].freed.clear()
+        s.trim[0].behind.clear()
+        s.trim[0].upload(mut win)
     }
     if !s.scrolling.is_empty() {
         let room = strip_room(points_of(s.scrolling[0].at, s.scrolling[0].display), s.scrolling[0].track.sideways())
@@ -109,7 +202,7 @@ pub fn picture_of(mut s: App, w: Win, size: ui.Size) -> kliq_core.Raster needs {
 priv fn save(dir: str, name: str, mut s: App, w: Win, size: ui.Size) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
     let drawn: Option<kliq_core.Raster> = try picture_of(mut s, w, size)
     write_screen(dir, name, move drawn)
-    if !(w is .Editor { .. }) && !(w is .Settings) { return }
+    if !(w is .Editor { .. }) && !(w is .Settings) && !(w is .Trim) { return }
     s.look = Look { dark: false }
     let light: Option<kliq_core.Raster> = try picture_of(mut s, w, size)
     write_screen(dir, "${name}-light", move light)
@@ -242,6 +335,13 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
     save(dir, "record-saved", mut s, .Card, CARD)
     s.saved = .Some(Saved { path: "", seconds: 7540, bytes: 2_400_000_000, ended: "the disk is almost full", display: DEMO, until_ns: 0 })
     save(dir, "record-ended", mut s, .Card, CARD)
+    s.saved = .Some(Saved { path: "", seconds: 7540, bytes: 2_400_000_000, ended: "the disk is almost full", display: DEMO, until_ns: 0, trim: true })
+    save(dir, "record-ended-trim", mut s, .Card, s.card_size())
+    s.saved = .Some(Saved { path: "", seconds: 754, bytes: 240_000_000, ended: "", display: DEMO, until_ns: 0, trim: true })
+    save(dir, "record-saved-trim", mut s, .Card, s.card_size())
+    s.saved = .Some(Saved { path: "a.gif", seconds: 14, bytes: 12_000_000, ended: "", display: DEMO, until_ns: 0 })
+    save(dir, "trim-saved-gif", mut s, .Card, s.card_size())
+    save_trims(dir)
     s.shelf = [Card.new(1, sample_page(1800, 1040), DEMO)]
     save(dir, "shelf", mut s, .Shelf, shelf_size(s.shelf))
     s.shelf.push(Card.new(2, tall_page(), DEMO))

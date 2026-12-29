@@ -62,7 +62,13 @@ pub struct Saved {
     pub display: kliq_native.Display
     /// 0 stays until it's dismissed.
     pub until_ns: u64
+    /// Whether the card offers to trim it.
+    pub trim: bool = false
 }
+
+/// The card with a finished recording stays this long, and this long after the pointer left it.
+pub const SAVED_NS: u64 = 8 * SECOND
+priv const SAVED_AFTER_NS: u64 = 4 * SECOND
 
 @derive(Copy)
 pub enum RecordMsg {
@@ -76,6 +82,10 @@ pub enum RecordMsg {
     KeepGoing
     Show
     Dismiss
+    Trim
+    /// The pointer came over the card, or left it.
+    Over
+    Leave
 }
 
 pub fn Recording.new(display: kliq_native.Display, what: Subject, at: kliq_core.PxRect, can: u32) -> Recording {
@@ -142,6 +152,11 @@ pub const READY_BAR: ui.Size = ui.Size { w: 640.0, h: 48.0 }
 pub const RUNNING_BAR: ui.Size = ui.Size { w: 316.0, h: 44.0 }
 pub const CARD: ui.Size = ui.Size { w: 420.0, h: 66.0 }
 
+/// A third button next to a longer title needs more room.
+pub fn App.card_size(s: App) -> ui.Size {
+    if s.saved is .Some(done) && done.trim && !done.ended.is_empty() { ui.Size { w: 484.0, h: CARD.h } } else { CARD }
+}
+
 pub fn Recording.bar_size(r: Recording) -> ui.Size { if r.phase is .Ready { READY_BAR } else { RUNNING_BAR } }
 
 /// Where the bar goes, or `None` when it's put away or would be in the video.
@@ -166,12 +181,13 @@ pub fn App.record_card(s: App) -> Option<(kliq_native.Display, kliq_core.Pos)> {
         .Some(d) => d
         .None => if s.saved is .Some(done) { done.display } else { return .None }
     }
-    if s.recording.is_empty() || !s.recording[0].sees(on, card_at(on), CARD) { return .Some((on, card_at(on))) }
-    for d in s.displays { if d.id != on.id && !s.recording[0].sees(d, card_at(d), CARD) { return .Some((d, card_at(d))) } }
+    let size = s.card_size()
+    if s.recording.is_empty() || !s.recording[0].sees(on, card_at(on, size), size) { return .Some((on, card_at(on, size))) }
+    for d in s.displays { if d.id != on.id && !s.recording[0].sees(d, card_at(d, size), size) { return .Some((d, card_at(d, size))) } }
     .None
 }
 
-priv fn card_at(d: kliq_native.Display) -> kliq_core.Pos { kliq_core.Pos.new(kliq_core.max_f(d.w - CARD.w - 14.0, 0.0), 44.0) }
+priv fn card_at(d: kliq_native.Display, size: ui.Size) -> kliq_core.Pos { kliq_core.Pos.new(kliq_core.max_f(d.w - size.w - 14.0, 0.0), 44.0) }
 
 priv const RED: u32 = 0xff453a
 priv const ORANGE: u32 = 0xff9f0a
@@ -243,7 +259,7 @@ pub fn draw_record_card(s: App, mut v: ui.View<RecordMsg>) {
     } else if asking {
         detail = how_much(kliq_core.spoken_time(s.recording[0].seconds()), s.recording[0].bytes)
     } else if s.saved is .Some(done) {
-        title = if done.ended.is_empty() { "Recording saved" } else { "Recording saved: ${done.ended}" }
+        title = if done.path.ends_with(".gif") { "GIF saved" } else if done.ended.is_empty() { "Recording saved" } else { "Recording saved: ${done.ended}" }
         detail = how_much(kliq_core.clock_text(done.seconds), done.bytes)
     }
     v.row("record card", ui.Box { h: .Fill, style, align: .Center, gap: 8.0, pad: ui.Insets { left: 18.0, right: 14.0 } }) { mut v =>
@@ -259,7 +275,15 @@ pub fn draw_record_card(s: App, mut v: ui.View<RecordMsg>) {
             red_button(mut v, "Stop", .Stop)
         } else {
             soft_button(mut v, OVER, "ok", "OK", .Dismiss)
+            if s.saved is .Some(done) && done.trim { soft_button(mut v, OVER, "trim", "Trim", .Trim) }
             main_button(mut v, OVER, "show", "Show", .Show)
+        }
+    }
+    v.on_input_masked(ui.InputMask.empty().with(.Move).with(.Leave)) { move ev =>
+        match ev.kind {
+            .Move => if s.saved is .Some(done) && done.until_ns > 0 { .Send(.Over) } else { .Pass }
+            .Leave => .Send(.Leave)
+            _ => .Pass
         }
     }
 }
@@ -280,12 +304,31 @@ pub fn update_recording(mut s: App, m: RecordMsg) {
             if s.saved is .Some(done) { s.jobs.push(.ShowRecording) }
         }
         .Dismiss => s.saved = .None
+        .Trim => if s.saved is .Some(done) && done.trim {
+            s.keep_card(0)
+            s.jobs.push(.Trim { what: .Finished })
+        }
+        // It must not go while the user is about to press a button.
+        .Over => s.keep_card(0)
+        .Leave => s.jobs.push(.TimeSaved)
         .Start => s.jobs.push(.StartRecording)
         .Cancel => if !s.recording.is_empty() && s.recording[0].phase is .Ready { s.recording.clear() }
         .Stop => s.jobs.push(.StopRecording)
         .HideBar => if !s.recording.is_empty() { s.recording[0].quiet = true }
         .KeepGoing => if !s.recording.is_empty() { s.recording[0].asking = .None }
     }
+}
+
+/// The card with the finished recording goes at `until_ns`, or stays for 0.
+priv fn App.keep_card(mut s: App, until_ns: u64) {
+    let was = move s.saved
+    s.saved = .None
+    if move was is .Some(done) { s.saved = .Some(Saved { until_ns, ..done }) }
+}
+
+/// The pointer left the card. What the user didn't do stays until they have seen it.
+pub fn time_saved(mut s: App) needs { ui.WindowHost } {
+    if s.saved is .Some(done) && done.until_ns == 0 && done.ended.is_empty() { s.keep_card(ui.WindowHost.now_ns() + SAVED_AFTER_NS) }
 }
 
 priv const SECOND: u64 = 1_000_000_000
@@ -389,7 +432,7 @@ priv fn size_of(path: str) -> u64 needs { std.sys.Fs } {
 }
 
 /// The recorder reported something.
-pub fn recording_event(mut s: App, is: kliq_native.Progress) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Recorder, std.sys.Fs } {
+pub fn recording_event(mut s: App, is: kliq_native.Progress) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, kliq_native.Recorder, std.sys.Fs } {
     if s.recording.is_empty() { return }
     if is is .Started {
         if s.recording[0].phase is .Starting {
@@ -411,6 +454,7 @@ pub fn recording_event(mut s: App, is: kliq_native.Progress) needs { ui.WindowHo
     kliq_native.Recorder.show_time(.None, false)
     s.displays = kliq_native.Capture.displays()
     let done = (try s.recording.pop()).ok()
+    find_recordings(mut s)
     show_menu(mut s)
     let .Some(r) = move done else { return }
     if is is .Failed || s.displays.is_empty() {
@@ -423,8 +467,9 @@ pub fn recording_event(mut s: App, is: kliq_native.Progress) needs { ui.WindowHo
         seconds: r.seconds()
         bytes: size_of(r.path)
         // What the user didn't do stays on the screen until they have seen it.
-        until_ns: if ended.is_empty() { ui.WindowHost.now_ns() + 8 * SECOND } else { 0 }
+        until_ns: if ended.is_empty() { ui.WindowHost.now_ns() + SAVED_NS } else { 0 }
         ended
         display: s.pointer_display()
+        trim: (kliq_native.Clips.abilities() & kliq_native.CAN_TRIM) != 0
     })
 }
