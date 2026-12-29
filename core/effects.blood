@@ -49,6 +49,30 @@ pub fn Raster.tint(mut r: Raster, at: PxRect, color: u32) {
     }
 }
 
+/// Paints over `at` with solid 0xRRGGBB. The corners are round, except at the picture's own edge,
+/// where `cover_of` has no room for the margin that keeps letters out of them.
+pub fn Raster.cover(mut r: Raster, at: PxRect, color: u32) {
+    let a = clip_px(at, r.w, r.h)
+    let round = clamp_f(std.num.min(a.w, a.h).to_f32() / 5.0, 0.0, 12.0)
+    let (left, right) = (a.x == 0, a.x + a.w == r.w)
+    let (top, bottom) = (a.y == 0, a.y + a.h == r.h)
+    for y in 0..a.h {
+        let flat_y = if y < a.h / 2 { top } else { bottom }
+        for x in 0..a.w {
+            let share = if flat_y || (if x < a.w / 2 { left } else { right }) { 1.0f32 } else { corner(x, a.w, y, a.h, round) }
+            let i = ((a.y + y) * r.w + a.x + x) * PX
+            if share < 1.0 {
+                for c in 0..3u64 {
+                    let ink = ((color >> (16 - c * 8).to_u32()) & 0xff).to_f32()
+                    r.rgba[i + c] = (r.rgba[i + c].to_f32() * (1.0 - share) + ink * share + 0.5).to_u8()
+                }
+            } else {
+                r.set(a.x + x, a.y + y, (color << 8) | 0xff)
+            }
+        }
+    }
+}
+
 /// What is left of the light outside a spotlight, of 255.
 priv const DIMMED: u32 = 105
 

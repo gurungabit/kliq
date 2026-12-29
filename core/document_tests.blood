@@ -73,3 +73,67 @@ test "moving a mark is one undo step" {
     d.undo()
     assert d.marks[0] == line(5.0)
 }
+
+priv fn a_find(x: u64, y: u64) -> Find { Find { is: .Email, places: [PxRect { x, y, w: 20, h: 8 }] } }
+
+test "covers are one step, and what is covered already gets no second one" {
+    let d = Document.new(test_card(200, 100))
+    assert d.cover([a_find(10, 10), a_find(100, 50)], 5, 5) == 2
+    assert d.marks.len() == 2 && d.marks[0].shape is .Cover { at } && at == cover_of(PxRect { x: 15, y: 15, w: 20, h: 8 }, 200, 100)
+    assert d.cover([a_find(10, 10), a_find(100, 50)], 5, 5) == 0
+    // A reading of another crop may be a pixel off.
+    assert d.cover([a_find(16, 14)], 0, 0) == 0
+    d.undo()
+    assert d.marks.is_empty() && d.can_redo() && !d.can_undo()
+    d.redo()
+    assert d.marks.len() == 2
+}
+
+test "a cover that was moved away or deleted can come back" {
+    let d = Document.new(test_card(200, 100))
+    let _ = d.cover([a_find(10, 10), a_find(100, 50)], 0, 0)
+    d.replace(0, d.marks[0].moved(0.0, 30.0))
+    d.remove(1)
+    assert d.cover([a_find(10, 10), a_find(100, 50)], 0, 0) == 2 && d.marks.len() == 3
+}
+
+test "a find outside the crop is left alone, and no finds are no edit" {
+    let d = Document.new(test_card(200, 100))
+    d.crop_to(PxRect { x: 0, y: 0, w: 60, h: 60 })
+    assert d.cover([a_find(10, 10), a_find(100, 50)], 0, 0) == 1 && d.marks.len() == 1
+    d.undo()
+    d.undo()
+    assert d.cover([], 0, 0) == 0 && !d.can_undo()
+}
+
+test "a find on two lines is one find with two covers" {
+    let d = Document.new(test_card(200, 100))
+    let f = Find { is: .Key, places: [PxRect { x: 90, y: 10, w: 40, h: 10 }, PxRect { x: 10, y: 30, w: 30, h: 10 }] }
+    assert d.cover([move f], 0, 0) == 1 && d.marks.len() == 2
+}
+
+test "blurred and pixelated text is covered too, and nothing of it gets out" {
+    let word = PxRect { x: 60, y: 40, w: 40, h: 12 }
+    let bases: Vec<Raster> = []
+    for ink in [0x000000ffu32, 0xffffffff] {
+        let r = test_card(200, 100)
+        r.fill_rect(word, ink)
+        let d = Document.new(move r)
+        d.add(Mark { shape: .Blur { at: PxRect { x: 40, y: 20, w: 90, h: 60 } } })
+        assert d.cover([Find { is: .Card, places: [word] }], 0, 0) == 1
+        d.add(Mark { shape: .Pixelate { at: PxRect { x: 80, y: 30, w: 60, h: 40 } } })
+        assert !d.has_drawings()
+        bases.push(d.base())
+    }
+    assert bases[0] == bases[1] && bases[0].at(80, 46) == COVER_COLOR << 8 | 0xff
+}
+
+test "covers are kept with a capture, and notes from before there were any still load" {
+    // Written by the version before covers.
+    let old = r#"{"taken_ms":1798550000123,"scale":2.0,"crop":{"x":3,"y":4,"w":50,"h":60},"marks":[{"shape":{"Pixelate":{"at":{"x":1,"y":2,"w":30,"h":20}}},"color":16726832,"width":6.0},{"shape":{"Blur":{"at":{"x":1,"y":2,"w":30,"h":20}}},"color":1,"width":7.5},{"shape":{"Step":{"at":{"x":9.0,"y":9.0},"n":3,"size":40.0}},"color":16726832,"width":6.0}]}"#
+    assert Note.parse(old) is .Some(n) && n.marks.len() == 3 && n.marks[1] == Mark { shape: .Blur { at: PxRect { x: 1, y: 2, w: 30, h: 20 } }, color: 1, width: 7.5 }
+    let d = Document.new(test_card(200, 100))
+    let _ = d.cover([a_find(10, 10)], 0, 0)
+    let note = Note { taken_ms: 1, scale: 2.0, crop: d.crop, marks: d.marks.clone() }
+    assert Note.parse(std.json.encode(note)) == .Some(note)
+}

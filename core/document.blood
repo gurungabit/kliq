@@ -18,6 +18,8 @@ pub enum Shape {
     Spotlight { at: PxRect }
     /// A numbered disc around `at`, `size` pixels across.
     Step { at: Pos, n: u32, size: f32 }
+    /// A solid patch in the mark's colour. Nothing of what is under it is left in the picture.
+    Cover { at: PxRect }
 }
 
 /// One annotation. `color` is 0xRRGGBB and `width` is in image pixels.
@@ -77,6 +79,43 @@ pub fn Document.add(mut d: Document, move m: Mark) {
     d.marks.push(move m)
 }
 
+/// Grey, because it shows on light and dark pages alike.
+pub const COVER_COLOR: u32 = 0x8e8e93
+
+/// Covers what was found, all in one step, and returns how many finds were new: not covered yet and
+/// not outside the crop. `x`, `y` is where the picture that was read starts in the whole image.
+pub fn Document.cover(mut d: Document, finds: Vec<Find>, x: u64, y: u64) -> u64 {
+    let fresh: Vec<Mark> = []
+    let n: u64 = 0
+    for f in finds {
+        let before = fresh.len()
+        for p in f.places {
+            let at = clip_px(PxRect { x: p.x + x, y: p.y + y, ..p }, d.image.w, d.image.h)
+            if !at.meets(d.crop) || d.is_covered(at) { continue }
+            fresh.push(Mark { shape: .Cover { at: cover_of(at, d.image.w, d.image.h) }, color: COVER_COLOR, width: 0.0 })
+        }
+        if fresh.len() > before { n += 1 }
+    }
+    if n > 0 {
+        remember(mut d)
+        for m in move fresh { d.marks.push(move m) }
+    }
+    n
+}
+
+/// Whether one cover hides all of `at`. Blur and pixelate don't count: digits under them can be
+/// worked out by trying all of them.
+priv fn Document.is_covered(d: Document, at: PxRect) -> bool {
+    for m in d.marks {
+        if m.shape is .Cover { at: c } && c.x <= at.x && c.y <= at.y && c.x + c.w >= at.x + at.w && c.y + c.h >= at.y + at.h { return true }
+    }
+    false
+}
+
+priv fn PxRect.meets(a: PxRect, b: PxRect) -> bool {
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+}
+
 /// Removes a mark. The steps after a removed one move up, so the numbers have no gap.
 pub fn Document.remove(mut d: Document, index: u64) {
     if index >= d.marks.len() { return }
@@ -131,10 +170,12 @@ priv fn restore(mut d: Document, move e: Edits) {
     d.marks = move marks
 }
 
-/// The original with every pixelate, blur and highlight applied, in the order they were added, and
-/// the spotlights last, so that they dim all of it.
+/// The original with every pixelate, blur and highlight applied, in the order they were added, the
+/// covers over them, and the spotlights last, so that they dim all of it.
 pub fn Document.base(d: Document) -> Raster {
     let out = Raster { w: d.image.w, h: d.image.h, rgba: d.image.rgba.clone() }
+    // The covers also go first, or a blur beside one would carry some of what it hides outside.
+    put_covers(mut out, d.marks)
     for m in d.marks {
         match m.shape {
             .Pixelate { at } => out.pixelate(at, effect_size(at))
@@ -143,15 +184,20 @@ pub fn Document.base(d: Document) -> Raster {
             _ => {}
         }
     }
+    put_covers(mut out, d.marks)
     let lit: Vec<PxRect> = []
     for m in d.marks { if m.shape is .Spotlight { at } { lit.push(at) } }
     if !lit.is_empty() { out.dim_around(lit) }
     out
 }
 
+priv fn put_covers(mut r: Raster, marks: Vec<Mark>) {
+    for m in marks { if m.shape is .Cover { at } { r.cover(at, m.color) } }
+}
+
 /// Whether the mark changes pixels, instead of being drawn over them.
 pub fn Mark.is_effect(m: Mark) -> bool {
-    m.shape is .Pixelate { .. } || m.shape is .Blur { .. } || m.shape is .Highlight { .. } || m.shape is .Spotlight { .. }
+    m.shape is .Pixelate { .. } || m.shape is .Blur { .. } || m.shape is .Highlight { .. } || m.shape is .Spotlight { .. } || m.shape is .Cover { .. }
 }
 
 /// Whether anything has to be drawn over the pixels.
@@ -189,7 +235,7 @@ pub fn Mark.bounds(m: Mark) -> Area {
         }
         // Text is measured by the font; this is close enough to pick and outline it.
         .Text { at, text, size } => Area { x: at.x, y: at.y, w: char_count(text).to_f32() * size * 0.56, h: size * 1.25 }
-        .Highlight { at } | .Pixelate { at } | .Blur { at } | .Spotlight { at } => Area.of_px(at)
+        .Highlight { at } | .Pixelate { at } | .Blur { at } | .Spotlight { at } | .Cover { at } => Area.of_px(at)
         .Step { at, size, .. } => Area { x: at.x, y: at.y, w: 0.0, h: 0.0 }.grown(size / 2.0)
     }
 }
@@ -258,6 +304,7 @@ pub fn Mark.moved(m: Mark, dx: f32, dy: f32) -> Mark {
         .Pixelate { at } => .Pixelate { at: at.moved(dx, dy) }
         .Blur { at } => .Blur { at: at.moved(dx, dy) }
         .Step { at, n, size } => .Step { at: at.moved(dx, dy), n, size }
+        .Cover { at } => .Cover { at: at.moved(dx, dy) }
     }
     Mark { shape: move shape, color: m.color, width: m.width }
 }

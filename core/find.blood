@@ -1,0 +1,409 @@
+/// Finds private details among the words read from a picture: email addresses, card and phone
+/// numbers, keys. Reading makes mistakes, so the rules bend where wrong finds stay rare. A find
+/// always takes whole words, because where a part of a word begins would be a guess.
+namespace kliq_core
+
+@derive(Copy, Eq, Show)
+pub enum Detail { Email, Card, Phone, Social, Key }
+
+/// One private detail and the words it is in, as one area per line of text.
+@derive(Eq)
+pub struct Find {
+    pub is: Detail
+    pub places: Vec<PxRect>
+}
+
+/// Every private detail in `words`, which come in reading order.
+pub fn find_private(words: Vec<Word>) -> Vec<Find> {
+    let page = page_of(words)
+    let hits: Vec<Hit> = []
+    find_key_blocks(page, mut hits)
+    find_keys(page, mut hits)
+    find_emails(page, mut hits)
+    find_numbers(page, mut hits)
+    let taken: Vec<bool> = Vec.filled(words.len(), false)
+    let out: Vec<Find> = []
+    for h in hits {
+        let places: Vec<PxRect> = []
+        let row: Option<u64> = .None
+        for w in h.words {
+            if taken[w] { continue }
+            taken[w] = true
+            let last = places.len()
+            if last > 0 && row == .Some(page.row_of[w]) { places[last - 1] = around(places[last - 1], words[w].at) } else { places.push(words[w].at) }
+            row = .Some(page.row_of[w])
+        }
+        // Its words may all belong to an earlier find.
+        if !places.is_empty() { out.push(Find { is: h.is, places: move places }) }
+    }
+    out
+}
+
+/// The area to cover for a place in a picture of `w` by `h` pixels: a little larger, so that no
+/// edge of a letter shows, not even at the round corners.
+pub fn cover_of(at: PxRect, w: u64, h: u64) -> PxRect {
+    let across = std.num.clamp(at.h * 16 / 100, 3, 24)
+    let down = std.num.clamp(at.h * 12 / 100, 3, 16)
+    let x = at.x - std.num.min(across, at.x)
+    let y = at.y - std.num.min(down, at.y)
+    clip_px(PxRect { x, y, w: at.x + at.w + across - x, h: at.y + at.h + down - y }, w, h)
+}
+
+/// The words of one find, by their places in the list, in reading order.
+priv struct Hit {
+    is: Detail
+    words: Vec<u64>
+}
+
+/// Words that stand beside each other, as one text.
+priv struct Row {
+    words: Vec<u64>
+    at: PxRect
+    /// Code points, with a space between two words, or a tab when they are far apart.
+    text: Vec<u32>
+    /// Where each word starts and ends in `text`.
+    spans: Vec<(u64, u64)>
+}
+
+priv struct Page {
+    rows: Vec<Row>
+    /// The row of each word.
+    row_of: Vec<u64>
+    /// The row that a text goes on in when it wraps, and the other way round.
+    below: Vec<Option<u64>>
+    above: Vec<Option<u64>>
+}
+
+/// The smallest area with both in it.
+priv fn around(a: PxRect, b: PxRect) -> PxRect {
+    let x = std.num.min(a.x, b.x)
+    let y = std.num.min(a.y, b.y)
+    PxRect { x, y, w: std.num.max(a.x + a.w, b.x + b.w) - x, h: std.num.max(a.y + a.h, b.y + b.h) - y }
+}
+
+priv fn page_of(words: Vec<Word>) -> Page {
+    let rows: Vec<Row> = []
+    for line in joined_lines(words, lines_of(words)) { rows.push(row_of_words(words, line)) }
+    let row_of: Vec<u64> = Vec.filled(words.len(), 0u64)
+    for r in 0..rows.len() { for w in rows[r].words { row_of[w] = r } }
+    let below: Vec<Option<u64>> = []
+    let above: Vec<Option<u64>> = Vec.filled(rows.len(), Option<u64>.None)
+    for r in 0..rows.len() {
+        let next = row_below(words, rows, r)
+        if next is .Some(n) { above[n] = .Some(r) }
+        below.push(next)
+    }
+    Page { rows: move rows, row_of: move row_of, below: move below, above: move above }
+}
+
+/// The words of each line, as the system reads them.
+priv fn lines_of(words: Vec<Word>) -> Vec<Vec<u64>> {
+    let out: Vec<Vec<u64>> = []
+    for i in 0..words.len() {
+        if i > 0 && words[i].line == words[i - 1].line { out[out.len() - 1].push(i) } else { out.push([i]) }
+    }
+    out
+}
+
+/// Joins lines that go on beside each other: a card number with wide gaps is often read as several.
+priv fn joined_lines(words: Vec<Word>, lines: Vec<Vec<u64>>) -> Vec<Vec<u64>> {
+    let n = lines.len()
+    let next: Vec<Option<u64>> = Vec.filled(n, Option<u64>.None)
+    let follows: Vec<bool> = Vec.filled(n, false)
+    for a in 0..n {
+        let end = words[lines[a][lines[a].len() - 1]].at
+        let best: u64 = 0
+        for b in 0..n {
+            let start = words[lines[b][0]].at
+            if a == b || follows[b] || start.x + start.h / 4 < end.x + end.w || !beside(end, start) { continue }
+            let gap = start.x + start.h / 4 - end.x - end.w
+            if gap <= wide_gap(start) + start.h / 4 && (next[a] is .None || gap < best) {
+                best = gap
+                next[a] = .Some(b)
+            }
+        }
+        if next[a] is .Some(b) { follows[b] = true }
+    }
+    let out: Vec<Vec<u64>> = []
+    for a in 0..n {
+        if follows[a] { continue }
+        let all = lines[a].clone()
+        let at = next[a]
+        while at is .Some(b) {
+            for w in lines[b] { all.push(w) }
+            at = next[b]
+        }
+        out.push(move all)
+    }
+    out
+}
+
+/// Whether two words are at the same height.
+priv fn beside(a: PxRect, b: PxRect) -> bool {
+    let top = std.num.max(a.y, b.y)
+    let bottom = std.num.min(a.y + a.h, b.y + b.h)
+    bottom > top && (bottom - top) * 10 >= std.num.min(a.h, b.h) * 6
+}
+
+/// From this distance on, two words belong to different columns.
+priv fn wide_gap(at: PxRect) -> u64 { at.h * 8 / 5 }
+
+priv fn row_of_words(words: Vec<Word>, line: Vec<u64>) -> Row {
+    let text: Vec<u32> = []
+    let spans: Vec<(u64, u64)> = []
+    let at = words[line[0]].at
+    for i in 0..line.len() {
+        let word = words[line[i]]
+        if i > 0 {
+            let was = words[line[i - 1]].at
+            text.push(if word.at.x > was.x + was.w + wide_gap(word.at) { '\t' } else { ' ' })
+        }
+        let start = text.len()
+        for c in word.text.chars() { text.push(plain_char(c)) }
+        spans.push((start, text.len()))
+        at = around(at, word.at)
+    }
+    Row { words: line.clone(), at, text: move text, spans: move spans }
+}
+
+/// Dashes of any length become `-`, and full-width characters become normal ones.
+priv fn plain_char(c: u32) -> u32 {
+    if c >= 0x2010 && c <= 0x2015 || c == 0x2212 { return '-' }
+    if c >= 0xff01 && c <= 0xff5e { return c - 0xfee0 }
+    if c == 0x201c || c == 0x201d { return '"' }
+    if c == 0x2018 || c == 0x2019 { return '\'' }
+    c
+}
+
+/// The nearest row under row `r` that starts where `r` starts, or where its last word does.
+priv fn row_below(words: Vec<Word>, rows: Vec<Row>, r: u64) -> Option<u64> {
+    let at = rows[r].at
+    let last = words[rows[r].words[rows[r].words.len() - 1]].at
+    let best: Option<u64> = .None
+    for i in 0..rows.len() {
+        let b = rows[i].at
+        if i == r || b.y < at.y + at.h / 2 || b.y > at.y + at.h + at.h * 6 / 5 { continue }
+        if off_by(b.x, at.x) > at.h * 2 && off_by(b.x, last.x) > at.h { continue }
+        if best is .Some(n) && rows[n].at.y <= b.y { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+priv fn off_by(a: u64, b: u64) -> u64 { if a > b { a - b } else { b - a } }
+
+/// The words of row `r` that have a character in `start..end` of its text.
+priv fn words_in(row: Row, start: u64, end: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..row.words.len() {
+        let (a, b) = row.spans[i]
+        if a < end && b > start { out.push(row.words[i]) }
+    }
+    out
+}
+
+// Characters
+
+priv fn is_digit(c: u32) -> bool { c >= '0' && c <= '9' }
+priv fn is_lower(c: u32) -> bool { c >= 'a' && c <= 'z' }
+priv fn is_upper(c: u32) -> bool { c >= 'A' && c <= 'Z' }
+priv fn is_letter(c: u32) -> bool { is_lower(c) || is_upper(c) }
+priv fn is_alnum(c: u32) -> bool { is_letter(c) || is_digit(c) }
+
+/// A letter of any language; the signs an `@` is misread as are none.
+priv fn is_any_letter(c: u32) -> bool { is_letter(c) || c >= 0xc0 }
+
+priv fn is_one_of(c: u32, set: str) -> bool {
+    for s in set.chars() { if s == c { return true } }
+    false
+}
+
+/// The character at `i`, or a space outside the text.
+priv fn char_at(text: [u32], i: u64) -> u32 { if i < text.len() { text[i] } else { ' ' } }
+
+/// The character before `i`, or a space at the start.
+priv fn char_before(text: [u32], i: u64) -> u32 { if i > 0 { text[i - 1] } else { ' ' } }
+
+/// Whether `text` is `word`, which is in small letters.
+priv fn says(text: [u32], word: str) -> bool {
+    let i: u64 = 0
+    for c in word.chars() {
+        if i >= text.len() || (if is_upper(text[i]) { text[i] + 32 } else { text[i] }) != c { return false }
+        i += 1
+    }
+    i == text.len()
+}
+
+priv fn says_any(text: [u32], words: [str]) -> bool {
+    for w in words { if says(text, w) { return true } }
+    false
+}
+
+priv fn ends_in(text: [u32], word: str) -> bool { text.len() >= word.len() && says(text[text.len() - word.len()..], word) }
+
+// Labels
+
+/// What the words before a number or a code say it is.
+@derive(Copy, Eq)
+priv enum Label { None, Phone, Order, Social, Secret, Password, Mail }
+
+priv const PHONE_LABELS: [str; 17] = ["phone", "telephone", "tel", "mobile", "mob", "cell", "call", "fax", "whatsapp", "sms", "telefon", "telefono", "teléfono", "tél", "handy", "mobil", "móvil"]
+priv const ORDER_LABELS: [str; 24] = ["order", "invoice", "ref", "reference", "isbn", "issn", "sku", "serial", "tracking", "ticket", "case", "id", "item", "part", "barcode", "ean", "upc", "version", "build", "vat", "tax", "bestellung", "bestellnummer", "rechnung"]
+priv const SECRET_LABELS: [str; 9] = ["key", "token", "secret", "bearer", "credential", "credentials", "auth", "authorization", "signature"]
+priv const PASSWORD_LABELS: [str; 6] = ["password", "passwd", "pwd", "passphrase", "passwort", "kennwort"]
+
+priv fn label_of(text: [u32]) -> Label {
+    if says_any(text, PHONE_LABELS) { return .Phone }
+    if says_any(text, ORDER_LABELS) { return .Order }
+    if says_any(text, ["ssn", "social"]) { return .Social }
+    if says_any(text, ["email", "mail", "mailto"]) { return .Mail }
+    if says_any(text, PASSWORD_LABELS) || ends_in(text, "password") { return .Password }
+    if says_any(text, SECRET_LABELS) { return .Secret }
+    for ending in ["token", "secret", "apikey", "secretkey", "accesskey", "privatekey", "authkey"] { if ends_in(text, ending) { return .Secret } }
+    .None
+}
+
+/// The label nearest before `start`, at most three words away; at the start of a row it may be in
+/// the short row above, as in a form.
+priv fn label_before(page: Page, r: u64, start: u64) -> Label {
+    let (found, some) = label_in(page.rows[r].text, start)
+    if some { return found }
+    let .Some(up) = page.above[r] else { return .None }
+    if page.rows[up].words.len() > 4 { return .None }
+    let (over, _) = label_in(page.rows[up].text, page.rows[up].text.len())
+    over
+}
+
+/// The nearest label in the three words before `end`, and whether there were any words.
+priv fn label_in(text: [u32], end: u64) -> (Label, bool) {
+    let i = end
+    let seen: u64 = 0
+    while i > 0 && seen < 3 {
+        if !is_any_letter(text[i - 1]) {
+            i -= 1
+            continue
+        }
+        let stop = i
+        while i > 0 && is_any_letter(text[i - 1]) { i -= 1 }
+        seen += 1
+        let is = label_of(text[i..stop])
+        if !(is is .None) { return (is, true) }
+    }
+    (.None, seen > 0)
+}
+
+// Emails
+
+priv const MAIL_HOSTS: [str; 12] = ["gmail", "googlemail", "outlook", "hotmail", "live", "yahoo", "icloud", "me", "proton", "protonmail", "gmx", "aol"]
+/// Endings that are recognised without their dot.
+priv const COMMON_ENDINGS: [str; 5] = ["com", "org", "net", "edu", "gov"]
+/// What follows `@` in the names of pictures and code, such as `icon@2x.png`.
+priv const FILE_ENDINGS: [str; 12] = ["png", "jpg", "jpeg", "gif", "webp", "svg", "pdf", "heic", "js", "css", "json", "html"]
+
+priv fn is_local(c: u32) -> bool { is_any_letter(c) || is_digit(c) || is_one_of(c, "._%+-'") }
+priv fn is_domain(c: u32) -> bool { is_any_letter(c) || is_digit(c) || c == '.' || c == '-' }
+
+priv fn find_emails(page: Page, mut hits: Vec<Hit>) {
+    for r in 0..page.rows.len() {
+        let n = page.rows[r].text.len()
+        for i in 0..n {
+            // `@` is often read as one of the round signs.
+            if !is_one_of(page.rows[r].text[i], "@©®") { continue }
+            if email_at(page, r, i) is .Some(words) { hits.push(Hit { is: .Email, words }) }
+        }
+    }
+}
+
+/// The words of the address around the `@` at `i` of row `r`.
+priv fn email_at(page: Page, r: u64, i: u64) -> Option<Vec<u64>> {
+    let row = page.rows[r]
+    let (domain, end, on) = domain_after(page, r, i + 1)
+    if !is_host(domain) { return .None }
+    let start = i
+    while start > 0 && is_local(row.text[start - 1]) { start -= 1 }
+    if start == i {
+        // A space before the `@` is a misreading, or a name such as “by @someone.example”.
+        if i < 2 || row.text[i - 1] != ' ' { return .None }
+        start = i - 1
+        while start > 0 && is_local(row.text[start - 1]) { start -= 1 }
+        if start == i - 1 || !is_address_name(page, r, start, i - 1, domain) { return .None }
+    }
+    // The address of a repository, not of a person.
+    if says(row.text.view_of()[start..i], "git") && char_at(row.text, end) == ':' { return .None }
+    let words = words_in(row, start, end)
+    if on is .Some(w) { words.push(w) }
+    .Some(words)
+}
+
+/// Whether the word at `start..end`, which has a space between it and the `@`, belongs to it.
+priv fn is_address_name(page: Page, r: u64, start: u64, end: u64, domain: Vec<u32>) -> bool {
+    for i in start..end { if is_digit(page.rows[r].text[i]) || is_one_of(page.rows[r].text[i], "._") { return true } }
+    let dot: u64 = 0
+    while dot < domain.len() && domain[dot] != '.' { dot += 1 }
+    says_any(domain.view_of()[..dot], MAIL_HOSTS) || label_before(page, r, start) is .Mail
+}
+
+/// What stands after the `@`, where it ends in the row, and the word of the next row it goes on in.
+/// A space beside a dot, a comma for a dot and a space for the last dot are misreadings.
+priv fn domain_after(page: Page, r: u64, from: u64) -> (Vec<u32>, u64, Option<u64>) {
+    let text = page.rows[r].text.view_of()
+    let i = if char_at(text, from) == ' ' && from < text.len() { from + 1 } else { from }
+    let out: Vec<u32> = []
+    while i < text.len() {
+        let c = text[i]
+        if is_domain(c) {
+            out.push(c)
+        } else if c == ',' && says_any(letters_from(text, i + 1), COMMON_ENDINGS) {
+            out.push('.')
+        } else if c == ' ' && !out.is_empty() && i + 1 < text.len() && (out[out.len() - 1] == '.' && !is_host(out) || text[i + 1] == '.' && is_letter(char_at(text, i + 2))) {
+            // Goes on after the space.
+        } else if c == ' ' && !out.contains('.') && says_any(letters_from(text, i + 1), COMMON_ENDINGS) {
+            out.push('.')
+        } else {
+            break
+        }
+        i += 1
+    }
+    if i < text.len() || is_host(out) && out.contains('.') { return (out, i, .None) }
+    let .Some(next) = page.below[r] else { return (out, i, .None) }
+    let joined = out.clone()
+    let (a, b) = page.rows[next].spans[0]
+    for c in page.rows[next].text.view_of()[a..b] { if is_domain(c) { joined.push(c) } else { break } }
+    if is_host(joined) && joined.contains('.') { (joined, i, .Some(page.rows[next].words[0])) } else { (out, i, .None) }
+}
+
+priv fn letters_from(text: [u32], from: u64) -> [u32] {
+    let end = std.num.min(from, text.len())
+    let start = end
+    while end < text.len() && is_letter(text[end]) { end += 1 }
+    text[start..end]
+}
+
+/// Whether this can be the part after the `@`: `example.com`, or `examplecom` with the dot lost.
+priv fn is_host(domain: Vec<u32>) -> bool {
+    let end = domain.len()
+    while end > 0 && (domain[end - 1] == '.' || domain[end - 1] == '-') { end -= 1 }
+    let all = domain.view_of()[..end]
+    let dot = end
+    let part: u64 = 0
+    for i in 0..end {
+        if all[i] != '.' {
+            part += 1
+            continue
+        }
+        if part == 0 { return false }
+        // `icon@2x.png`
+        if dot == end && part == 2 && is_digit(all[0]) && all[1] == 'x' { return false }
+        dot = i
+        part = 0
+    }
+    if dot == end {
+        for ending in COMMON_ENDINGS { if end >= 7 && ends_in(all, ending) { return true } }
+        return false
+    }
+    let last = all[dot + 1..]
+    if last.len() < 2 || says_any(last, FILE_ENDINGS) { return false }
+    if says(last, "c0m") { return true }
+    for c in last { if !is_any_letter(c) { return false } }
+    true
+}
