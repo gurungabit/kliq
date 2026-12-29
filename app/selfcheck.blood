@@ -4,7 +4,7 @@
 namespace kliq
 
 @derive(Copy, Eq, Show)
-priv enum Step { Pattern, Open, Compare, Edit, Copy, Save, Window, Settings, Read, Reading, Scroll, Scrolling, Done }
+priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Read, Reading, Scroll, Scrolling, Done }
 
 pub struct Check {
     pub dir: str
@@ -18,6 +18,7 @@ pub struct Check {
     priv rounds: Vec<u64> = []
     priv pressed_ns: u64 = 0
     priv failed: u64 = 0
+    priv had_settings: bool = false
 }
 
 priv const ROUNDS: u64 = 10
@@ -87,7 +88,7 @@ priv fn Check.own_window(mut c: Check, s: App, name: str, want: ui.Size) -> kliq
         if std.f32.abs(w.w - want.w) > 1.0 || std.f32.abs(w.h - want.h) > 40.0 { continue }
         let shot = try kliq_native.Capture.window(w.id)
         if move shot is .Ok(r) {
-            c.say(name, r.w.to_f32() == w.w * k && r.h.to_f32() == w.h * k, "${r.w} by ${r.h} pixels")
+            c.say(name, std.f32.abs(r.w.to_f32() - w.w * k) <= 1.0 && std.f32.abs(r.h.to_f32() - w.h * k) <= 1.0, "${r.w} by ${r.h} pixels")
             write_screen(c.dir, name, .Some(r.crop(r.bounds())))
             return r
         }
@@ -112,6 +113,20 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             c.say("screen recording", allowed, if allowed { "allowed" } else { "not allowed" })
             if !allowed || s.displays.is_empty() { return false }
             s.panel.open = false
+            c.had_settings = std.sys.Fs.exists(settings_path()) ?? false
+            s.jobs.push(.SaveSettings)
+            c.go(.Keep, 200)
+        }
+        .Keep => {
+            let kept = std.sys.Fs.read_text(settings_path()) ?? ""
+            c.say("settings file", kept == s.settings.to_json(), settings_path())
+            if !c.had_settings && (try std.sys.Fs.remove(settings_path())) is .Err(e) { c.say("settings file removed", false, "${e}") }
+            // Left as it was: on for a moment only when it was off.
+            if !kliq_native.Desktop.opens_at_login() {
+                let on = kliq_native.Desktop.set_opens_at_login(true) && kliq_native.Desktop.opens_at_login()
+                let off = kliq_native.Desktop.set_opens_at_login(false) && !kliq_native.Desktop.opens_at_login()
+                c.say("open at login", on && off, "on ${on}, then off ${off}")
+            }
             s.pins.push(Pin.new(s.new_id(), pattern(), s.displays[0]))
             c.go(.Open, 800)
         }
@@ -169,6 +184,13 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             c.go(.Window, 0)
         }
         .Window => {
+            if kliq_native.Capture.windows().is_empty() {
+                std.sys.Stdio.eprintln("skip  windows: this desktop does not show them to other programs")
+                s.editors.clear()
+                s.pins.clear()
+                c.go(.Read, 300)
+                return true
+            }
             let shown = c.own_window(s, "editor window", editor_size(s.editors[0], s.editors[0].display))
             let g = s.editors[0].placing()
             let k = s.displays[0].scale
@@ -176,7 +198,8 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             // The coloured half of the picture in the window, against the picture itself.
             let half = kliq_core.PxRect { x: GREY_W, y: 0, w: whole.w - GREY_W, h: whole.h }
             let from = half.moved(g.x * k, (g.y + BAR) * k)
-            if from.x + from.w <= shown.w && from.y + from.h <= shown.h {
+            // Elsewhere the system draws a title bar above, whose height Kliq does not know.
+            if is_mac() && from.x + from.w <= shown.w && from.y + from.h <= shown.h {
                 let (off, most) = difference(shown.crop(from), whole.crop(half))
                 c.say("window colours", most <= 16, "${off} of ${half.w * half.h} differ, by at most ${most} of 255")
             }

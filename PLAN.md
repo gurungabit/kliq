@@ -2,7 +2,20 @@
 
 A fast screenshot app like Shottr, for macOS, Windows and Linux. Written in Blood 0.0.26. Free, as a direct download.
 
-Status: planning. Nothing is built yet.
+## Status (29 December 2026, version 0.1.0)
+
+| Platform | State |
+|---|---|
+| macOS | All of version 1 is built. Checked on one Mac with one display; see [Measured](#measured) |
+| Windows | Written. Kliq's C code type-checks for x86-64 and ARM64 (text recognition only against stand-in headers), and Blood compiles the app for it. **Never run** |
+| Linux | Written. The whole x86-64 program compiles and links against Debian 13's libraries. **Never run** |
+
+Work is on the local branch `v1`; nothing is pushed or published. README.md has the build steps and the self-check for each platform.
+
+**Next:**
+1. Build and run the self-check on a Windows PC and a Linux machine, then fix what it finds.
+2. On the Mac, try by hand what a program couldn't press here: shortcuts, Escape, menus, dialogs, dragging, a second display.
+3. Release work, under milestone 7.
 
 ## How it works for the user
 
@@ -28,26 +41,22 @@ Status: planning. Nothing is built yet.
 
 ## Where each piece comes from
 
-Two sources, both MIT-licensed:
-
-- **Blood's own libraries**, v0.0.26. The macOS build was tested here: a test window compiled and rendered to a PNG.
-- **[Switchblade](https://github.com/anomalyco/switchblade)**, a launcher written in Blood that ships on macOS, Windows and Linux and uses the same compiler version. Read at commit `eb0dbc1`; not built or run here.
+- **Blood's own libraries**, v0.0.26 (MIT): windows, GPU drawing, text, PNG and JPEG.
+- **`native/`**, written for Kliq: everything below.
+- **[Switchblade](https://github.com/anomalyco/switchblade)** (MIT, commit `eb0dbc1`): part of the Windows text recognition is adapted from it, and the certificate script follows its own. The rest turned out shorter to write than to adapt.
+- **[quirc](https://github.com/dlbeer/quirc)** (ISC, commit `92ebeb5`): QR codes on all three.
 
 | Need | macOS | Windows | Linux |
 |---|---|---|---|
-| Windows and GPU drawing | Blood | Blood | Blood, plus `wgpu-native` |
-| Floating windows | Blood | Blood | X11: Blood. Wayland: only where layer-shell exists, so not GNOME |
-| Global hotkeys | Blood | Blood | Adapt Switchblade: X11 key grab and Wayland portal |
-| Image clipboard | Blood | Blood | Adapt Switchblade: needs `wl-copy` or `xclip` installed |
-| Save dialog | Blood | Blood | **Write**: file chooser portal |
-| Screen capture | **Write**: ScreenCaptureKit | Adapt Switchblade: its color picker already freezes the whole desktop | **Write**: X11, Wayland Screenshot portal |
-| Tray icon | Adapt Switchblade | Adapt Switchblade | **Write**: StatusNotifierItem |
-| OCR | Adapt Switchblade: Vision | Adapt Switchblade: Windows.Media.Ocr | Adapt Switchblade: needs `tesseract` installed |
-| QR codes | **Write**: `quirc`, a small C library, on all three | same | same |
-| PNG and JPEG | Blood | Blood | Blood |
-| Signing and packaging | Adapt Switchblade: local certificate, notarized DMG | Adapt Switchblade: installer | Adapt Switchblade: AppImage |
-
-Switchblade's own screen capture on macOS and Linux runs other tools (`screencapture`, `grim`, `flameshot` and similar). That's fine for a launcher, but Kliq needs the raw pixels to freeze the screen, so we write those two.
+| Screen capture | ScreenCaptureKit | GDI | X11; the Screenshot portal on Wayland |
+| Window without what covers it | ScreenCaptureKit | PrintWindow | X Composite; not on Wayland |
+| Global hotkeys | Carbon | RegisterHotKey | X11 key grab; the GlobalShortcuts portal on Wayland |
+| Tray | NSStatusItem | Shell_NotifyIcon | StatusNotifierItem with dbusmenu |
+| Image clipboard | NSPasteboard | PNG and a bitmap | X11 selection, served by Kliq while it runs |
+| Dialogs | NSSavePanel | IFileDialog | FileChooser portal |
+| Text recognition | Vision | Windows.Media.Ocr | Tesseract, installed by the user |
+| Launch at login | SMAppService | Run key in the registry | Autostart file |
+| Package | DMG | Zip | tar.gz with an install script |
 
 **Reuse rule:** Kliq is its own project, not a fork. Copy only the files we need into `native/`, keep Switchblade's MIT notice, and record the source commit.
 
@@ -66,66 +75,97 @@ kliq/
 Decisions:
 
 - **Freeze first, then select.** Capture every display, then show that image in a full-screen overlay. The magnifier, ruler and color picker all read the frozen pixels, so they behave the same on every OS.
-- **OS features are Blood services.** `app` asks for `Capture`, `Tray` and `Ocr`, and tests provide fakes, so most of the app can be tested without a screen.
+- **OS features are Blood services.** `app` asks for `Capture`, `Desktop` and `Ocr`, and tests provide fakes, so most of the app can be tested without a screen.
 - **Edits don't change the original.** A document is the captured image plus a list of annotations, which makes undo simple.
 - **One renderer.** Export draws the document through the same UI renderer as the editor, off screen, so the saved file matches what you saw.
 - **Scrolling capture is manual.** Kliq grabs frames while you scroll and matches overlapping rows. It needs no permission to control other apps.
 - **Check the UI off screen.** Like Switchblade, Kliq gets a headless mode that renders any view to a PNG with demo data, for tests and review.
 - **Pin the compiler** to 0.0.26 and upgrade on purpose, because Blood breaks compatibility between releases.
 
+### Decided while building
+
+**Look.** Minimal, in the manner of Apple's own apps: tools float over the picture, colors and widths sit behind one dot, windows follow the system's light or dark look, and everything drawn over a screenshot stays dark. macOS uses SF Symbols; elsewhere Kliq draws its icons.
+
+**Capture**
+- macOS delivers captures in the display's own colors and Kliq converts them to sRGB. Asking macOS for sRGB dithered and darkened plain greys.
+- Shortcuts are ⇧⌘ (Ctrl+Shift elsewhere) with 2, 6, 1, 7, 8, 9, because macOS keeps 3, 4 and 5.
+- A QR code wins over text in the same area.
+- Scrolling capture compares rows with a small tolerance, because real frames carry dithering noise. It stops at 60,000 rows, and its banner has buttons only.
+- The ruler shows both gaps live, arrow keys move by one pixel, and a click copies the color.
+
+**Editor**
+- Highlight, blur and pixelate change the exported pixels, not just what is drawn on top.
+- Copy keeps the editor open, Pin closes it, and closing doesn't ask.
+- Captures save to Kliq in the Pictures folder unless Settings says otherwise.
+- The toolkit allows 16 windows, so Kliq asks you to close a screenshot when it runs out.
+
+**System**
+- Starting Kliq while it runs opens Settings in the running one.
+- On Linux every Kliq window is an X11 window, through XWayland on Wayland, because Wayland can't place a window. That settles the earlier open question: Wayland is included, with the limits in README.md.
+- The clipboard on Linux holds a copied picture only while Kliq runs, unless the desktop has a clipboard manager.
+
+## Measured
+
+On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 December 2026.
+
+| What | Result |
+|---|---|
+| Start of a capture to a visible overlay | Middle of 10 rounds 35 to 48 ms, slowest 88 ms. Target: 200 ms |
+| Overlay | Covers the whole display with the menu bar, and another app's full-screen window |
+| Copied pixels, greys | 0 of 123,872 differ from the original |
+| Copied pixels, colors | Off by at most 8 of 255 |
+| Off-screen export at 3456 × 2234 | Every pixel exact |
+| Scrolling capture | 600 rows grew to about 2,090; every row matched the real page |
+| Tests | 64 pass (37 in `core`, 27 in `app`); `blood check` and `blood lint` are clean |
+| Disk image | 1.8 MB |
+
+- The time starts when Kliq gets the request, not when the key goes down: pressing keys from a program needs a permission this work didn't have. `Kliq --timing` prints the time for real key presses.
+- One early run took 186 ms with a macOS dialog open, before Kliq prepared the capture system at start.
+- The color difference comes from the display: a wide-gamut screen holds sRGB colors rounded to 8 bits in its own color space, and converting back can't undo that. On an sRGB display there should be none.
+
 ## Milestones
 
-### 0. Prove the risky parts
-macOS: hotkey, capture, overlay, drag, PNG on the clipboard. Windows: capture and overlay only.
-
-Done when:
-- The overlay covers the menu bar, other apps' full-screen windows and every display, and Escape closes it.
-- The copied PNG matches the screen pixel for pixel on a Retina display.
-- Hotkey to visible overlay is measured. Target: under 200 ms.
-- Off-screen export works at full resolution.
-
-If the overlay or export can't be made to work, we revisit the choice of Blood here, before building more.
-
-### 1. Everyday capture on macOS
-Tray menu, area, window and display capture, copy, save, settings, permission screen, `.app` bundle.
-
-### 2. Editor
-Annotations, crop, undo, zoom, export.
-
-### 3. Designer tools
-OCR, QR, pin, ruler, color picker.
-
-### 4. Scrolling capture
-Stitching in `core`, tested by cutting tall images into overlapping frames and checking they rebuild exactly. Then sticky headers, repeated content and uneven scrolling.
-
-### 5. Windows
-Adapt Switchblade's Windows code for capture, tray and OCR, then test on real hardware with mixed display scaling.
-
-### 6. Linux
-X11 first, then Wayland. On GNOME Wayland, apps can't keep a window on top or place it, so pinning will be limited.
+| | Milestone | State |
+|---|---|---|
+| 0 | Prove the risky parts | macOS done, except Escape and the time from a real key press, which need a person. Windows not run |
+| 1 | Everyday capture on macOS | Done |
+| 2 | Editor | Done |
+| 3 | Designer tools | Done |
+| 4 | Scrolling capture | Done. Sticky headers are tested with generated images only; long repeated content is not tested |
+| 5 | Windows | Written, not run |
+| 6 | Linux | Written, not run |
+| 7 | Release | DMG for this Mac only; the rest below |
 
 ### 7. Release
-- macOS: Developer ID signing, notarization, DMG. Needs the $99/year Apple Developer account.
+- macOS: Developer ID signing, notarization, DMG. Needs the $99/year Apple Developer account. Until then other Macs refuse to open Kliq without an override.
 - Windows: signed installer. Unsigned apps trigger SmartScreen warnings.
-- Linux: AppImage that includes `wgpu-native`.
+- Linux: the tar.gz carries `wgpu-native`; an AppImage is still to do.
 - Update check, website, trademark and domain check for "Kliq".
+- Blood builds for processors from about 2013 on; set `BLOOD_CPU` for older ones.
+
+## Is Blood the right choice?
+
+**Yes, keep it.** The parts that could have ruled it out all work on macOS: the overlay, its speed, exact export and floating windows. The app is small and one codebase covers three systems.
+
+The costs seen so far:
+- The system parts are C and Objective-C, about 3,600 lines. They sit behind one plain C interface that another language could reuse.
+- The toolkit has gaps to work around: no crosshair pointer, 16 windows, and windows that need an explicit redraw after background work.
+- Few people know Blood, and it changes between releases, so the version stays pinned.
+
+Decide again after the first runs on Windows and Linux. Blood calls its Windows support experimental, and that is the largest unknown left.
 
 ## Risks
 
 | Risk | What we do |
 |---|---|
-| Blood is pre-alpha and its Windows support is experimental | Switchblade ships on all three platforms, which is encouraging. Milestone 0 still tests macOS and Windows; compiler is pinned; OS code sits behind a plain C interface we could reuse from another language |
-| macOS ties screen recording permission to the app's signature, and this Mac has no signing certificate, so rebuilds may ask again | Create a local signing certificate in milestone 0, as Switchblade's `bootstrap.sh` does |
+| Blood is pre-alpha and its Windows support is experimental | Switchblade ships on all three platforms, which is encouraging. macOS works; Windows still has to be run. The compiler is pinned, and OS code sits behind a plain C interface we could reuse from another language |
+| macOS ties screen recording permission to the app's signature | Solved for development: a local "Kliq Local Dev" certificate keeps the permission across rebuilds. The Developer ID release will ask once more |
 | Images are limited to 16,384 pixels per side in Blood's renderer | Split tall scrolling captures into tiles for display and export |
-| A canvas draws at most 256 strokes | Draw long freehand lines as triangle meshes |
-| Wide-gamut and HDR displays can shift colors | Convert to sRGB in version 1 and test the color picker against known values |
+| A canvas draws at most 256 strokes | Done: freehand lines are curves spread over several canvases |
+| Wide-gamut and HDR displays can shift colors | Done: converted to sRGB and measured above. HDR is not tested |
 | Blood's TLS is unaudited | No networking in version 1 except the update check, which uses the OS's own HTTPS |
 
 ## Decided
 
 - Kliq is free.
 - A Windows PC and a Linux machine are available for testing.
-
-## Open questions
-
-1. Is Wayland required for the first Linux release? Working assumption: X11 first, Wayland after.

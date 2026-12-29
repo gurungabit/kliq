@@ -6,7 +6,6 @@
 #include <string.h>
 #include <sys/ipc.h>
 #include <sys/shm.h>
-#include <unistd.h>
 #include <xcb/composite.h>
 #include <xcb/randr.h>
 #include <xcb/shm.h>
@@ -153,7 +152,7 @@ static bool has_atom(xcb_window_t w, const char *prop, const char *value) {
 size_t kliq_windows(KliqWindow *out, size_t cap) {
     // X11 can't see the windows of Wayland programs, and some would be worse than none.
     if (!kliq_linux_x() || kliq_linux_wayland()) return 0;
-    uint32_t list[512], own = (uint32_t)getpid(), pid, desk, now = 0;
+    uint32_t list[512], desk, now = 0;
     uint32_t n = kliq_linux_prop(kliq_linux_root(), kliq_linux_atom("_NET_CLIENT_LIST_STACKING"), list, 512);
     bool desks = kliq_linux_prop(kliq_linux_root(), kliq_linux_atom("_NET_CURRENT_DESKTOP"), &now, 1) == 1;
     float k = ui_scale();
@@ -161,7 +160,6 @@ size_t kliq_windows(KliqWindow *out, size_t cap) {
     for (uint32_t i = n; i-- > 0;) {  // the list goes from back to front
         xcb_window_t w = list[i];
         Box at, inside;
-        if (kliq_linux_prop(w, kliq_linux_atom("_NET_WM_PID"), &pid, 1) == 1 && pid == own) continue;
         if (desks && kliq_linux_prop(w, kliq_linux_atom("_NET_WM_DESKTOP"), &desk, 1) == 1 && desk != now && desk != UINT32_MAX) continue;
         if (has_atom(w, "_NET_WM_STATE", "_NET_WM_STATE_HIDDEN") || has_atom(w, "_NET_WM_WINDOW_TYPE", "_NET_WM_WINDOW_TYPE_DESKTOP")) continue;
         xcb_window_t frame = frame_of(w);

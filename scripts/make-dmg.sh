@@ -6,6 +6,7 @@ scripts/build-mac.sh
 VERSION=$(cat VERSION)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+chmod 755 "$tmp"
 mkdir -p dist
 cp -R build/Kliq.app "$tmp/Kliq.app"
 mkdir "$tmp/Licenses"
