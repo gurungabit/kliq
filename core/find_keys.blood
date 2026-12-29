@@ -101,7 +101,9 @@ priv fn find_keys(page: Page, mut hits: Vec<Hit>) {
 priv fn key_at(page: Page, s: WordAt) -> Vec<WordAt> {
     let text = text_at(page, s)
     for i in 0..text.len() {
-        if i > 0 && is_alnum(text[i - 1]) { continue }
+        let inside = i > 0 && is_alnum(text[i - 1])
+        // A label can be stuck to the key: `KeyAKIA…`.
+        if inside && !(is_lower(text[i - 1]) && is_upper(text[i])) { continue }
         for k in KNOWN {
             if !starts_like(text[i..], k.start) { continue }
             let found = known_key(page, s, i + k.start.len(), k)

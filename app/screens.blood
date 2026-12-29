@@ -171,7 +171,7 @@ priv const DETAILS: [(f32, f32, str); 13] = [
 ]
 
 /// A page with private details and its words, as text recognition would give them.
-priv fn details_page() -> (kliq_core.Raster, Vec<kliq_core.Word>) needs { ui.WindowHost } {
+pub fn details_page() -> (kliq_core.Raster, Vec<kliq_core.Word>) needs { ui.WindowHost } {
     let words: Vec<kliq_core.Word> = []
     let font = ui.Font { size_pt: 30.0 }
     let drawn: Option<kliq_core.Raster> = try offscreen<Msg>(1800, 640, false) { mut win, mut scene =>

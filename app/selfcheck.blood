@@ -5,7 +5,7 @@
 namespace kliq
 
 @derive(Copy, Eq, Show)
-priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Shelf, Shelved, Timer, Timed, Bare, Read, Reading, Scroll, Scrolling, Record, Recording, Recorded, Trimming, Trimmed, Again, Gif, Done }
+priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Shelf, Shelved, Timer, Timed, Bare, Read, Reading, Hide, Hidden, Scroll, Scrolling, Record, Recording, Recorded, Trimming, Trimmed, Again, Gif, Done }
 
 pub struct Check {
     pub dir: str
@@ -30,6 +30,8 @@ pub struct Check {
     priv settings_text: str = ""
     priv recorded: u64 = 0
     priv marks: Vec<kliq_core.Mark> = []
+    /// Where the private details of the page to be hidden are.
+    priv secret: Vec<kliq_core.PxRect> = []
     /// The timer's window as it was on the screen.
     priv timer: kliq_core.Raster = kliq_core.Raster.empty()
 }
@@ -368,6 +370,33 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             let text = kliq_native.Ocr.text()
             c.say("read text", text.trim() == "The quick brown fox 12345", "“${text}”")
             // X11 can't leave the message out of the area that is watched next.
+            s.notice = .None
+            c.go(.Hide, 200)
+        }
+        .Hide => {
+            let (page, words) = details_page()
+            for hit in kliq_core.find_private(words) { for at in hit.places { c.secret.push(at) } }
+            let id = s.new_id()
+            s.editors.push(Editor.new(id, move page, s.displays[0]))
+            s.jobs.push(.Output { id, what: .Hide })
+            c.pressed_ns = now
+            c.go(.Hidden, 100)
+        }
+        .Hidden => {
+            if s.editors.is_empty() || s.editors[0].hiding { return true }
+            // No ink of the made-up details may be left, wherever the system says the words are.
+            let page = s.editors[0].doc.image
+            let hidden = s.editors[0].doc.base()
+            let bare: u64 = 0
+            for at in c.secret {
+                let paper = page.at(at.x, at.y)
+                for y in at.y..at.y + at.h {
+                    for x in at.x..at.x + at.w { if page.at(x, y) != paper && hidden.at(x, y) == page.at(x, y) { bare += 1 } }
+                }
+            }
+            c.say("hide private details", bare == 0 && c.secret.len() > 4 && s.editors[0].doc.can_undo(), "${s.editors[0].doc.marks.len()} covers on ${c.secret.len()} places, ${bare} pixels of ink left, ${(now - c.pressed_ns) / MS} ms")
+            write_screen(c.dir, "hidden", .Some(move hidden))
+            s.editors.clear()
             s.notice = .None
             c.go(.Scroll, 200)
         }
