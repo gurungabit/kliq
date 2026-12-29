@@ -1,0 +1,32 @@
+/// Words read from a picture, with their places.
+namespace kliq_core
+
+@derive(Eq)
+pub struct Word {
+    /// Counts the lines of text from 0.
+    pub line: u64
+    pub at: PxRect
+    pub text: str
+}
+
+/// Reads rows of `LINE X Y W H WORD`; rows that are something else are left out.
+pub fn words_of(rows: str) -> Vec<Word> {
+    let out: Vec<Word> = []
+    for row in rows.split("\n") {
+        let parts = row.split(" ")
+        let n: Vec<u64> = []
+        let text = ""
+        let i: u64 = 0
+        for part in parts {
+            if i < 5 {
+                let x: Option<u64> = try std.num.parse_u64(part)
+                if x is .Some(value) { n.push(value) }
+            } else if i == 5 { text = part.clone() }
+            i += 1
+        }
+        if i == 6 && n.len() == 5 && !text.is_empty() {
+            out.push(Word { line: n[0], at: PxRect { x: n[1], y: n[2], w: n[3], h: n[4] }, text })
+        }
+    }
+    out
+}

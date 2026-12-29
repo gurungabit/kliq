@@ -49,6 +49,8 @@ typedef struct KliqEvent {
 
 #define KLIQ_EVENT_RECORD 7u    // id: one of KLIQ_RECORD_STARTED to KLIQ_RECORD_FAILED
 
+#define KLIQ_EVENT_CLIP 8u      // id: one of KLIQ_CLIP_OPENED to KLIQ_CLIP_CANCELLED
+
 #define KLIQ_MOD_CMD 1u
 #define KLIQ_MOD_SHIFT 2u
 #define KLIQ_MOD_ALT 4u
@@ -158,9 +160,65 @@ uint32_t kliq_mic_access(void);
 void kliq_mic_ask(void);
 uint64_t kliq_free_space(const uint8_t *path, size_t len);  // bytes free where `path` is
 
+// Trimming a finished recording, one at a time. All calls return at once; the work happens on other
+// threads and KLIQ_EVENT_CLIP says when something is ready. The original file is never changed.
+#define KLIQ_CAN_TRIM 1u  // save part of a recording as an MP4
+#define KLIQ_CAN_GIF 2u
+uint32_t kliq_clip_can(void);
+#define KLIQ_CLIP_OPENED 1u     // kliq_clip_info has the facts
+#define KLIQ_CLIP_BROKEN 2u     // the file can't be read
+#define KLIQ_CLIP_PICTURE 3u    // kliq_clip_picture_info has a picture to take
+#define KLIQ_CLIP_SAVED 4u      // the file asked for is complete
+#define KLIQ_CLIP_UNSAVED 5u    // saving failed; nothing is left behind
+#define KLIQ_CLIP_CANCELLED 6u  // after kliq_clip_cancel; nothing is left behind
+// Opens a recording and closes the one before. After this, no event of the earlier one arrives.
+void kliq_clip_open(const uint8_t *path, size_t len);
+typedef struct KliqClip {
+    uint64_t ms;     // how long it is
+    uint32_t w, h;   // pixels, as shown
+    uint32_t sound;  // 1 when it has a sound track
+    uint32_t reserved;
+} KliqClip;
+uint32_t kliq_clip_info(KliqClip *out);  // 0 while nothing is open
+// Asks for the picture shown at `ms`, shrunk to fit `max_w` by `max_h`, never enlarged, in its own
+// proportions. Slot 0 is the large picture: a new request replaces one that hasn't begun, so that
+// dragging stays quick, and it goes before the others. Slots from 1 are the film strip; there the
+// nearest picture that is quick to reach will do. Each request is answered at most once.
+void kliq_clip_want(uint32_t slot, uint64_t ms, uint32_t max_w, uint32_t max_h);
+typedef struct KliqClipPicture {
+    uint64_t ms;  // as asked for
+    uint32_t slot, w, h, reserved;
+} KliqClipPicture;
+uint32_t kliq_clip_picture_info(KliqClipPicture *out);  // the oldest one waiting; 0 when there is none
+// Copies its pixels and removes it from the queue. Returns its size in bytes; when `cap` is too
+// small nothing is copied or removed.
+size_t kliq_clip_picture(uint8_t *out, size_t cap);
+#define KLIQ_CLIP_MP4 0u
+#define KLIQ_CLIP_GIF 1u
+typedef struct KliqClipSave {
+    uint64_t from_ms, to_ms;  // the part that stays, to the nearest picture
+    uint32_t kind;
+    uint32_t fps;       // GIF: pictures a second at most
+    uint32_t max_side;  // GIF: the longer side is shrunk to this many pixels
+    uint32_t reserved;
+} KliqClipSave;
+// Writes the part to `path`, which appears only once it is complete. Pictures and sound outside the
+// part must not be in the new file at all, not even hidden behind an edit list: people cut off what
+// others shouldn't see. The MP4 keeps size, speed, sound and quality. Returns 0 when a save runs.
+uint32_t kliq_clip_save(const KliqClipSave *what, const uint8_t *path, size_t len);
+uint32_t kliq_clip_progress(void);  // of the running save, 0 to 1000
+void kliq_clip_cancel(void);
+void kliq_clip_close(void);  // also cancels a save, and returns once its unfinished file is gone
+
 // Text recognition runs in the background; KLIQ_EVENT_OCR says when the text is ready.
-uint32_t kliq_ocr_start(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h);
+// `exact` reads letter by letter without correcting towards words of a language, for numbers, keys
+// and addresses.
+uint32_t kliq_ocr_start(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, uint32_t exact);
 size_t kliq_ocr_text(uint8_t *out, size_t cap);
+// The same result word by word with places: one word per row as "LINE X Y W H WORD\n". LINE counts
+// lines of text from 0; the rest are whole pixels of the picture given to kliq_ocr_start, rounded
+// outwards and inside the picture. Words come in reading order, and a word holds no white space.
+size_t kliq_ocr_words(uint8_t *out, size_t cap);
 // The content of every QR code in the picture, one per line. Shared by all platforms (qr.c).
 size_t kliq_qr_read(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, uint8_t *out, size_t cap);
 

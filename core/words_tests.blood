@@ -1,0 +1,8 @@
+namespace kliq_core
+
+test "words are read with their places and damaged rows are left out" {
+    let words = words_of("0 10 20 30 8 hello\n0 45 20 9 8 a@b.co\n1 x 2 3 4 bad\n2 1 2 3\n\n3 0 40 12 9 ünï\n")
+    assert words.len() == 3
+    assert words[1] == Word { line: 0, at: PxRect { x: 45, y: 20, w: 9, h: 8 }, text: "a@b.co" }
+    assert words[2].line == 3 && words[2].text == "ünï"
+}

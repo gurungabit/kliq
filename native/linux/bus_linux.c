@@ -698,7 +698,7 @@ void kliq_tray_group_end(void) {
     g_mutex_unlock(&g_menu_mu);
 }
 
-void kliq_tray_picture(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h) {
+void kliq_tray_picture(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, uint32_t exact) {
     if (!rgba || w == 0 || h == 0 || len < (size_t)w * h * 4) return;
     png_image img = { .version = PNG_IMAGE_VERSION, .width = w, .height = h, .format = PNG_FORMAT_RGBA };
     png_alloc_size_t n = PNG_IMAGE_PNG_SIZE_MAX(img);
@@ -889,3 +889,5 @@ size_t kliq_ocr_text(uint8_t *out, size_t cap) {
     g_mutex_unlock(&g_ocr_mu);
     return n;
 }
+
+size_t kliq_ocr_words(uint8_t *out, size_t cap) { return 0; }  // to be written

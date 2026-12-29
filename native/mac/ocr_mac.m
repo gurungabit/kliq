@@ -6,7 +6,7 @@
 static NSString *g_text = @"";
 static _Atomic uint32_t g_ticket;
 
-uint32_t kliq_ocr_start(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h) {
+uint32_t kliq_ocr_start(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, uint32_t exact) {
     if (!rgba || w == 0 || h == 0 || len < (size_t)w * h * 4) return 0;
     NSData *pixels = [NSData dataWithBytes:rgba length:(size_t)w * h * 4];
     uint32_t ticket = atomic_fetch_add(&g_ticket, 1u) + 1u;
@@ -41,3 +41,5 @@ uint32_t kliq_ocr_start(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h)
 }
 
 size_t kliq_ocr_text(uint8_t *out, size_t cap) { return kliq_mac_copy_text(g_text, out, cap); }
+
+size_t kliq_ocr_words(uint8_t *out, size_t cap) { return 0; }  // to be written

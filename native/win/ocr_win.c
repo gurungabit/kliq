@@ -269,7 +269,7 @@ static DWORD WINAPI ocr_thread(LPVOID param) {
     return 0;
 }
 
-uint32_t kliq_ocr_start(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h) {
+uint32_t kliq_ocr_start(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, uint32_t exact) {
     if (!rgba || w == 0 || h == 0 || len < (size_t)w * h * 4) return 0;
     OcrJob *job = calloc(1, sizeof *job);
     if (!job) return 0;
@@ -294,3 +294,5 @@ size_t kliq_ocr_text(uint8_t *out, size_t cap) {
     ReleaseSRWLockShared(&g_ocr_mu);
     return n;
 }
+
+size_t kliq_ocr_words(uint8_t *out, size_t cap) { return 0; }  // to be written

@@ -33,6 +33,7 @@ pub fn queue_event(mut s: App, e: kliq_native.Event) {
         .LookChanged => s.jobs.push(.ReadLook)
         .OpenedAgain => s.jobs.push(.ShowSettings)
         .Recording { is } => s.jobs.push(.RecordingNow { is })
+        .Clip { .. } => {}
     }
 }
 
