@@ -9,7 +9,8 @@
 static const int64_t CAPTURE_WAIT_NS = 3 * (int64_t)NSEC_PER_SEC;
 
 typedef struct Frame {
-    CGDirectDisplayID display;
+    CGDirectDisplayID display;  // 0 for a single window
+    CGDirectDisplayID colours;  // the display whose colours the pixels are in
     CVPixelBufferRef pixels;
 } Frame;
 static Frame g_frames[MAX_FRAMES];
@@ -78,6 +79,12 @@ size_t kliq_windows(KliqWindow *out, size_t cap) {
     }
 }
 
+static SCShareableContent *shareable(bool fresh, int32_t *err);
+void kliq_mac_warm_up(void) {
+    int32_t err = KLIQ_OK;
+    if (kliq_capture_allowed()) (void)shareable(false, &err);
+}
+
 uint32_t kliq_capture_allowed(void) { return CGPreflightScreenCaptureAccess() ? 1u : 0u; }
 void kliq_capture_request(void) { (void)CGRequestScreenCaptureAccess(); }
 void kliq_capture_open_settings(void) {
@@ -124,7 +131,8 @@ static SCStreamConfiguration *config_for(size_t w, size_t h) {
     c.width = w;
     c.height = h;
     c.pixelFormat = kCVPixelFormatType_32BGRA;
-    c.colorSpaceName = kCGColorSpaceSRGB;
+    // No colour space here: asking for sRGB makes the system dither the conversion, which adds
+    // noise. The pixels come in the display's own colours and copy_rgba converts them exactly.
     c.showsCursor = NO;
     c.captureResolution = SCCaptureResolutionBest;
     c.ignoreShadowsSingleWindow = YES;
@@ -179,6 +187,7 @@ int32_t kliq_capture(void) {
             if (px == NSNull.null) continue;
             g_frames[g_frame_count++] = (Frame){
                 .display = ids[i].unsignedIntValue,
+                .colours = ids[i].unsignedIntValue,
                 .pixels = CVPixelBufferRetain((__bridge CVPixelBufferRef)px),
             };
         }
@@ -209,7 +218,11 @@ int32_t kliq_capture_window(uint64_t wid) {
                 }];
             if (!wait_for(sem)) return KLIQ_ERR_TIMEOUT;
             if (!px) return KLIQ_ERR_FAILED;
-            g_frames[0] = (Frame){ .display = 0, .pixels = px };
+            CGDirectDisplayID on = CGMainDisplayID();
+            uint32_t found = 0;
+            CGPoint mid = CGPointMake(CGRectGetMidX(win.frame), CGRectGetMidY(win.frame));
+            if (CGGetDisplaysWithPoint(mid, 1, &on, &found) != kCGErrorSuccess || found == 0) on = CGMainDisplayID();
+            g_frames[0] = (Frame){ .display = 0, .colours = on, .pixels = px };
             g_frame_count = 1;
             return 1;
         }
@@ -217,15 +230,35 @@ int32_t kliq_capture_window(uint64_t wid) {
     }
 }
 
-// Writes a BGRA pixel buffer as tight RGBA. Window shots come back premultiplied; undo that.
-static size_t copy_rgba(CVPixelBufferRef px, bool straighten, uint8_t *out, size_t cap) {
+// Turns BGRA in `space` into sRGB RGBA without dithering. Converters are kept: making one is slow.
+static bool to_srgb(const vImage_Buffer *src, CGColorSpaceRef space, const vImage_Buffer *dst) {
+    static CGColorSpaceRef known;
+    static vImageConverterRef converter;
+    if (!converter || !known || !CFEqual(known, space)) {
+        if (converter) vImageConverter_Release(converter);
+        if (known) CGColorSpaceRelease(known);
+        known = CGColorSpaceRetain(space);
+        CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+        vImage_CGImageFormat from = { .bitsPerComponent = 8, .bitsPerPixel = 32, .colorSpace = space,
+            .bitmapInfo = (CGBitmapInfo)kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little };
+        vImage_CGImageFormat to = { .bitsPerComponent = 8, .bitsPerPixel = 32, .colorSpace = srgb,
+            .bitmapInfo = (CGBitmapInfo)kCGImageAlphaLast };
+        converter = vImageConverter_CreateWithCGImageFormat(&from, &to, NULL, kvImageNoFlags, NULL);
+        CGColorSpaceRelease(srgb);
+    }
+    return converter && vImageConvert_AnyToAny(converter, src, dst, NULL, kvImageNoFlags) == kvImageNoError;
+}
+
+// Writes a pixel buffer as tight sRGB RGBA with straight alpha. The display is named because
+// single-window captures are labelled sRGB although their pixels are in the display's colours.
+static size_t copy_rgba(CVPixelBufferRef px, CGDirectDisplayID display, uint8_t *out, size_t cap) {
     size_t w = CVPixelBufferGetWidth(px), h = CVPixelBufferGetHeight(px), need = w * h * 4;
     if (cap < need || CVPixelBufferLockBaseAddress(px, kCVPixelBufferLock_ReadOnly) != kCVReturnSuccess) return need;
     vImage_Buffer src = { CVPixelBufferGetBaseAddress(px), h, w, CVPixelBufferGetBytesPerRow(px) };
     vImage_Buffer dst = { out, h, w, w * 4 };
-    const uint8_t map[4] = { 2, 1, 0, 3 };
-    vImagePermuteChannels_ARGB8888(&src, &dst, map, kvImageNoFlags);
-    if (straighten) vImageUnpremultiplyData_RGBA8888(&dst, &dst, kvImageNoFlags);
+    CGColorSpaceRef space = CGDisplayCopyColorSpace(display);
+    if (!to_srgb(&src, space, &dst)) need = 0;
+    CGColorSpaceRelease(space);
     CVPixelBufferUnlockBaseAddress(px, kCVPixelBufferLock_ReadOnly);
     return need;
 }
@@ -242,7 +275,12 @@ uint32_t kliq_frame_info(uint32_t index, KliqFrame *out) {
 
 size_t kliq_frame_copy(uint32_t index, uint8_t *out, size_t cap) {
     if (index >= g_frame_count) return 0;
-    return copy_rgba(g_frames[index].pixels, g_frames[index].display == 0, out, cap);
+    return copy_rgba(g_frames[index].pixels, g_frames[index].colours, out, cap);
+}
+
+static NSArray<SCRunningApplication *> *own_app(SCShareableContent *content) {
+    for (SCRunningApplication *app in content.applications) if (app.processID == getpid()) return @[ app ];
+    return @[];
 }
 
 int32_t kliq_capture_area(uint32_t display, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *out, size_t cap) {
@@ -251,14 +289,16 @@ int32_t kliq_capture_area(uint32_t display, uint32_t x, uint32_t y, uint32_t w, 
         if (w == 0 || h == 0 || cap < (size_t)w * h * 4) return KLIQ_ERR_FAILED;
         int32_t err = KLIQ_ERR_FAILED;
         SCShareableContent *content = shareable(false, &err);
+        // Kliq's own scrolling controls can sit over the area, so leave this app out. A list made
+        // before Kliq had a window on screen doesn't know it.
+        NSArray<SCRunningApplication *> *own = own_app(content);
+        if (content && own.count == 0) {
+            content = shareable(true, &err);
+            own = own_app(content);
+        }
         if (!content) return err;
         for (SCDisplay *d in content.displays) {
             if (d.displayID != display) continue;
-            // Kliq's own scrolling controls sit over the area, so leave this app out.
-            NSMutableArray<SCRunningApplication *> *own = [NSMutableArray array];
-            for (SCRunningApplication *app in content.applications) {
-                if (app.processID == getpid()) [own addObject:app];
-            }
             SCContentFilter *f = [[SCContentFilter alloc] initWithDisplay:d excludingApplications:own exceptingWindows:@[]];
             CGFloat s = f.pointPixelScale;
             SCStreamConfiguration *c = config_for(w, h);
@@ -274,7 +314,7 @@ int32_t kliq_capture_area(uint32_t display, uint32_t x, uint32_t y, uint32_t w, 
             if (!wait_for(sem)) return KLIQ_ERR_TIMEOUT;
             if (!px) return KLIQ_ERR_FAILED;
             bool fits = CVPixelBufferGetWidth(px) == w && CVPixelBufferGetHeight(px) == h;
-            if (fits) copy_rgba(px, false, out, cap);
+            if (fits) copy_rgba(px, d.displayID, out, cap);
             CVPixelBufferRelease(px);
             return fits ? KLIQ_OK : KLIQ_ERR_FAILED;
         }

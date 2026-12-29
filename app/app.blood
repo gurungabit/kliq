@@ -75,6 +75,8 @@ pub struct App {
     pub wake_fd: Option<i32> = .None
     pub look: Look = Look { dark: true }
     pub quitting: bool = false
+    /// `--check` is running and needs regular turns.
+    pub checking: bool = false
 }
 
 pub fn overlay_title(pane: u64) -> str { "Kliq overlay ${pane}" }
@@ -178,6 +180,7 @@ pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
         })
         sh.at("notice", n.until_ns, .NoticeOver)
     }
+    if s.checking { sh.every("check", std.time.millis(20), .Wake) }
     // Windows has no descriptor to wait on, so events are fetched on a timer there.
     if s.wake_fd is .Some(fd) { sh.fd(fd, .Wake) } else { sh.every("events", std.time.millis(20), .Wake) }
 }

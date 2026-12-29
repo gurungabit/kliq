@@ -14,10 +14,21 @@ pub enum Joined {
 
 pub struct Stitcher {
     pub picture: Raster
-    /// The last frame that fitted, and a fingerprint of each of its rows.
-    priv last: Raster
-    priv rows: Vec<u64>
+    /// The size of a frame, and what each row of the last one that fitted looks like.
+    priv w: u64
+    priv h: u64
+    priv rows: Vec<u16>
 }
+
+/// A row is described by the mean brightness of this many blocks along it. Systems dither what
+/// they show, so the same row is rarely the same bytes twice, but the noise averages out.
+priv const BLOCKS: u64 = 48
+
+/// Means are kept in steps of 1/64 of a colour level.
+priv const STEP: u64 = 64
+
+/// Two rows are the same when no block differs by more than this.
+priv const TOLERANCE: u32 = 192
 
 /// Fewest rows with something in them that two frames must share.
 priv const MIN_EVIDENCE: u64 = 8
@@ -26,73 +37,103 @@ priv const MIN_EVIDENCE: u64 = 8
 priv const MIN_MATCH: u64 = 90
 
 pub fn Stitcher.new(move first: Raster) -> Stitcher {
-    let rows = fingerprints(first)
-    let last = Raster { w: first.w, h: first.h, rgba: first.rgba.clone() }
-    Stitcher { picture: move first, last: move last, rows: move rows }
+    let rows = describe(first)
+    let (w, h) = (first.w, first.h)
+    Stitcher { picture: move first, w, h, rows: move rows }
 }
 
-@overflow(wrap)
-priv fn fingerprints(r: Raster) -> Vec<u64> {
-    let out: Vec<u64> = Vec.with_capacity(r.h)
+/// `BLOCKS` means for every row of `r`.
+priv fn describe(r: Raster) -> Vec<u16> {
+    let out: Vec<u16> = Vec.with_capacity(r.h * BLOCKS)
     for y in 0..r.h {
-        let h: u64 = 0xcbf29ce484222325
-        for i in y * r.w * PX..(y + 1) * r.w * PX { h = (h ^ r.rgba[i].to_u64()) * 0x100000001b3 }
-        out.push(h)
+        for b in 0..BLOCKS {
+            let from = b * r.w / BLOCKS
+            let to = std.num.max((b + 1) * r.w / BLOCKS, from + 1)
+            let sum: u64 = 0
+            for x in from..std.num.min(to, r.w) {
+                let i = (y * r.w + x) * PX
+                sum += r.rgba[i].to_u64() + r.rgba[i + 1].to_u64() * 2 + r.rgba[i + 2].to_u64()
+            }
+            out.push((sum * STEP / 4 / (to - from)).to_u16())
+        }
     }
     out
 }
 
+/// The largest difference between row `i` of `a` and row `j` of `b`.
+priv fn apart(a: Vec<u16>, i: u64, b: Vec<u16>, j: u64) -> u32 {
+    let most: u32 = 0
+    for k in 0..BLOCKS {
+        let p = a[i * BLOCKS + k].to_u32()
+        let q = b[j * BLOCKS + k].to_u32()
+        most = std.num.max(most, if p > q { p - q } else { q - p })
+    }
+    most
+}
+
 /// Rows that stay put at the top, such as a sticky header.
-priv fn still_top(a: Vec<u64>, b: Vec<u64>) -> u64 {
+priv fn still_top(a: Vec<u16>, b: Vec<u16>, h: u64) -> u64 {
     let n: u64 = 0
-    while n < a.len() && a[n] == b[n] { n += 1 }
+    while n < h && apart(a, n, b, n) <= TOLERANCE { n += 1 }
     n
 }
 
-priv fn still_bottom(a: Vec<u64>, b: Vec<u64>) -> u64 {
+priv fn still_bottom(a: Vec<u16>, b: Vec<u16>, h: u64) -> u64 {
     let n: u64 = 0
-    while n < a.len() && a[a.len() - 1 - n] == b[a.len() - 1 - n] { n += 1 }
+    while n < h && apart(a, h - 1 - n, b, h - 1 - n) <= TOLERANCE { n += 1 }
     n
 }
 
-/// How far the content between `top` and `bottom` still rows moved up from `a` to `b`.
-/// The shift with the best match wins; between equals, the smallest, since frames come quickly.
-priv fn shift(a: Vec<u64>, b: Vec<u64>, top: u64, bottom: u64) -> Option<u64> {
-    let end = a.len() - bottom
+/// How far the content between `top` and `end` moved up from `a` to `b`. The shift whose rows are
+/// closest wins; between equals, the smallest, since frames come quickly.
+priv fn shift(a: Vec<u16>, b: Vec<u16>, top: u64, end: u64) -> Option<u64> {
+    // Rows unlike the one above them. The others say nothing about position: blank space matches
+    // anywhere.
+    let telling: Vec<bool> = Vec.with_capacity(end)
+    for y in 0..end { telling.push(y > top && apart(b, y, b, y - 1) > TOLERANCE) }
     let best: Option<u64> = .None
-    let best_match: u64 = MIN_MATCH - 1
+    let best_error: u64 = 0
     for d in 1..end - top {
-        let same: u64 = 0
-        let evidence: u64 = 0
         let total = end - d - top
+        let spare = total * (100 - MIN_MATCH) / 100
+        let evidence: u64 = 0
+        let error: u64 = 0
+        let fits = true
         for y in top..end - d {
-            if a[y + d] != b[y] { continue }
-            same += 1
-            // A row like its neighbour says nothing about position: blank space matches anywhere.
-            if y > top && b[y] != b[y - 1] { evidence += 1 }
+            let e = apart(a, y + d, b, y)
+            if e <= TOLERANCE {
+                error += e.to_u64()
+                if telling[y] { evidence += 1 }
+            } else if spare == 0 {
+                fits = false
+                break
+            } else {
+                spare -= 1
+                error += TOLERANCE.to_u64()
+            }
         }
-        let percent = same * 100 / total
-        if percent > best_match && evidence >= MIN_EVIDENCE {
+        if !fits || evidence < MIN_EVIDENCE { continue }
+        let mean = error * 1000 / total
+        if best is .None || mean < best_error {
             best = .Some(d)
-            best_match = percent
+            best_error = mean
         }
     }
     best
 }
 
 pub fn Stitcher.push(mut s: Stitcher, move frame: Raster) -> Joined {
-    if frame.w != s.last.w || frame.h != s.last.h { return .Lost }
-    let rows = fingerprints(frame)
-    let top = still_top(s.rows, rows)
-    if top == frame.h { return .Still }
-    let bottom = still_bottom(s.rows, rows)
-    let .Some(d) = shift(s.rows, rows, top, bottom) else { return .Lost }
+    if frame.w != s.w || frame.h != s.h { return .Lost }
+    let rows = describe(frame)
+    let top = still_top(s.rows, rows, s.h)
+    if top == s.h { return .Still }
+    let bottom = still_bottom(s.rows, rows, s.h)
+    let .Some(d) = shift(s.rows, rows, top, s.h - bottom) else { return .Lost }
     // Swap the old footer for the new rows with the footer under them.
     let stride = frame.w * PX
     s.picture.rgba.truncate((s.picture.h - bottom) * stride)
     s.picture.rgba.push_bytes(frame.rgba.view_of()[(frame.h - bottom - d) * stride..])
     s.picture.h += d
-    s.last = move frame
     s.rows = move rows
     .Added { rows: d }
 }

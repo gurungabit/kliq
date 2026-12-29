@@ -1,0 +1,250 @@
+/// `kliq --check DIR` runs the real app through its main jobs on the real screen and prints what
+/// passed, so each platform can be checked with one command. It uses the clipboard and saves its
+/// pictures, which show only Kliq's own test pattern, in DIR.
+namespace kliq
+
+@derive(Copy, Eq, Show)
+priv enum Step { Pattern, Open, Compare, Edit, Copy, Save, Window, Settings, Read, Reading, Scroll, Scrolling, Done }
+
+pub struct Check {
+    pub dir: str
+    /// Part of another app's window that scrolls by itself, in points on the first display.
+    pub scroll: Option<kliq_core.Area> = .None
+    priv step: Step = .Pattern
+    /// Nothing happens before this time, so windows can appear or close first.
+    priv after_ns: u64 = 0
+    /// The step gives up at this time.
+    priv until_ns: u64 = 0
+    priv rounds: Vec<u64> = []
+    priv pressed_ns: u64 = 0
+    priv failed: u64 = 0
+}
+
+priv const ROUNDS: u64 = 10
+priv const MS: u64 = 1000000
+priv const CARD_W: u64 = 640
+priv const CARD_H: u64 = 400
+
+priv fn Check.say(mut c: Check, name: str, ok: bool, detail: str) needs { std.sys.Stdio } {
+    if !ok { c.failed += 1 }
+    std.sys.Stdio.eprintln("${if ok { "pass" } else { "FAIL" }}  ${name}: ${detail}")
+}
+
+priv fn Check.go(mut c: Check, to: Step, wait_ms: u64) needs { kliq_native.Desktop } {
+    c.step = to
+    c.after_ns = kliq_native.Desktop.now_ns() + wait_ms * MS
+    c.until_ns = c.after_ns + 10000 * MS
+}
+
+/// The pattern's pixels on the captured display, without the pin's outline.
+priv fn pattern_at(s: App) -> kliq_core.PxRect {
+    let p = s.pins[0].at
+    let d = s.displays[0]
+    let x = ((p.x - d.x) * d.scale + 0.5).to_u64()
+    let y = ((p.y - d.y) * d.scale + 0.5).to_u64()
+    kliq_core.PxRect { x: x + 4, y: y + 4, w: CARD_W - 8, h: CARD_H - 8 }
+}
+
+/// How many pixels differ, and by how much at most in one channel.
+priv fn difference(a: kliq_core.Raster, b: kliq_core.Raster) -> (u64, u32) {
+    if a.w != b.w || a.h != b.h { return (a.w * a.h, 255) }
+    let count: u64 = 0
+    let most: u32 = 0
+    for y in 0..a.h {
+        for x in 0..a.w {
+            let p = a.at(x, y)
+            let q = b.at(x, y)
+            if p == q { continue }
+            count += 1
+            for shift in [8u32, 16u32, 24u32] {
+                let m = (p >> shift) & 0xff
+                let n = (q >> shift) & 0xff
+                most = std.num.max(most, if m > n { m - n } else { n - m })
+            }
+        }
+    }
+    (count, most)
+}
+
+/// Noise that no two offsets share: greys on the left, colours on the right.
+priv fn pattern() -> kliq_core.Raster {
+    let card = kliq_core.test_card(CARD_W, CARD_H)
+    for y in 0..CARD_H {
+        for x in 0..GREY_W {
+            let g = ((x * 7) ^ (y * 5)).to_u32() & 0xff
+            card.set(x, y, g << 24 | g << 16 | g << 8 | 0xff)
+        }
+    }
+    card
+}
+
+priv const GREY_W: u64 = 320
+
+/// Captures and saves one of Kliq's own windows, recognised by its size.
+priv fn Check.own_window(mut c: Check, s: App, name: str, want: ui.Size) -> kliq_core.Raster needs { kliq_native.Capture, std.sys.Stdio, std.sys.Fs } {
+    let k = s.displays[0].scale
+    for w in kliq_native.Capture.windows() {
+        if std.f32.abs(w.w - want.w) > 1.0 || std.f32.abs(w.h - want.h) > 40.0 { continue }
+        let shot = try kliq_native.Capture.window(w.id)
+        if move shot is .Ok(r) {
+            c.say(name, r.w.to_f32() == w.w * k && r.h.to_f32() == w.h * k, "${r.w} by ${r.h} pixels")
+            write_screen(c.dir, name, .Some(r.crop(r.bounds())))
+            return r
+        }
+    }
+    c.say(name, false, "not found")
+    kliq_core.Raster.empty()
+}
+
+/// One turn. Returns false when everything has run.
+pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr, std.sys.Stdio, std.sys.Fs } {
+    let now = kliq_native.Desktop.now_ns()
+    if now < c.after_ns { return true }
+    let late = c.until_ns > 0 && now > c.until_ns
+    if late {
+        c.say("${c.step}", false, "gave up after 10 seconds")
+        c.go(.Done, 0)
+        return true
+    }
+    match c.step {
+        .Pattern => {
+            let allowed = kliq_native.Capture.allowed()
+            c.say("screen recording", allowed, if allowed { "allowed" } else { "not allowed" })
+            if !allowed || s.displays.is_empty() { return false }
+            s.panel.open = false
+            s.pins.push(Pin.new(s.new_id(), pattern(), s.displays[0]))
+            c.go(.Open, 800)
+        }
+        .Open => {
+            c.pressed_ns = now
+            s.jobs.push(.Start { a: .Area, pressed_ns: now })
+            c.go(.Compare, 0)
+        }
+        .Compare => {
+            // The turn after the job ran: the overlay has been drawn and shown.
+            if !s.overlay.is_open() { return true }
+            c.rounds.push((now - c.pressed_ns) / 1000)
+            if c.rounds.len() < ROUNDS {
+                s.close_overlay()
+                c.go(.Open, 150)
+                return true
+            }
+            let first = c.rounds[0]
+            let times = c.rounds.clone()
+            times.sort()
+            c.say("overlay", times[ROUNDS - 1] < 200000, "first ${first} us, middle ${times[ROUNDS / 2]} us, slowest ${times[ROUNDS - 1]} us")
+            let at = pattern_at(s)
+            let shown = s.overlay.panes[0].shot.crop(at)
+            let card = pattern().crop(kliq_core.PxRect { x: 4, y: 4, w: at.w, h: at.h })
+            let half = kliq_core.PxRect { x: 0, y: 0, w: GREY_W - 4, h: at.h }
+            let (wrong, _) = difference(shown.crop(half), card.crop(half))
+            c.say("grey pixels", wrong == 0, "${wrong} of ${half.w * half.h} differ")
+            let rest = kliq_core.PxRect { x: half.w, y: 0, w: at.w - half.w, h: at.h }
+            let (off, most) = difference(shown.crop(rest), card.crop(rest))
+            // A wide-gamut display stores sRGB colours in 8 bits of its own, which rounds them.
+            c.say("coloured pixels", most <= 12, "${off} of ${rest.w * rest.h} differ, by at most ${most} of 255")
+            let d = s.displays[0]
+            let a = kliq_core.Pos.new(at.x.to_f32() / d.scale, at.y.to_f32() / d.scale)
+            let b = a.moved(at.w.to_f32() / d.scale, at.h.to_f32() / d.scale)
+            s.overlay.press(0, a)
+            s.overlay.move_to(0, b)
+            if s.overlay.release(b) is .Some(picked) { s.jobs.push(.Take { picked }) }
+            c.go(.Edit, 0)
+        }
+        .Edit => {
+            if s.editors.is_empty() { return true }
+            let size = s.editors[0].doc.image.bounds()
+            c.say("area", size.w == CARD_W - 8 && size.h == CARD_H - 8, "${size.w} by ${size.h} pixels in the editor")
+            s.jobs.push(.Output { id: s.editors[0].id, what: .Copy })
+            c.go(.Copy, 300)
+        }
+        .Copy => {
+            c.say("copy", s.notice is .Some(n) && n.text == "Copied", if s.notice is .Some(n) { n.text.clone() } else { "no message" })
+            s.settings.folder = c.dir.clone()
+            s.jobs.push(.Output { id: s.editors[0].id, what: .Save })
+            c.go(.Save, 700)
+        }
+        .Save => {
+            c.say("save", s.notice is .Some(n) && n.text.starts_with("Saved"), if s.notice is .Some(n) { n.text.clone() } else { "no message" })
+            c.go(.Window, 0)
+        }
+        .Window => {
+            let shown = c.own_window(s, "editor window", editor_size(s.editors[0], s.editors[0].display))
+            let g = s.editors[0].placing()
+            let k = s.displays[0].scale
+            let whole = s.editors[0].doc.image
+            // The coloured half of the picture in the window, against the picture itself.
+            let half = kliq_core.PxRect { x: GREY_W, y: 0, w: whole.w - GREY_W, h: whole.h }
+            let from = half.moved(g.x * k, (g.y + BAR) * k)
+            if from.x + from.w <= shown.w && from.y + from.h <= shown.h {
+                let (off, most) = difference(shown.crop(from), whole.crop(half))
+                c.say("window colours", most <= 16, "${off} of ${half.w * half.h} differ, by at most ${most} of 255")
+            }
+            s.panel.folder = c.dir.clone()
+            s.panel.open = true
+            s.editors.clear()
+            s.pins.clear()
+            c.go(.Settings, 700)
+        }
+        .Settings => {
+            let _ = c.own_window(s, "settings window", settings_size(s.panel))
+            s.panel.open = false
+            c.go(.Read, 200)
+        }
+        .Read => {
+            let drawn = try offscreen<Msg>(1200, 200, true) { mut win, mut scene =>
+                let kind = scene.step_host_with((), mut win, { _s, mut v =>
+                    let page = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 1.0)), pad: ui.Insets.xy(30.0, 30.0) })
+                    v.row("page", ui.Box { h: .Fill, style: page }) { mut v => v.text("words", "The quick brown fox 12345", text_style(mut v, 32.0, ui.Color.srgb(0, 0, 0, 1.0))) }
+                })
+                let _ = win.present_offscreen(mut scene, kind, false)
+            }
+            s.notice = .None
+            if move drawn is .Ok(picture) {
+                let _ = kliq_native.Ocr.start(picture)
+            }
+            c.go(.Reading, 100)
+        }
+        .Reading => {
+            if s.notice is .None { return true }
+            let text = kliq_native.Ocr.text()
+            c.say("read text", text.trim() == "The quick brown fox 12345", "“${text}”")
+            c.go(.Scroll, 0)
+        }
+        .Scroll => {
+            let .Some(a) = c.scroll else {
+                std.sys.Stdio.eprintln("skip  scrolling: no area given")
+                c.go(.Done, 0)
+                return true
+            }
+            let d = s.displays[0]
+            let at = kliq_core.to_pixels(a, d.scale, d.px_w.to_u64(), d.px_h.to_u64())
+            let first = try kliq_native.Capture.area(d.id, at)
+            match move first {
+                .Ok(frame) => {
+                    s.scrolling.push(Scrolling { display: d, at, stitcher: kliq_core.Stitcher.new(move frame) })
+                    c.go(.Scrolling, 5000)
+                }
+                .Err(e) => {
+                    c.say("scrolling", false, "${e}")
+                    c.go(.Done, 0)
+                }
+            }
+        }
+        .Scrolling => {
+            let rows = s.scrolling[0].stitcher.picture.h
+            let lost = s.scrolling[0].lost
+            c.say("scrolling", rows > s.scrolling[0].at.h && !lost, "${s.scrolling[0].at.h} rows grew to ${rows}${if lost { ", place lost" } else { "" }}")
+            let picture = s.scrolling[0].stitcher.picture.crop(s.scrolling[0].stitcher.picture.bounds())
+            s.scrolling.clear()
+            s.editors.push(Editor.new(s.new_id(), move picture, s.displays[0]))
+            s.jobs.push(.Output { id: s.editors[0].id, what: .Save })
+            c.go(.Done, 700)
+        }
+        .Done => {
+            std.sys.Stdio.eprintln(if c.failed == 0 { "Everything passed." } else { "${c.failed} failed." })
+            return false
+        }
+    }
+    true
+}

@@ -30,7 +30,8 @@ pub fn Pin.new(id: u32, move image: kliq_core.Raster, d: kliq_native.Display) ->
     let h = image.h.to_f32() / d.scale
     let fit = kliq_core.fit_scale(w, h, d.w * 0.7, d.h * 0.7, 1.0)
     let base = ui.Size { w: kliq_core.max_f(w * fit, 40.0), h: kliq_core.max_f(h * fit, 40.0) }
-    let at = kliq_core.Pos.new(d.x + (d.w - base.w) / 2.0, d.y + (d.h - base.h) / 2.0)
+    // Whole points, or the picture's pixels would fall between the display's.
+    let at = kliq_core.Pos.new(std.f32.floor(d.x + (d.w - base.w) / 2.0), std.f32.floor(d.y + (d.h - base.h) / 2.0))
     Pin { id, image: move image, at, base }
 }
 
@@ -41,7 +42,7 @@ pub fn Pin.update(mut p: Pin, m: PinMsg) {
         .Drag { p: to } => {
             // The window follows the pointer, so positions inside it are always relative to where
             // it was grabbed.
-            if p.grabbed is .Some(from) { p.at = p.at.moved(to.x - from.x, to.y - from.y) }
+            if p.grabbed is .Some(from) { p.at = p.at.moved(std.f32.round(to.x - from.x), std.f32.round(to.y - from.y)) }
         }
         .Drop => p.grabbed = .None
         .Resize { by } => p.zoom = kliq_core.clamp_f(p.zoom * by, 0.2, 4.0)

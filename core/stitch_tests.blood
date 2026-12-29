@@ -68,3 +68,26 @@ test "a blinking caret does not break the match" {
     next.fill_rect(PxRect { x: 8, y: 30, w: 1, h: 5 }, 0xff0000ff)
     assert s.push(move next) == .Added { rows: 40 }
 }
+
+/// The view with every channel moved by up to three levels, differently each time.
+priv fn noisy(move r: Raster, seed: u64) -> Raster {
+    let state = seed
+    for i in 0..r.rgba.len() {
+        if i % 4 == 3 { continue }
+        state = (state * 1103515245 + 12345) % 0x80000000
+        let v = r.rgba[i].to_u64() + (state >> 16) % 7
+        r.rgba[i] = std.num.min(if v < 3 { 0 } else { v - 3 }, 255).to_u8()
+    }
+    r
+}
+
+test "dithering in real captures does not break the match" {
+    let src = page(400, 700)
+    let s = Stitcher.new(noisy(view(src, 0, 200), 1))
+    let y: u64 = 0
+    for step in [28u64, 30, 1, 90, 18] {
+        y += step
+        assert s.push(noisy(view(src, y, 200), y + 7)) == .Added { rows: step }
+    }
+    assert s.push(noisy(view(src, y, 200), 99)) is .Still
+}

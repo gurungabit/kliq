@@ -61,6 +61,7 @@ int32_t kliq_start(void) {
             (void)note;
             kliq_mac_push(KLIQ_EVENT_LOOK, 0, kliq_now_ns());
         }];
+    kliq_mac_warm_up();
     return KLIQ_OK;
 }
 
