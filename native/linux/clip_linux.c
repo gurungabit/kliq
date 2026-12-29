@@ -406,7 +406,9 @@ static bool start(Child *k, Clip *c, bool saving, const char *pipeline, const in
 // Waits for its end, and returns whether all went well.
 static bool finish(Child *k, bool now) {
     if (!k->p) return false;
-    if (now) g_subprocess_force_exit(k->p);
+    // It has nothing left to do but to close its file, so a minute means that it is stuck.
+    for (int i = 0; !now && i < 6000 && g_subprocess_get_identifier(k->p); i++) g_usleep(10000);
+    if (now || g_subprocess_get_identifier(k->p)) g_subprocess_force_exit(k->p);
     bool ok = g_subprocess_wait_check(k->p, NULL, NULL);
     g_mutex_lock(&g_mu);
     g_ptr_array_remove(k->clip->children, k);
@@ -508,6 +510,7 @@ struct Decoder {
     uint8_t *data;             // the last packet
     size_t len, room;
     uint64_t pts, clock;
+    bool over;                 // it has closed its end
     uint32_t asked, answered;  // how often it was told to hand out everything, and did
 };
 
@@ -553,6 +556,7 @@ static bool receive(Decoder *d, uint8_t *to, size_t len) {
             n = send(d->fd, d->out->data + d->sent, d->out->len - d->sent, MSG_NOSIGNAL | MSG_DONTWAIT);
             if (n > 0) d->sent += (size_t)n;
         }
+        d->over = n == 0;
         if (n == 0 || (n < 0 && !(can & (POLLIN | POLLOUT))) || (n < 0 && errno != EAGAIN && errno != EINTR)) return false;
         atomic_fetch_add(&d->clip->moves, 1);
     }
@@ -693,14 +697,17 @@ static gpointer look_thread(gpointer data) {
 // What is installed; found once and kept.
 static const char *g_video, *g_sound, *g_unsound;
 static bool g_reads;
+static GMutex g_can;  // guards these while they are looked for
+
+static bool has(const char *all, const char *name) {
+    char *entry = g_strdup_printf(":  %s: ", name);
+    bool here = strstr(all, entry) != NULL;
+    g_free(entry);
+    return here;
+}
 
 static const char *first_of(const char *all, const char *const *names) {
-    for (; *names; names++) {
-        char *entry = g_strdup_printf(":  %s: ", *names);
-        bool here = strstr(all, entry) != NULL;
-        g_free(entry);
-        if (here) return *names;
-    }
+    for (; *names; names++) if (has(all, *names)) return *names;
     return NULL;
 }
 
@@ -709,19 +716,22 @@ uint32_t kliq_clip_can(void) {
     static const char *const video[] = { "x264enc", "vah264enc", "openh264enc", NULL };
     static const char *const sound[] = { "avenc_aac", "fdkaacenc", "voaacenc", "opusenc", NULL };
     static const char *const needed[] = { "avdec_h264", "gdpdepay", "gdppay", "videoconvert", "videoscale", NULL };
+    g_mutex_lock(&g_can);
     if (!g_reads || !g_video) {
         char *all = NULL, *argv[] = { "gst-inspect-1.0", NULL };
         // One list of everything is quicker than a question for each.
         if (g_spawn_sync(NULL, argv, NULL, G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL, NULL, NULL, &all, NULL, NULL, NULL) && all) {
             g_reads = true;
-            for (const char *const *n = needed; *n; n++) g_reads = g_reads && first_of(all, (const char *const[]){ *n, NULL });
-            if (first_of(all, (const char *const[]){ "h264parse", NULL }) && first_of(all, (const char *const[]){ "mp4mux", NULL })) g_video = first_of(all, video);
-            if (first_of(all, (const char *const[]){ "avdec_aac", NULL })) g_unsound = "avdec_aac";
+            for (const char *const *n = needed; *n; n++) g_reads = g_reads && has(all, *n);
+            if (has(all, "h264parse") && has(all, "mp4mux")) g_video = first_of(all, video);
+            if (has(all, "avdec_aac")) g_unsound = "avdec_aac";
             g_sound = first_of(all, sound);
         }
         g_free(all);
     }
-    return g_reads ? KLIQ_CAN_GIF | (g_video ? KLIQ_CAN_TRIM : 0u) : 0u;
+    uint32_t can = g_reads ? KLIQ_CAN_GIF | (g_video ? KLIQ_CAN_TRIM : 0u) : 0u;
+    g_mutex_unlock(&g_can);
+    return can;
 }
 
 typedef struct Save {
@@ -951,7 +961,7 @@ static bool save_mp4(Save *s) {
         d.data = old; d.room = old_room;
     }
     g_free(held);
-    ok = ok && count > 0 && n == s->last;
+    ok = ok && count > 0 && d.over && finish(&d.child, false);  // it may also have ended because it failed
     stop_decoder(&d);
     shutdown(pictures[0], SHUT_WR);
     if (!ok && enc.p) g_subprocess_force_exit(enc.p);
@@ -985,7 +995,7 @@ static bool save_gif(Save *s) {
         beat++;
         count++;
     }
-    ok = ok && count > 0 && n == s->last;
+    ok = ok && count > 0 && d.over && finish(&d.child, false);  // it may also have ended because it failed
     stop_decoder(&d);
     if (g) ok = kliq_gif_close(g, (uint64_t)((s->to - s->from) / MS)) && ok;
     g_mutex_unlock(&g_gif);
