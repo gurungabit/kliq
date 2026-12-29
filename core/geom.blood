@@ -28,7 +28,14 @@ pub struct Area {
 
 pub fn PxRect.is_empty(r: PxRect) -> bool { r.w == 0 || r.h == 0 }
 
+/// Moved by whole pixels, stopping at the top and left edges.
+pub fn PxRect.moved(r: PxRect, dx: f32, dy: f32) -> PxRect {
+    PxRect { x: (max_f(r.x.to_f32() + dx, 0.0) + 0.5).to_u64(), y: (max_f(r.y.to_f32() + dy, 0.0) + 0.5).to_u64(), ..r }
+}
+
 pub fn Pos.new(x: f32, y: f32) -> Pos { Pos { x, y } }
+
+pub fn Pos.moved(p: Pos, dx: f32, dy: f32) -> Pos { Pos { x: p.x + dx, y: p.y + dy } }
 
 pub fn Pos.dist(a: Pos, b: Pos) -> f32 {
     let dx = a.x - b.x

@@ -8,7 +8,7 @@ pub enum Shape {
     Line { from: Pos, to: Pos }
     Box { at: Area }
     Pen { points: Vec<Pos> }
-    Highlight { at: Area }
+    Highlight { at: PxRect }
     Text { at: Pos, text: str, size: f32 }
     Pixelate { at: PxRect }
     Blur { at: PxRect }
@@ -61,6 +61,12 @@ pub fn Document.remove(mut d: Document, index: u64) {
     let _ = (try d.marks.remove(index)).ok()
 }
 
+pub fn Document.replace(mut d: Document, index: u64, move m: Mark) {
+    if index >= d.marks.len() || d.marks[index] == m { return }
+    remember(mut d)
+    d.marks[index] = move m
+}
+
 /// Keeps only the pixels under `at`. An empty area changes nothing.
 pub fn Document.crop_to(mut d: Document, at: PxRect) {
     let c = clip_px(at, d.image.w, d.image.h)
@@ -97,32 +103,113 @@ priv fn restore(mut d: Document, move e: Edits) {
     d.marks = move marks
 }
 
-/// The original with every pixelate and blur mark applied, in the order they were added.
+/// The original with every pixelate, blur and highlight applied, in the order they were added.
 pub fn Document.base(d: Document) -> Raster {
     let out = Raster { w: d.image.w, h: d.image.h, rgba: d.image.rgba.clone() }
     for m in d.marks {
         match m.shape {
             .Pixelate { at } => out.pixelate(at, effect_size(at))
             .Blur { at } => out.blur(at, effect_size(at))
+            .Highlight { at } => out.tint(at, m.color)
             _ => {}
         }
     }
     out
 }
 
-pub fn Document.has_effects(d: Document) -> bool {
-    for m in d.marks {
-        if m.shape is .Pixelate { .. } || m.shape is .Blur { .. } { return true }
-    }
-    false
+/// Whether the mark changes pixels, instead of being drawn over them.
+pub fn Mark.is_effect(m: Mark) -> bool {
+    m.shape is .Pixelate { .. } || m.shape is .Blur { .. } || m.shape is .Highlight { .. }
 }
 
 /// Whether anything has to be drawn over the pixels.
 pub fn Document.has_drawings(d: Document) -> bool {
     for m in d.marks {
-        if !(m.shape is .Pixelate { .. } || m.shape is .Blur { .. }) { return true }
+        if !m.is_effect() { return true }
     }
     false
+}
+
+/// The topmost mark within `slop` pixels of `p`.
+pub fn Document.mark_at(d: Document, p: Pos, slop: f32) -> Option<u64> {
+    let i = d.marks.len()
+    while i > 0 {
+        i -= 1
+        if d.marks[i].touches(p, slop) { return .Some(i) }
+    }
+    .None
+}
+
+/// The rectangle around the whole mark.
+pub fn Mark.bounds(m: Mark) -> Area {
+    let edge = m.width / 2.0
+    match m.shape {
+        .Arrow { from, to } | .Line { from, to } => Area.between(from, to).grown(edge)
+        .Box { at } => at.grown(edge)
+        .Pen { points } => {
+            let lo = points[0]
+            let hi = points[0]
+            for p in points {
+                lo = Pos.new(min_f(lo.x, p.x), min_f(lo.y, p.y))
+                hi = Pos.new(max_f(hi.x, p.x), max_f(hi.y, p.y))
+            }
+            Area.between(lo, hi).grown(edge)
+        }
+        // Text is measured by the font; this is close enough to pick and outline it.
+        .Text { at, text, size } => Area { x: at.x, y: at.y, w: char_count(text).to_f32() * size * 0.56, h: size * 1.25 }
+        .Highlight { at } | .Pixelate { at } | .Blur { at } => Area.of_px(at)
+    }
+}
+
+/// Counts code points by skipping UTF-8 continuation bytes.
+priv fn char_count(text: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..text.len() { if (text.byte(i) & 0xc0) != 0x80 { n += 1 } }
+    n
+}
+
+priv fn Mark.touches(m: Mark, p: Pos, slop: f32) -> bool {
+    let reach = slop + m.width / 2.0
+    match m.shape {
+        .Arrow { from, to } | .Line { from, to } => to_segment(p, from, to) <= reach
+        .Box { at } => at.grown(reach).contains(p) && !at.grown(0.0 - reach).contains(p)
+        .Pen { points } => {
+            for i in 1..points.len() {
+                if to_segment(p, points[i - 1], points[i]) <= reach { return true }
+            }
+            points[0].dist(p) <= reach
+        }
+        _ => m.bounds().grown(slop).contains(p)
+    }
+}
+
+/// The distance from `p` to the line between `a` and `b`.
+priv fn to_segment(p: Pos, a: Pos, b: Pos) -> f32 {
+    let dx = b.x - a.x
+    let dy = b.y - a.y
+    let len2 = dx * dx + dy * dy
+    if len2 <= 0.0 { return p.dist(a) }
+    let t = clamp_f(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0.0, 1.0)
+    p.dist(Pos.new(a.x + dx * t, a.y + dy * t))
+}
+
+/// The same mark `dx`, `dy` pixels away. Effects stay inside the image's top left corner.
+pub fn Mark.moved(m: Mark, dx: f32, dy: f32) -> Mark {
+    let shape: Shape = match m.shape {
+        .Arrow { from, to } => .Arrow { from: from.moved(dx, dy), to: to.moved(dx, dy) }
+        .Line { from, to } => .Line { from: from.moved(dx, dy), to: to.moved(dx, dy) }
+        .Box { at } => .Box { at: at.moved(dx, dy) }
+        .Pen { points } => {
+            let out: Vec<Pos> = Vec.with_capacity(points.len())
+            for p in points { out.push(p.moved(dx, dy)) }
+            .Pen { points: move out }
+        }
+        .Text { at, text, size } => .Text { at: at.moved(dx, dy), text: text.clone(), size }
+        .Highlight { at } => .Highlight { at: at.moved(dx, dy) }
+        .Pixelate { at } => .Pixelate { at: at.moved(dx, dy) }
+        .Blur { at } => .Blur { at: at.moved(dx, dy) }
+    }
+    Mark { shape: move shape, color: m.color, width: m.width }
 }
 
 /// Coarse enough that text under the effect can't be read back.

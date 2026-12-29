@@ -34,6 +34,21 @@ pub fn average(r: Raster, at: PxRect) -> u32 {
     out
 }
 
+/// Multiplies the pixels under `at` by 0xRRGGBB, like a marker pen: white takes the colour, black
+/// text stays black.
+pub fn Raster.tint(mut r: Raster, at: PxRect, color: u32) {
+    let a = clip_px(at, r.w, r.h)
+    for y in a.y..a.y + a.h {
+        for x in a.x..a.x + a.w {
+            let i = (y * r.w + x) * PX
+            for c in 0..3u64 {
+                let ink = (color >> (16 - c * 8).to_u32()) & 0xff
+                r.rgba[i + c] = ((r.rgba[i + c].to_u32() * ink + 127) / 255).to_u8()
+            }
+        }
+    }
+}
+
 /// Blurs under `at` with three box passes, which is close to a Gaussian. Pixels outside `at`
 /// neither change nor leak in.
 pub fn Raster.blur(mut r: Raster, at: PxRect, radius: u64) {

@@ -1,0 +1,121 @@
+/// What the user can change, and the JSON file that keeps it.
+namespace kliq_core
+
+/// The things a hotkey or the tray menu can start.
+@derive(Copy, Eq, Show)
+pub enum Action {
+    Area
+    Window
+    Display
+    Text
+    Scroll
+    Measure
+}
+
+pub const ACTIONS: [Action; 6] = [.Area, .Window, .Display, .Text, .Scroll, .Measure]
+
+pub fn Action.index(a: Action) -> u64 {
+    match a {
+        .Area => 0
+        .Window => 1
+        .Display => 2
+        .Text => 3
+        .Scroll => 4
+        .Measure => 5
+    }
+}
+
+pub fn Action.title(a: Action) -> str {
+    match a {
+        .Area => "Capture area"
+        .Window => "Capture window"
+        .Display => "Capture full display"
+        .Text => "Copy text or QR code"
+        .Scroll => "Scrolling capture"
+        .Measure => "Ruler and color picker"
+    }
+}
+
+/// The name in the settings file.
+priv fn Action.key(a: Action) -> str {
+    match a {
+        .Area => "hotkey.area"
+        .Window => "hotkey.window"
+        .Display => "hotkey.display"
+        .Text => "hotkey.text"
+        .Scroll => "hotkey.scroll"
+        .Measure => "hotkey.measure"
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Format { Png, Jpeg }
+
+pub fn Format.extension(f: Format) -> str {
+    match f {
+        .Png => "png"
+        .Jpeg => "jpg"
+    }
+}
+
+/// The format a file name asks for, or `fallback` when its ending says nothing.
+pub fn Format.of_path(path: str, fallback: Format) -> Format {
+    let lower = std.text.ascii_lower_str(path)
+    if lower.ends_with(".png") { return .Png }
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { return .Jpeg }
+    fallback
+}
+
+@derive(Eq)
+pub struct Settings {
+    /// One per entry of `ACTIONS`, in that order.
+    pub hotkeys: Vec<Hotkey>
+    /// Where captures are saved; empty means the system's pictures folder.
+    pub folder: str = ""
+    pub format: Format = .Png
+}
+
+/// Shift with the main modifier and a digit. macOS keeps 3, 4 and 5 for its own screenshots.
+pub fn Settings.defaults(mac: bool) -> Settings {
+    let mods = MOD_SHIFT | (if mac { MOD_CMD } else { MOD_CTRL })
+    let hotkeys: Vec<Hotkey> = []
+    let digits: [u32; 6] = ['2', '6', '1', '7', '8', '9']
+    for key in digits { hotkeys.push(Hotkey { key, mods }) }
+    Settings { hotkeys: move hotkeys }
+}
+
+pub fn Settings.hotkey(s: Settings, a: Action) -> Hotkey { s.hotkeys[a.index()] }
+
+/// Gives `a` a new hotkey, unless another action already uses it; then returns that action.
+pub fn Settings.set_hotkey(mut s: Settings, a: Action, keys: Hotkey) -> Option<Action> {
+    if !keys.is_none() {
+        for other in ACTIONS {
+            if other != a && s.hotkey(other) == keys { return .Some(other) }
+        }
+    }
+    s.hotkeys[a.index()] = keys
+    .None
+}
+
+pub fn Settings.to_json(s: Settings) -> str {
+    let m: std.Map<str, str> = std.Map.new()
+    for a in ACTIONS { m.insert(a.key(), s.hotkey(a).to_text()) }
+    m.insert("folder", s.folder.clone())
+    m.insert("format", s.format.extension())
+    std.json.encode(m)
+}
+
+/// Reads a settings file. Anything missing or unreadable keeps its default.
+pub fn Settings.from_json(text: str, mac: bool) -> Settings {
+    let s = Settings.defaults(mac)
+    let empty: std.Map<str, str> = std.Map.new()
+    let m = std.json.decode<std.Map<str, str>>(text) ?? move empty
+    for a in ACTIONS {
+        if m.lookup_str(a.key()) is .Some(t) && Hotkey.parse(t) is .Some(keys) && (keys.is_none() || keys.is_safe()) {
+            s.hotkeys[a.index()] = keys
+        }
+    }
+    if m.lookup_str("folder") is .Some(f) { s.folder = f }
+    if m.lookup_str("format") is .Some(f) { s.format = Format.of_path(".${f}", .Png) }
+    s
+}

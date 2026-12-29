@@ -1,0 +1,33 @@
+namespace kliq_core
+
+test "settings survive a round trip" {
+    let s = Settings.defaults(true)
+    s.folder = "/tmp/Ünï \"shots\""
+    s.format = .Jpeg
+    assert s.set_hotkey(.Area, Hotkey.none()) is .None
+    assert s.set_hotkey(.Text, Hotkey { key: FN_BASE + 6, mods: 0 }) is .None
+    assert Settings.from_json(s.to_json(), true) == s
+}
+
+test "a broken or older file falls back to defaults" {
+    assert Settings.from_json("{ not json", true) == Settings.defaults(true)
+    assert Settings.from_json("{}", false) == Settings.defaults(false)
+    let s = Settings.from_json("{\"hotkey.area\":\"q\",\"format\":\"gif\",\"extra\":\"1\"}", true)
+    assert s == Settings.defaults(true)
+}
+
+test "two actions never share a hotkey" {
+    let s = Settings.defaults(true)
+    let taken = s.hotkey(.Display)
+    assert s.set_hotkey(.Area, taken) == .Some(.Display)
+    assert s.hotkey(.Area) != taken
+    for i in 0..ACTIONS.len() {
+        for j in 0..i { assert s.hotkeys[i] != s.hotkeys[j] }
+    }
+}
+
+test "a file name picks its format" {
+    assert Format.of_path("/a/b.JPG", .Png) == .Jpeg
+    assert Format.of_path("/a/b.png", .Jpeg) == .Png
+    assert Format.of_path("/a/b", .Jpeg) == .Jpeg
+}

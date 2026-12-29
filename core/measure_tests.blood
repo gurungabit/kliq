@@ -20,10 +20,3 @@ test "colours read as hex" {
     assert hex(0x1e90ffff) == "#1E90FF"
     assert hex(0x000000ff) == "#000000"
 }
-
-test "the magnifier keeps the pointer's pixel in the middle" {
-    let r = test_card(20, 20)
-    let m = magnify(r, 0, 19, 3, 4)
-    assert m.w == 28 && m.at(13, 13) == r.at(0, 19)
-    assert m.at(0, 13) == 0x000000ff && m.at(13, 27) == 0x000000ff
-}

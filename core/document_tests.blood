@@ -55,3 +55,21 @@ test "an arrow head is symmetric about its shaft" {
     let (a, b) = arrow_head(Pos.new(0.0, 0.0), Pos.new(100.0, 0.0), 20.0)
     assert a.x == 80.0 && b.x == 80.0 && a.y == 0.0 - b.y
 }
+
+test "the topmost mark under the pointer is found, and boxes are hollow" {
+    let d = doc()
+    d.add(Mark { shape: .Box { at: Area { x: 5.0, y: 5.0, w: 40.0, h: 30.0 } }, width: 2.0 })
+    d.add(line(5.0))
+    assert d.mark_at(Pos.new(5.0, 6.0), 2.0) == .Some(1)
+    assert d.mark_at(Pos.new(5.0, 30.0), 2.0) == .Some(0)
+    assert d.mark_at(Pos.new(25.0, 20.0), 2.0) is .None
+}
+
+test "moving a mark is one undo step" {
+    let d = doc()
+    d.add(line(5.0))
+    d.replace(0, d.marks[0].moved(3.0, 4.0))
+    assert d.marks[0] == Mark { shape: .Line { from: Pos.new(8.0, 4.0), to: Pos.new(8.0, 13.0) } }
+    d.undo()
+    assert d.marks[0] == line(5.0)
+}

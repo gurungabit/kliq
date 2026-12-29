@@ -49,19 +49,3 @@ pub fn hex(color: u32) -> str {
     }
     out
 }
-
-/// The `2 * reach + 1` pixels around a point, each drawn `zoom` pixels large. Past the edge is black.
-pub fn magnify(r: Raster, x: u64, y: u64, reach: u64, zoom: u64) -> Raster {
-    let side = (reach * 2 + 1) * zoom
-    let out = Raster.filled(side, side, 0x000000ff)
-    for j in 0..reach * 2 + 1 {
-        for i in 0..reach * 2 + 1 {
-            if x + i < reach || y + j < reach { continue }
-            let sx = x + i - reach
-            let sy = y + j - reach
-            if sx >= r.w || sy >= r.h { continue }
-            out.fill_rect(PxRect { x: i * zoom, y: j * zoom, w: zoom, h: zoom }, r.at(sx, sy))
-        }
-    }
-    out
-}

@@ -25,3 +25,10 @@ test "blur flattens detail" {
     r.blur(r.bounds(), 8)
     assert (r.at(20, 20) >> 24) < 40
 }
+
+test "a highlight colours white and leaves black alone" {
+    let r = Raster.filled(4, 1, 0xffffffff)
+    r.set(1, 0, 0x000000ff)
+    r.tint(PxRect { x: 0, y: 0, w: 3, h: 1 }, 0xffe066)
+    assert r.at(0, 0) == 0xffe066ff && r.at(1, 0) == 0x000000ff && r.at(3, 0) == 0xffffffff
+}
