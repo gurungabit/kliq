@@ -166,13 +166,13 @@ pub struct Settings {
     pub last: Option<Spot> = .None
 }
 
-/// Shift with the main modifier and a digit, and Alt with R for recording. macOS keeps 3, 4 and 5
+/// Shift with the main modifier and a digit, and Alt instead of Shift with R for recording. macOS keeps 3, 4 and 5
 /// for its own screenshots.
 pub fn Settings.defaults(mac: bool) -> Settings {
-    let mods = MOD_SHIFT | (if mac { MOD_CMD } else { MOD_CTRL })
+    let main = if mac { MOD_CMD } else { MOD_CTRL }
     let hotkeys: Vec<Hotkey> = []
     let keys: [u32; 8] = ['2', '0', '6', '1', '7', '8', 'R', '9']
-    for key in keys { hotkeys.push(Hotkey { key, mods: if key == 'R' { mods | MOD_ALT } else { mods } }) }
+    for key in keys { hotkeys.push(Hotkey { key, mods: if key == 'R' { main | MOD_ALT } else { main | MOD_SHIFT } }) }
     Settings { hotkeys: move hotkeys }
 }
 

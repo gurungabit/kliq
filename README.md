@@ -16,7 +16,7 @@ Kliq lives in the menu bar or system tray. The shortcuts can be changed in Setti
 | ⇧⌘1 | Capture the display with the pointer |
 | ⇧⌘7 | Copy text or a QR code from an area |
 | ⇧⌘8 | Scrolling capture |
-| ⌥⇧⌘R | Record the screen; the same keys start and stop |
+| ⌥⌘R | Record the screen; the same keys start and stop |
 | ⇧⌘9 | Measure distances and pick a color |
 
 Escape cancels. A capture opens in the editor, where you mark it up, then copy, save or pin it. To put it into another app, drag the picture button next to the tools. Settings can also have Kliq copy or save each capture straight away, without the editor.
