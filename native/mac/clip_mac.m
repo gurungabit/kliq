@@ -405,8 +405,7 @@ static double bits_for(CMVideoDimensions size) { return MAX(1.5e6, (double)size.
 
 static void took_encoded(void *into, void *frame, OSStatus status, VTEncodeInfoFlags flags, CMSampleBufferRef sample) {
     NSMutableArray *all = (__bridge NSMutableArray *)into;
-    if (status != noErr || !sample) return;
-    @synchronized (all) { [all addObject:(__bridge id)sample]; }
+    @synchronized (all) { [all addObject:status == noErr && sample ? (__bridge id)sample : NSNull.null]; }
 }
 
 @implementation KliqClipPictures
@@ -473,6 +472,8 @@ static void took_encoded(void *into, void *frame, OSStatus status, VTEncodeInfoF
             given++;
         }
         CFRelease(b);
+        // Only a few at a time, so that stopping doesn't have to wait for all of them.
+        for (int i = 0; i < 1000 && !self.saver->_stop; i++, usleep(500)) @synchronized (encoded) { if (encoded.count + 8 >= given) break; }
     }
     ok = VTCompressionSessionCompleteFrames(s, kCMTimeInvalid) == noErr && ok && out && r.status == AVAssetReaderStatusCompleted;
     VTCompressionSessionInvalidate(s);
@@ -480,7 +481,7 @@ static void took_encoded(void *into, void *frame, OSStatus status, VTEncodeInfoF
     @synchronized (encoded) {
         if (!ok || given == 0 || encoded.count != given) return false;
         for (id one in encoded) {
-            CMSampleBufferRef sample = [self underOneDescription:(__bridge CMSampleBufferRef)one];
+            CMSampleBufferRef sample = one == NSNull.null ? NULL : [self underOneDescription:(__bridge CMSampleBufferRef)one];
             if (!sample) return false;
             [self.head addObject:CFBridgingRelease(sample)];
         }
