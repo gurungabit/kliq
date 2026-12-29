@@ -690,12 +690,12 @@ static gpointer look_thread(gpointer data) {
 
 // Saving
 
-#define FPS_WAIT "queue max-size-time=10000000000 max-size-bytes=0 max-size-buffers=0"
+#define WAIT "queue max-size-time=10000000000 max-size-bytes=0 max-size-buffers=0"
 #define RATE 48000
 #define FRAME 8u  // two channels of 32-bit floats
 
 // What is installed; found once and kept.
-static const char *g_video, *g_sound, *g_unsound;
+static const char *g_video, *g_sound, *g_sound_decoder;
 static bool g_reads;
 static GMutex g_can;  // guards these while they are looked for
 
@@ -724,7 +724,7 @@ uint32_t kliq_clip_can(void) {
             g_reads = true;
             for (const char *const *n = needed; *n; n++) g_reads = g_reads && has(all, *n);
             if (has(all, "h264parse") && has(all, "mp4mux")) g_video = first_of(all, video);
-            if (has(all, "avdec_aac")) g_unsound = "avdec_aac";
+            if (has(all, "avdec_aac")) g_sound_decoder = "avdec_aac";
             g_sound = first_of(all, sound);
         }
         g_free(all);
@@ -847,7 +847,7 @@ static bool cut_sound(Save *s) {
     int64_t skip = scaled(s->from, RATE, SECOND) + encoder_delay(), total = scaled(s->to, RATE, SECOND) - skip, at = 0;
     Decoder d = { 0 };
     char *steps = g_strdup_printf("%s ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,rate=%d,channels=2,layout=interleaved",
-        strstr(t->caps, "x-opus") ? "opusdec" : g_unsound, RATE);
+        strstr(t->caps, "x-opus") ? "opusdec" : g_sound_decoder, RATE);
     bool ok = start_decoder(&d, s->clip, true, t->caps, steps);
     g_free(steps);
     // A few pieces from before the part, because each one overlaps the next.
@@ -897,8 +897,8 @@ static char *encoder(const Track *v, bool sound) {
     else g_string_append_printf(a, "openh264enc gop-size=60 bitrate=%u", kbits * 1000);
     // Only needed by the others, and it forgets how long a picture shows.
     if (strcmp(g_video, "x264enc") != 0) g_string_append(a, " ! h264parse");
-    g_string_append(a, " ! " FPS_WAIT " ! m.");
-    if (sound) g_string_append_printf(a, " fdsrc fd=5 blocksize=262144 ! gdpdepay ! audioconvert ! audioresample ! audio/x-raw,rate=%d,channels=2 ! %s ! " FPS_WAIT " ! m.", RATE, g_sound);
+    g_string_append(a, " ! " WAIT " ! m.");
+    if (sound) g_string_append_printf(a, " fdsrc fd=5 blocksize=262144 ! gdpdepay ! audioconvert ! audioresample ! audio/x-raw,rate=%d,channels=2 ! %s ! " WAIT " ! m.", RATE, g_sound);
     return g_string_free(a, FALSE);
 }
 
@@ -916,7 +916,7 @@ static bool save_mp4(Save *s) {
     const Movie *m = &c->movie;
     const Track *v = &m->video;
     bool sound = m->sound.count > 0 && begins(&m->sound, 0) < s->to && end_of(&m->sound) > s->from && s->to - s->from > 30 * MS;
-    if (sound && (!m->sound.caps || !g_sound || !g_unsound)) return false;  // never quietly without its sound
+    if (sound && (!m->sound.caps || !g_sound || !g_sound_decoder)) return false;  // never quietly without its sound
     int pictures[2], sounds[2] = { -1, -1 };
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pictures) != 0) return false;
     if (sound && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sounds) != 0) { close(pictures[0]); close(pictures[1]); return false; }
@@ -1013,8 +1013,11 @@ static gpointer save_thread(gpointer data) {
     if (s->fd >= 0) close(s->fd);
     g_mutex_lock(&g_mu);
     bool cancelled = c->cancelled || c != g_clip;
+    g_mutex_unlock(&g_mu);
+    // Not while the UI thread could be waiting: removing a long film takes a moment.
     ok = ok && !cancelled && rename(s->hidden, s->path) == 0;
     if (!ok) unlink(s->hidden);
+    g_mutex_lock(&g_mu);
     if (ok) atomic_store(&c->progress, 1000);
     c->saving = false;
     tell(c, ok ? KLIQ_CLIP_SAVED : cancelled ? KLIQ_CLIP_CANCELLED : KLIQ_CLIP_UNSAVED);
