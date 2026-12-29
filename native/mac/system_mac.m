@@ -56,6 +56,11 @@ int32_t kliq_start(void) {
             (void)note;
             kliq_mac_push(KLIQ_EVENT_DISPLAYS, 0, kliq_now_ns());
         }];
+    [NSDistributedNotificationCenter.defaultCenter addObserverForName:@"AppleInterfaceThemeChangedNotification"
+        object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *note) {
+            (void)note;
+            kliq_mac_push(KLIQ_EVENT_LOOK, 0, kliq_now_ns());
+        }];
     return KLIQ_OK;
 }
 
@@ -154,6 +159,14 @@ uint32_t kliq_clipboard_text(const uint8_t *text, size_t len) {
         NSPasteboard *board = NSPasteboard.generalPasteboard;
         [board clearContents];
         return [board setString:kliq_mac_text(text, len) forType:NSPasteboardTypeString] ? 1u : 0u;
+    }
+}
+
+uint32_t kliq_dark(void) {
+    @autoreleasepool {
+        // The setting itself: NSApp's appearance can lag behind the notification.
+        NSString *style = [NSUserDefaults.standardUserDefaults persistentDomainForName:NSGlobalDomain][@"AppleInterfaceStyle"];
+        return [style isEqualToString:@"Dark"] ? 1u : 0u;
     }
 }
 

@@ -21,6 +21,22 @@ pub fn Tool.title(t: Tool) -> str {
     }
 }
 
+/// The tool's SF Symbol.
+pub fn Tool.symbol(t: Tool) -> str {
+    match t {
+        .Select => "cursorarrow"
+        .Arrow => "arrow.up.right"
+        .Line => "line.diagonal"
+        .Box => "rectangle"
+        .Pen => "scribble"
+        .Text => "textformat"
+        .Highlight => "highlighter"
+        .Pixelate => "squareshape.split.3x3"
+        .Blur => "drop"
+        .Crop => "crop"
+    }
+}
+
 /// The key that picks the tool.
 pub fn Tool.letter(t: Tool) -> str {
     match t {
@@ -84,6 +100,8 @@ pub struct Editor {
     pub draft: Option<kliq_core.Mark> = .None
     pub crop_draft: Option<kliq_core.PxRect> = .None
     pub entry: Entry = Entry {}
+    /// The colours and widths are showing.
+    pub styling: bool = false
     /// The stage in points, its zoom in points per image pixel, and the image point at its middle.
     pub room: ui.Size = ui.Size { w: 0.0, h: 0.0 }
     pub zoom: f32 = 0.5
@@ -99,6 +117,7 @@ pub enum EditMsg {
     Tool { t: Tool }
     Color { c: u32 }
     Weight { w: u64 }
+    Styles
     Press { p: kliq_core.Pos, pan: bool }
     Point { p: kliq_core.Pos }
     Release { p: kliq_core.Pos }
@@ -128,15 +147,22 @@ pub fn Editor.new(id: u32, move image: kliq_core.Raster, display: kliq_native.Di
 /// Space kept around the image when it is fitted to the window.
 priv const MARGIN: f32 = 24.0
 
+/// The strip at the bottom of the stage that the floating tools take.
+pub const DOCK_SPACE: f32 = 64.0
+
+/// The middle of the part of the stage the tools leave free.
+priv fn Editor.middle(e: Editor) -> kliq_core.Pos { kliq_core.Pos.new(e.room.w / 2.0, (e.room.h - DOCK_SPACE) / 2.0) }
+
 pub fn Editor.fit(mut e: Editor) {
     let c = e.doc.crop
-    e.zoom = kliq_core.fit_scale(c.w.to_f32(), c.h.to_f32(), e.room.w - MARGIN * 2.0, e.room.h - MARGIN * 2.0, 1.0 / e.scale)
+    e.zoom = kliq_core.fit_scale(c.w.to_f32(), c.h.to_f32(), e.room.w - MARGIN * 2.0, e.room.h - DOCK_SPACE - MARGIN * 2.0, 1.0 / e.scale)
     e.center = kliq_core.Area.of_px(c).center()
     e.fitted = true
 }
 
 pub fn Editor.placing(e: Editor) -> Placing {
-    Placing { zoom: e.zoom, x: e.room.w / 2.0 - e.center.x * e.zoom, y: e.room.h / 2.0 - e.center.y * e.zoom }
+    let mid = e.middle()
+    Placing { zoom: e.zoom, x: mid.x - e.center.x * e.zoom, y: mid.y - e.center.y * e.zoom }
 }
 
 /// The image point under stage point `p`.
@@ -149,7 +175,8 @@ pub fn Editor.to_image(e: Editor, p: kliq_core.Pos) -> kliq_core.Pos {
 priv fn Editor.zoom_at(mut e: Editor, p: kliq_core.Pos, by: f32) {
     let fixed = e.to_image(p)
     e.zoom = kliq_core.clamp_f(e.zoom * by, 0.02, 16.0)
-    e.center = kliq_core.Pos.new(fixed.x - (p.x - e.room.w / 2.0) / e.zoom, fixed.y - (p.y - e.room.h / 2.0) / e.zoom)
+    let mid = e.middle()
+    e.center = kliq_core.Pos.new(fixed.x - (p.x - mid.x) / e.zoom, fixed.y - (p.y - mid.y) / e.zoom)
     e.fitted = false
     e.keep_in_view()
 }
@@ -189,6 +216,7 @@ pub fn Editor.text_size(e: Editor) -> f32 { TEXT_SIZES[e.weight] * e.scale }
 priv const PEN_STEP: f32 = 2.0
 
 priv fn Editor.press(mut e: Editor, stage: kliq_core.Pos, pan: bool) {
+    e.styling = false
     if e.entry.open {
         e.finish_text()
         if e.tool is .Text { return }
@@ -309,6 +337,7 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
         .Tool { t } => {
             e.finish_text()
             e.tool = t
+            e.styling = false
             e.selected = .None
         }
         .Color { c } => {
@@ -319,6 +348,7 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
             e.weight = w
             e.restyle()
         }
+        .Styles => e.styling = !e.styling
         .Press { p, pan } => e.press(p, pan)
         .Point { p } => e.point(p)
         .Release { p } => e.release(p)
@@ -331,10 +361,10 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
                 e.keep_in_view()
             }
         }
-        .ZoomBy { by } => e.zoom_at(kliq_core.Pos.new(e.room.w / 2.0, e.room.h / 2.0), by)
+        .ZoomBy { by } => e.zoom_at(e.middle(), by)
         .Fit => e.fit()
         .Actual => {
-            e.zoom_at(kliq_core.Pos.new(e.room.w / 2.0, e.room.h / 2.0), 1.0 / (e.scale * e.zoom))
+            e.zoom_at(e.middle(), 1.0 / (e.scale * e.zoom))
         }
         .Undo => {
             if e.entry.open { e.entry = Entry {} } else { e.travel(true) }
@@ -348,6 +378,7 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
             }
         }
         .Escape => {
+            e.styling = false
             e.entry = Entry {}
             e.gesture = .None
             e.draft = .None

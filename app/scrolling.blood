@@ -33,7 +33,7 @@ pub fn Scrolling.area(s: Scrolling) -> kliq_core.Area {
     kliq_core.Area { x: a.x / k, y: a.y / k, w: a.w / k, h: a.h / k }
 }
 
-pub const BANNER: ui.Size = ui.Size { w: 430.0, h: 52.0 }
+pub const BANNER: ui.Size = ui.Size { w: 400.0, h: 48.0 }
 
 /// Where the banner goes on the display: under the area, above it, or over its bottom edge.
 pub fn Scrolling.banner_at(s: Scrolling) -> kliq_core.Pos {
@@ -49,22 +49,20 @@ pub fn Scrolling.banner_at(s: Scrolling) -> kliq_core.Pos {
 pub enum ScrollMsg { Done, Cancel }
 
 pub fn draw_banner(s: Scrolling, mut v: ui.View<ScrollMsg>) {
-    let style = v.style(ui.Style { bg: .Some(PANEL), radius: 12.0, border_w: 1.0, border: .Some(EDGE), pad: ui.Insets.xy(14.0, 0.0) })
-    v.row("banner", ui.Box { h: .Fill, style, align: .Center, gap: 8.0 }) { mut v =>
-        let say = if s.full { "Longest capture reached" } else if s.lost { "Lost the place. Scroll back a little" } else { "Scroll down slowly" }
-        let ink = if s.lost && !s.full { ui.Color.srgb(255, 179, 64, 1.0) } else { TEXT }
+    let style = capsule(mut v, 0.0)
+    v.row("banner", ui.Box { h: .Fill, style, align: .Center, gap: 8.0, pad: ui.Insets { left: 20.0, right: 10.0 } }) { mut v =>
+        let say = if s.full { "Longest capture reached" } else if s.lost { "Scroll back a little" } else { "Scroll down slowly" }
+        let ink = if s.lost && !s.full { OVER.warning() } else { OVER.text() }
         v.text("say", say, text_style(mut v, 13.0, ink))
-        v.text("rows", "${s.stitcher.picture.h} px", text_style(mut v, 12.0, MUTED))
+        v.text("rows", "${s.stitcher.picture.h} px", text_style(mut v, 12.0, OVER.muted()))
         v.space()
-        ui.kit.button(mut v, "cancel", "Cancel", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Cancel)
-        main_button(mut v, "done", "Done", .Done)
+        soft_button(mut v, OVER, "cancel", "Cancel", .Cancel)
+        main_button(mut v, OVER, "done", "Done", .Done)
     }
-    v.key(.Escape, ui.Mods {}, .Cancel)
-    v.key(.Enter, ui.Mods {}, .Done)
 }
 
 /// The outline around the watched area; it sits just outside, so it never covers content.
 pub fn draw_frame<M>(size: ui.Size, mut v: ui.View<M>) {
-    let edge = v.style(ui.Style { border_w: 2.0, border: .Some(ACCENT), radius: 3.0 })
+    let edge = v.style(ui.Style { border_w: 2.0, border: .Some(OVER.accent()), radius: 3.0 })
     v.rect("frame", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: edge })
 }

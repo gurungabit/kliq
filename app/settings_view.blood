@@ -30,7 +30,7 @@ pub enum PanelMsg {
 }
 
 /// Tall enough for everything; the permission notice needs more.
-pub fn settings_size(p: Panel) -> ui.Size { ui.Size { w: 520.0, h: if p.allowed { 540.0 } else { 670.0 } } }
+pub fn settings_size(p: Panel) -> ui.Size { ui.Size { w: 460.0, h: if p.allowed { 508.0 } else { 664.0 } } }
 
 pub fn recorder_id() -> ui.Id { ui.key("settings").child("page") }
 
@@ -61,32 +61,44 @@ priv fn plain_key(ch: u32) -> u32 {
     0
 }
 
-pub fn draw_settings(p: Panel, s: kliq_core.Settings, mut v: ui.View<PanelMsg>) {
-    let style = v.style(ui.Style { bg: .Some(PANEL), pad: ui.Insets.xy(28.0, 22.0) })
-    v.col("page", ui.Box { h: .Fill, style, gap: 10.0 }) { mut v =>
-        if !p.allowed { permission(mut v) }
-        heading(mut v, "Hotkeys")
-        for a in kliq_core.ACTIONS { hotkey_row(p, s, a, mut v) }
-        let note = if p.problem.is_empty() { "Click a hotkey, then press the new keys." } else { p.problem.clone() }
-        v.text("note", note, text_style(mut v, 12.0, if p.problem.is_empty() { MUTED } else { ui.Color.srgb(255, 179, 64, 1.0) }))
-        v.spacer("space", .Fill, .Fixed { pt: 6.0 })
-        heading(mut v, "Saving")
-        line(mut v, "folder", "Folder") { mut v =>
-            v.text("path", shorten(p.folder, 34), text_style(mut v, 12.0, MUTED))
-            ui.kit.button(mut v, "choose", "Choose", ui.kit.ButtonStyle { size: .Sm }, .Dark, .ChooseFolder)
+pub fn draw_settings(p: Panel, s: kliq_core.Settings, look: Look, mut v: ui.View<PanelMsg>) {
+    let style = v.style(ui.Style { bg: .Some(look.page()), pad: ui.Insets { left: 20.0, right: 20.0 } })
+    v.col("page", ui.Box { h: .Fill, style, gap: 8.0 }) { mut v =>
+        // The title sits level with the window's buttons.
+        v.row("title", ui.Box { h: .Fixed { pt: BAR }, align: .Center, justify: .Center }) { mut v =>
+            v.text("text", "Settings", strong_style(mut v, 13.0, look.text()))
+            v.describe_heading()
         }
-        line(mut v, "format", "Format") { mut v =>
-            ui.kit.segments(mut v, "pick", ["PNG", "JPEG"], if s.format is .Png { 0 } else { 1 }, 132.0, .Dark, { i => .PickFormat { f: if i == 0 { .Png } else { .Jpeg } } })
+        if !p.allowed { permission(look, mut v) }
+        card(mut v, look, "shortcuts") { mut v =>
+            for i in 0..kliq_core.ACTIONS.len() {
+                if i > 0 { divider(mut v, look, i) }
+                shortcut_row(p, s, look, kliq_core.ACTIONS[i], mut v)
+            }
         }
-        v.spacer("space 2", .Fill, .Fixed { pt: 6.0 })
-        heading(mut v, "General")
-        ui.kit.switch_compact(mut v, "login", "Open Kliq at login", p.at_login, .Login { on: !p.at_login }, .Dark)
+        let note = if !p.problem.is_empty() { p.problem.clone() } else if p.recording is .Some(_) { "Press the new keys, or Delete for none." } else { "Click a shortcut to change it." }
+        let note_style = v.style(ui.Style { font: ui.Font { size_pt: 11.0 }, color: .Some(if p.problem.is_empty() { look.muted() } else { look.warning() }), pad: ui.Insets.xy(14.0, 0.0) })
+        v.text("note", note, note_style)
+        v.spacer("space", .Fill, .Fixed { pt: 4.0 })
+        card(mut v, look, "saving") { mut v =>
+            line(mut v, look, "folder", "Save to") { mut v =>
+                v.text("path", shorten(p.folder, 26), text_style(mut v, 13.0, look.muted()))
+                soft_button(mut v, look, "choose", "Choose…", .ChooseFolder)
+            }
+            divider(mut v, look, 1)
+            line(mut v, look, "format", "Format") { mut v => format_choice(s.format, look, mut v) }
+        }
+        v.spacer("space 2", .Fill, .Fixed { pt: 4.0 })
+        card(mut v, look, "general") { mut v =>
+            line(mut v, look, "login", "Open at login") { mut v => switch(mut v, look, "switch", "Open at login", p.at_login, .Login { on: !p.at_login }) }
+        }
     }
-    if p.recording is .Some(_) {
+    if p.recording is .Some(a) {
         v.on_input_masked(ui.InputMask.empty().with(.Key)) { move e =>
             match e.kind {
                 .Key { key, .. } => {
                     if key is .Escape { return .Send(.StopRecording) }
+                    if key is .Backspace || key is .Delete { return .Send(.Clear { a }) }
                     match heard(key, e.mods, is_mac()) {
                         .Some(keys) => .Send(.Heard { keys })
                         .None => .Take
@@ -100,39 +112,65 @@ pub fn draw_settings(p: Panel, s: kliq_core.Settings, mut v: ui.View<PanelMsg>) 
     v.key(.Char { ch: 'w' }, ui.Mods { cmd: true }, .Close)
 }
 
-priv fn heading<M>(mut v: ui.View<M>, title: str) {
-    let style = v.style(ui.Style { font: ui.Font { size_pt: 14.0, face: ui.FACE_SEMIBOLD }, color: .Some(TEXT) })
-    v.text(title, title, style)
-    v.describe_heading()
+/// A group of rows on a raised, rounded surface.
+@inline
+priv fn card(mut v: ui.View<PanelMsg>, look: Look, key: str, rows: |mut ui.View<PanelMsg>| -> ()) {
+    let style = v.style(ui.Style { bg: .Some(look.card()), radius: 10.0, border_w: 0.5, border: .Some(look.hairline()), pad: ui.Insets.xy(14.0, 0.0) })
+    v.col(key, ui.Box { style }) { mut v => rows(mut v) }
+}
+
+priv fn divider<M>(mut v: ui.View<M>, look: Look, i: u64) {
+    let line = v.style(ui.Style { bg: .Some(look.hairline()) })
+    v.stack_at("divider", i, ui.Box { h: .Fixed { pt: 1.0 }, style: line }) { mut v => v.decorative() }
 }
 
 /// One setting: its name on the left, its control on the right.
 @inline
-priv fn line<M>(mut v: ui.View<M>, key: str, title: str, control: |mut ui.View<M>| -> ()) {
-    v.row(key, ui.Box { h: .Fixed { pt: 30.0 }, align: .Center, gap: 10.0 }) { mut v =>
-        v.text("title", title, text_style(mut v, 13.0, TEXT))
+priv fn line(mut v: ui.View<PanelMsg>, look: Look, key: str, title: str, control: |mut ui.View<PanelMsg>| -> ()) {
+    v.row(key, ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 10.0 }) { mut v =>
+        v.text("title", title, text_style(mut v, 13.0, look.text()))
         v.space()
         control(mut v)
     }
 }
 
-priv fn hotkey_row(p: Panel, s: kliq_core.Settings, a: kliq_core.Action, mut v: ui.View<PanelMsg>) {
+priv fn shortcut_row(p: Panel, s: kliq_core.Settings, look: Look, a: kliq_core.Action, mut v: ui.View<PanelMsg>) {
     let keys = s.hotkey(a)
     let on = p.recording == .Some(a)
-    line(mut v, a.title(), a.title()) { mut v =>
-        if p.taken.contains(a) { v.text("taken", "Used by another app", text_style(mut v, 11.0, ui.Color.srgb(255, 179, 64, 1.0))) }
-        if !keys.is_none() && !on { ui.kit.button(mut v, "clear", "Clear", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, .Clear { a }) }
+    line(mut v, look, a.title(), a.title()) { mut v =>
+        if p.taken.contains(a) && !on { v.text("taken", "Used by another app", text_style(mut v, 11.0, look.warning())) }
         let style = v.style(ui.Style {
             font: ui.Font { size_pt: 13.0, align: .Center }
-            color: .Some(if keys.is_none() && !on { MUTED } else { TEXT })
-            bg: .Some(STAGE)
-            hover_bg: .Some(ui.Color.srgb(44, 44, 48, 1.0))
-            radius: 7.0
-            border_w: 1.0
-            border: .Some(if on { ACCENT } else { EDGE })
+            color: .Some(if on { look.accent() } else if keys.is_none() { look.muted() } else { look.text() })
+            bg: .Some(if on { look.accent().with_alpha(0.14) } else { look.fill() })
+            hover_bg: .Some(if on { look.accent().with_alpha(0.14) } else { look.fill_hover() })
+            radius: 6.0
+            pad: ui.Insets.xy(10.0, 4.0)
         })
-        let label = if on { "Press keys" } else { keys.label(is_mac()) }
-        v.button_box("keys", label, .Fixed { pt: 132.0 }, .Fixed { pt: 28.0 }, style, .Record { a })
+        let label = if on { "Press keys" } else if keys.is_none() { "None" } else { keys.label(is_mac()) }
+        v.button_box("keys", label, .Hug, .Fixed { pt: 26.0 }, style, if on { .StopRecording } else { .Record { a } })
+    }
+}
+
+priv fn format_choice(f: kliq_core.Format, look: Look, mut v: ui.View<PanelMsg>) {
+    let track = v.style(ui.Style { bg: .Some(look.fill()), radius: 7.0, pad: ui.Insets.xy(2.0, 2.0) })
+    v.row("choice", ui.Box { w: .Fixed { pt: 124.0 }, h: .Fixed { pt: 26.0 }, style: track }) { mut v =>
+        for (name, choice) in [("PNG", kliq_core.Format.Png), ("JPEG", kliq_core.Format.Jpeg)] {
+            let on = f == choice
+            let bg = if !on { ui.Color.clear() } else if look.dark { look.track() } else { ui.Color.srgb(255, 255, 255, 1.0) }
+            let style = v.style(ui.Style {
+                font: ui.Font { size_pt: 12.0, face: if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, align: .Center }
+                color: .Some(look.text())
+                bg: .Some(bg)
+                hover_bg: .Some(bg)
+                radius: 5.0
+                shadow_blur: if on { 3.0 } else { 0.0 }
+                shadow_dy: if on { 1.0 } else { 0.0 }
+                shadow_alpha: if on { 0.12 } else { 0.0 }
+            })
+            v.button_box(name, name, .Fixed { pt: 60.0 }, .Fixed { pt: 22.0 }, style, .PickFormat { f: choice })
+            v.describe_radio(on)
+        }
     }
 }
 
@@ -144,13 +182,13 @@ fn shorten(path: str, most: u64) -> str {
     "…${path[from..]}"
 }
 
-priv fn permission(mut v: ui.View<PanelMsg>) {
-    let style = v.style(ui.Style { bg: .Some(ui.Color.srgb(58, 44, 20, 1.0)), radius: 10.0, pad: ui.Insets.xy(14.0, 12.0) })
-    v.col("permission", ui.Box { style, gap: 8.0 }) { mut v =>
-        let title = v.style(ui.Style { font: ui.Font { size_pt: 13.0, face: ui.FACE_SEMIBOLD }, color: .Some(TEXT) })
-        v.text("title", "Kliq needs permission to see your screen", title)
-        v.text_box("how", "Turn on Kliq under Screen & System Audio Recording, then quit and reopen Kliq. Screenshots stay on this computer.", .Fill, .Hug, text_style(mut v, 12.0, TEXT))
-        main_button(mut v, "open", "Open System Settings", .OpenPermission)
+priv fn permission(look: Look, mut v: ui.View<PanelMsg>) {
+    let style = v.style(ui.Style { bg: .Some(look.card()), radius: 10.0, border_w: 0.5, border: .Some(look.hairline()), pad: ui.Insets.xy(16.0, 14.0) })
+    v.col("permission", ui.Box { style, gap: 6.0 }) { mut v =>
+        v.text("title", "Allow Kliq to see your screen", strong_style(mut v, 13.0, look.text()))
+        v.text_box("how", "In System Settings, turn on Kliq under Screen & System Audio Recording. Then quit and reopen Kliq. Your screenshots stay on this Mac.", .Fill, .Hug, text_style(mut v, 12.0, look.muted()))
+        v.spacer("space", .Fill, .Fixed { pt: 4.0 })
+        main_button(mut v, look, "open", "Open System Settings", .OpenPermission)
     }
     v.spacer("space 0", .Fill, .Fixed { pt: 4.0 })
 }

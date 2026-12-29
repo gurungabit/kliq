@@ -78,9 +78,15 @@ pub fn picture_of(mut s: App, w: Win, size: ui.Size) -> kliq_core.Raster needs {
     }?
 }
 
+/// Saves window `w` in the dark look, and in the light one when it has one.
 priv fn save(dir: str, name: str, mut s: App, w: Win, size: ui.Size) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
     let drawn: Option<kliq_core.Raster> = try picture_of(mut s, w, size)
     write_screen(dir, name, move drawn)
+    if !(w is .Editor { .. }) && !(w is .Settings) { return }
+    s.look = Look { dark: false }
+    let light: Option<kliq_core.Raster> = try picture_of(mut s, w, size)
+    write_screen(dir, "${name}-light", move light)
+    s.look = Look { dark: true }
 }
 
 priv fn write_screen(dir: str, name: str, move drawn: Option<kliq_core.Raster>) needs { std.sys.Fs, std.sys.Stdio } {
@@ -105,6 +111,9 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
     let size = ui.Size { w: 1100.0, h: 660.0 }
     let editor: Win = .Editor { id: 1 }
     save(dir, "editor", mut with_editor(sample_editor(size)), editor, size)
+    let styling = sample_editor(size)
+    styling.update(.Styles)
+    save(dir, "editor-styles", mut with_editor(move styling), editor, size)
     let e = sample_editor(size)
     e.update(.Tool { t: .Select })
     e.update(.Wheel { p: at(640.0, 300.0), dx: 0.0, dy: -140.0, zoom: true })

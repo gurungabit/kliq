@@ -43,6 +43,7 @@ typedef struct KliqEvent {
 #define KLIQ_EVENT_HOTKEY 1u    // id: the id given to kliq_hotkey_set
 #define KLIQ_EVENT_MENU 2u      // id: the id given to kliq_tray_item
 #define KLIQ_EVENT_DISPLAYS 3u  // displays were added, removed or rearranged
+#define KLIQ_EVENT_LOOK 5u      // the system switched between light and dark
 #define KLIQ_EVENT_OCR 4u       // id: the ticket kliq_ocr_start returned
 
 #define KLIQ_MOD_CMD 1u
@@ -114,3 +115,4 @@ size_t kliq_qr_read(const uint8_t *rgba, size_t len, uint32_t w, uint32_t h, uin
 // Window touches the UI toolkit has no call for. `title` names one of this app's windows.
 uint32_t kliq_window_overlay(const uint8_t *title, size_t len);
 void kliq_app_activate(void);
+uint32_t kliq_dark(void);  // 1 when the system uses a dark appearance

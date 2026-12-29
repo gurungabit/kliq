@@ -39,6 +39,7 @@ pub enum Event {
     Menu { id: u32 }
     DisplaysChanged
     TextReady { ticket: u32 }
+    LookChanged
 }
 
 /// One line of the tray menu; an empty label draws a separator.
@@ -74,6 +75,8 @@ pub service Desktop {
     /// Raises the app's window called `title` above everything, menu bar included.
     fn raise_overlay(title: str) -> bool
     fn activate()
+    /// Whether the system uses a dark appearance.
+    fn is_dark() -> bool
 }
 
 /// Finds text in images.
@@ -197,6 +200,7 @@ pub layer Desktop.Live: Desktop needs { Sys } {
                 EVENT_HOTKEY => return .Some(.Hotkey { id: ev.id, pressed_ns: ev.t_ns })
                 EVENT_MENU => return .Some(.Menu { id: ev.id })
                 EVENT_DISPLAYS => return .Some(.DisplaysChanged)
+                EVENT_LOOK => return .Some(.LookChanged)
                 EVENT_OCR => return .Some(.TextReady { ticket: ev.id })
                 _ => {}
             }
@@ -249,6 +253,7 @@ pub layer Desktop.Live: Desktop needs { Sys } {
     fn set_opens_at_login(on: bool) -> bool { Sys.login_item_set(if on { 1 } else { 0 }) != 0 }
     fn raise_overlay(title: str) -> bool { Sys.window_overlay(title) != 0 }
     fn activate() { Sys.app_activate() }
+    fn is_dark() -> bool { Sys.dark() != 0 }
 }
 
 pub layer Ocr.Live: Ocr needs { Sys } {

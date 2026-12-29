@@ -26,12 +26,14 @@ priv fn run(timing: bool) needs { ui.WindowHost, kliq_native.Capture, kliq_nativ
         displays: kliq_native.Capture.displays()
         settings: kliq_core.Settings.from_json(text, is_mac())
         wake_fd: kliq_native.Desktop.wake_fd()
+        look: Look { dark: kliq_native.Desktop.is_dark() }
     }
     apply_hotkeys(mut s)
     if !kliq_native.Capture.allowed() {
         kliq_native.Capture.request()
         show_settings(mut s)
     }
+    if timing { std.sys.Stdio.eprintln("screen recording allowed: ${kliq_native.Capture.allowed()}") }
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()
     r.set_quit_policy(.Explicit)

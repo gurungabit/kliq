@@ -4,7 +4,7 @@ priv const SCREEN: kliq_native.Display = kliq_native.Display { id: 1, flags: 3, 
 
 priv fn editor() -> Editor {
     let e = Editor.new(1, kliq_core.test_card(800, 400), SCREEN)
-    e.update(.Room { size: ui.Size { w: 448.0, h: 248.0 } })
+    e.update(.Room { size: ui.Size { w: 448.0, h: 248.0 + DOCK_SPACE } })
     e
 }
 
@@ -96,4 +96,14 @@ test "Escape drops an unfinished drag" {
     e.update(.Escape)
     e.update(.Release { p: kliq_core.Pos.new(150.0, 150.0) })
     assert e.doc.marks.is_empty()
+}
+
+test "the colours close as soon as drawing starts" {
+    let e = editor()
+    e.update(.Styles)
+    assert e.styling
+    e.update(.Color { c: 0x34c759 })
+    assert e.styling
+    drag(mut e, 50.0, 50.0, 150.0, 120.0)
+    assert !e.styling && e.doc.marks.len() == 1
 }

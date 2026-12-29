@@ -51,7 +51,7 @@ pub fn Pin.update(mut p: Pin, m: PinMsg) {
 
 pub fn draw_pin(p: Pin, mut v: ui.View<PinMsg>) {
     let size = p.size()
-    let edge = v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.srgb(128, 128, 134, 0.7)) })
+    let edge = v.style(ui.Style { border_w: 0.5, border: .Some(ui.Color.srgb(128, 128, 134, 0.6)) })
     v.stack("pin", ui.Box { h: .Fill }) { mut v =>
         v.image("image", size, p.texture)
         v.rect("edge", ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h }, style: edge })

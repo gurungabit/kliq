@@ -53,6 +53,7 @@ pub const EVENT_HOTKEY: u32 = 1
 pub const EVENT_MENU: u32 = 2
 pub const EVENT_DISPLAYS: u32 = 3
 pub const EVENT_OCR: u32 = 4
+pub const EVENT_LOOK: u32 = 5
 
 pub extern service Sys {
     fn start() -> i32 = "kliq_start"
@@ -98,4 +99,5 @@ pub extern service Sys {
 
     fn window_overlay(title: [u8]) -> u32 = "kliq_window_overlay"
     fn app_activate() = "kliq_app_activate"
+    fn dark() -> u32 = "kliq_dark"
 }

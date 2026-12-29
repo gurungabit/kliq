@@ -148,7 +148,7 @@ priv fn Purpose.hint(p: Purpose) -> str {
     }
 }
 
-priv const DIM: f32 = 0.42
+priv const DIM: f32 = 0.38
 
 /// Moves the pointer by whole pixels, for the ruler.
 pub fn Overlay.nudge(mut o: Overlay, dx: f32, dy: f32) {
@@ -182,7 +182,7 @@ pub fn draw_overlay(o: Overlay, pane: u64, mut v: ui.View<Msg>) {
             patch(mut v, "below", kliq_core.Area { y: hole.bottom(), h: d.h - hole.bottom(), ..whole }, shade)
             patch(mut v, "left", kliq_core.Area { x: 0.0, y: hole.y, w: hole.x, h: hole.h }, shade)
             patch(mut v, "right", kliq_core.Area { x: hole.right(), y: hole.y, w: d.w - hole.right(), h: hole.h }, shade)
-            let edge = v.style(ui.Style { border_w: 1.0, border: .Some(ACCENT) })
+            let edge = v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.srgb(255, 255, 255, 0.9)) })
             patch(mut v, "edge", hole.grown(1.0), edge)
         } else if !(o.purpose is .Measure) {
             patch(mut v, "all", whole, shade)
@@ -251,40 +251,50 @@ priv fn ruler(o: Overlay, pane: u64, p: kliq_core.Pos, mut v: ui.View<Msg>) {
 priv const REACH: u64 = 7
 priv const CELL: f32 = 8.0
 
+/// A round magnifier beside the pointer, with the colour and the gap in a capsule under it.
 priv fn loupe(d: kliq_native.Display, shot: kliq_core.Raster, x: u64, y: u64, cx: f32, cy: f32, gap: str, mut v: ui.View<Msg>) {
     let n = REACH * 2 + 1
     let side = n.to_f32() * CELL
-    let h = side + 52.0
+    let h = side + 8.0 + TAG_H
+    let color = shot.at(x, y)
+    let hex = kliq_core.hex(color)
+    let label_w = (hex.len() + gap.len()).to_f32() * 7.2 + 54.0
+    let w = kliq_core.max_f(side, label_w)
     // Beside the pointer, on whichever side has room.
-    let lx = if cx + side + 40.0 < d.w { cx + 20.0 } else { cx - side - 20.0 }
+    let lx = if cx + w + 40.0 < d.w { cx + 20.0 } else { cx - w - 20.0 }
     let ly = if cy + h + 40.0 < d.h { cy + 20.0 } else { cy - h - 20.0 }
-    let box = v.style(ui.Style { bg: .Some(ui.Color.srgb(20, 20, 24, 0.96)), radius: 10.0, border_w: 1.0, border: .Some(EDGE), clip_children: true })
-    v.stack("loupe", ui.Box { pad: ui.Insets { left: lx, top: ly } }) { mut v =>
-        v.stack("card", ui.Box { w: .Fixed { pt: side + 2.0 }, h: .Fixed { pt: h }, style: box }) { mut v =>
+    let glass = v.style(ui.Style { bg: .Some(ui.Color.srgb(28, 28, 30, 1.0)), corners: .Circle, clip_children: true })
+    let rim = v.style(ui.Style { corners: .Circle, border_w: 3.0, border: .Some(ui.Color.srgb(255, 255, 255, 1.0)), shadow_blur: 14.0, shadow_dy: 4.0, shadow_alpha: 0.3 })
+    let left = lx + (w - side) / 2.0
+    v.stack("loupe", ui.Box { pad: ui.Insets { left, top: ly } }) { mut v =>
+        v.stack("glass", ui.Box { w: .Fixed { pt: side }, h: .Fixed { pt: side }, style: glass }) { mut v =>
             for j in 0..n {
                 for i in 0..n {
                     if x + i < REACH || y + j < REACH { continue }
                     let sx = x + i - REACH
                     let sy = y + j - REACH
                     if sx >= shot.w || sy >= shot.h { continue }
-                    let at = ui.Rect.new(1.0 + i.to_f32() * CELL, 1.0 + j.to_f32() * CELL, CELL, CELL)
+                    let at = ui.Rect.new(i.to_f32() * CELL, j.to_f32() * CELL, CELL, CELL)
                     let _ = v.paint_rect(ui.PaintRect { at, fill: ui.Color.from_rgb(shot.at(sx, sy) >> 8, 1.0) })
                 }
             }
-            let mid = 1.0 + REACH.to_f32() * CELL
+            let mid = REACH.to_f32() * CELL
             let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(mid - 1.0, mid - 1.0, CELL + 2.0, CELL + 2.0), fill: ui.Color.clear(), border_w: 1.5, border_color: ui.Color.srgb(255, 255, 255, 1.0) })
-            v.col("info", ui.Box { pad: ui.Insets { left: 10.0, top: side + 8.0 }, gap: 3.0 }) { mut v =>
-                let color = shot.at(x, y)
-                v.row("color", ui.Box { gap: 6.0, align: .Center }) { mut v =>
-                    let chip = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(color >> 8, 1.0)), radius: 3.0, border_w: 1.0, border: .Some(EDGE) })
-                    v.rect("chip", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style: chip })
-                    v.text("hex", kliq_core.hex(color), text_style(mut v, 12.0, TEXT))
-                }
-                v.text("gap", "${gap} px", text_style(mut v, 12.0, MUTED))
-            }
+        }
+    }
+    patch(mut v, "rim", kliq_core.Area { x: left, y: ly, w: side, h: side }, rim)
+    let style = capsule(mut v, 11.0)
+    v.stack("reading", ui.Box { pad: ui.Insets { left: lx + (w - label_w) / 2.0, top: ly + side + 8.0 } }) { mut v =>
+        v.row("capsule", ui.Box { w: .Fixed { pt: label_w }, h: .Fixed { pt: TAG_H }, style, align: .Center, justify: .Center, gap: 7.0 }) { mut v =>
+            let chip = v.style(ui.Style { bg: .Some(ui.Color.from_rgb(color >> 8, 1.0)), corners: .Circle, border_w: 1.0, border: .Some(OVER.faint()) })
+            v.rect("chip", ui.Box { w: .Fixed { pt: 12.0 }, h: .Fixed { pt: 12.0 }, style: chip })
+            v.text("hex", hex, text_style(mut v, 12.0, OVER.text()))
+            v.text("gap", gap, text_style(mut v, 12.0, OVER.muted()))
         }
     }
 }
+
+priv const TAG_H: f32 = 26.0
 
 /// A styled box at `a` inside the surrounding stack.
 pub fn patch<M>(mut v: ui.View<M>, key: str, a: kliq_core.Area, style: ui.StyleId) {
@@ -294,30 +304,23 @@ pub fn patch<M>(mut v: ui.View<M>, key: str, a: kliq_core.Area, style: ui.StyleI
     }
 }
 
-priv fn tag_style<M>(mut v: ui.View<M>) -> ui.StyleId {
-    v.style(ui.Style {
-        bg: .Some(ui.Color.srgb(20, 20, 24, 0.92))
-        pad: ui.Insets.xy(8.0, 4.0)
-        radius: 6.0
-    })
-}
-
 priv fn tag<M>(mut v: ui.View<M>, text: str) {
-    let style = tag_style(mut v)
-    v.row("tag", ui.Box { w: .Hug, style }) { mut v => v.text("text", text, text_style(mut v, 12.0, TEXT)) }
+    let style = capsule(mut v, 11.0)
+    v.row("tag", ui.Box { w: .Hug, h: .Fixed { pt: TAG_H }, style, align: .Center }) { mut v => v.text("text", text, text_style(mut v, 12.0, OVER.text())) }
 }
 
 /// The pixel size of the drag, below it when there is room and inside it otherwise.
 priv fn size_tag<M>(mut v: ui.View<M>, a: kliq_core.Area, d: kliq_native.Display, text: str) {
-    let y = if a.bottom() + 34.0 < d.h { a.bottom() + 8.0 } else { a.bottom() - 32.0 }
-    let x = kliq_core.clamp_f(a.x, 4.0, d.w - 110.0)
-    v.stack("size", ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v =>
-        tag(mut v, text)
+    let y = if a.bottom() + 40.0 < d.h { a.bottom() + 10.0 } else { a.bottom() - TAG_H - 10.0 }
+    let x = kliq_core.clamp_f(a.x + a.w / 2.0 - SIZE_ROOM / 2.0, 0.0, d.w - SIZE_ROOM)
+    v.stack("size place", ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.col("middle", ui.Box { w: .Fixed { pt: SIZE_ROOM }, align: .Center }) { mut v => tag(mut v, text) }
     }
 }
 
+/// Wide enough for any size, so the capsule can be centred in it.
+priv const SIZE_ROOM: f32 = 160.0
+
 priv fn hint_tag<M>(mut v: ui.View<M>, d: kliq_native.Display, text: str) {
-    v.col("hint", ui.Box { align: .Center, pad: ui.Insets { top: d.h - 96.0 } }) { mut v =>
-        tag(mut v, text)
-    }
+    v.col("hint", ui.Box { align: .Center, pad: ui.Insets { top: d.h - 96.0 } }) { mut v => tag(mut v, text) }
 }
