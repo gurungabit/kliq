@@ -5,7 +5,7 @@
 namespace kliq
 
 @derive(Copy, Eq, Show)
-priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Shelf, Shelved, Timer, Timed, Bare, Read, Reading, Scroll, Scrolling, Record, Recording, Recorded, Done }
+priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Shelf, Shelved, Timer, Timed, Bare, Read, Reading, Scroll, Scrolling, Record, Recording, Recorded, Trimming, Trimmed, Again, Gif, Done }
 
 pub struct Check {
     pub dir: str
@@ -141,8 +141,17 @@ priv fn on_screen(d: kliq_native.Display, a: kliq_core.Area) -> kliq_core.Raster
     kliq_core.Raster.empty()
 }
 
+/// Says why saving a part failed and goes on without it.
+priv fn Check.trim_failed(mut c: Check, mut s: App) -> bool needs { kliq_native.Clips, kliq_native.Desktop, std.sys.Stdio } {
+    if s.trim.is_empty() || s.trim[0].problem.is_empty() { return false }
+    c.say("${c.step}", false, s.trim[0].problem)
+    s.jobs.push(.Trim { what: .Close })
+    c.go(.Done, 500)
+    true
+}
+
 /// One turn. Returns false when everything has run.
-pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr, kliq_native.Recorder, std.sys.Stdio, std.sys.Fs } {
+pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, kliq_native.Ocr, kliq_native.Recorder, std.sys.Stdio, std.sys.Fs } {
     let now = kliq_native.Desktop.now_ns()
     if now < c.after_ns { return true }
     let late = c.until_ns > 0 && now > c.until_ns
@@ -457,7 +466,47 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             let .Some(done) = s.saved else { return true }
             c.recorded += 1
             c.say("recording ${c.recorded}", done.ended.is_empty() && done.bytes > 1000 && done.seconds == 4 && c.paused_ns > 0, "${done.seconds} seconds and a pause, ${kliq_core.size_text(done.bytes)}, ${file_name(done.path)}")
+            if c.recorded == 1 && done.trim {
+                s.jobs.push(.Trim { what: .Finished })
+                c.go(.Trimming, 0)
+                return true
+            }
+            if c.recorded == 1 { std.sys.Stdio.eprintln("skip  trimming: not available here") }
             c.go(if c.recorded == 1 && c.record_display { .Record } else { .Done }, 1500)
+        }
+        .Trimming => {
+            // Until the large picture and the whole film strip are there.
+            if s.trim.is_empty() || !(s.trim[0].phase is .Ready) || s.trim[0].texture.is_none() || s.trim[0].stills.is_empty() { return true }
+            for one in s.trim[0].stills { if one.texture.is_none() { return true } }
+            let long = s.trim[0].info.ms
+            c.say("trim window", long > 3500 && long < 5000 && s.trim[0].info.sound == 1, "${long} ms, ${s.trim[0].info.w} by ${s.trim[0].info.h} pixels, ${s.trim[0].stills.len()} pictures in the strip")
+            let _ = c.own_window(s, "trim window on the screen", s.trim[0].size)
+            s.trim[0].part = kliq_core.Part { from: 1000, to: 3000, long }
+            s.saved = .None
+            s.jobs.push(.Trim { what: .Save { gif: false } })
+            c.go(.Trimmed, 0)
+        }
+        .Trimmed => {
+            if c.trim_failed(mut s) { return true }
+            let .Some(done) = s.saved else { return true }
+            c.say("save the part", done.path.ends_with(" trimmed.mp4"), "${file_name(done.path)}, ${kliq_core.size_text(done.bytes)}")
+            s.jobs.push(.Trim { what: .Finished })
+            c.go(.Again, 0)
+        }
+        .Again => {
+            if s.trim.is_empty() || !(s.trim[0].phase is .Ready) { return true }
+            let long = s.trim[0].info.ms
+            c.say("length of the part", long >= 1980 && long <= 2020, "${long} ms of the 2000 asked for")
+            s.saved = .None
+            s.jobs.push(.Trim { what: .Save { gif: true } })
+            c.go(.Gif, 0)
+        }
+        .Gif => {
+            if c.trim_failed(mut s) { return true }
+            let .Some(done) = s.saved else { return true }
+            c.say("save as GIF", done.path.ends_with(".gif") && done.bytes > 100, "${file_name(done.path)}, ${kliq_core.size_text(done.bytes)}")
+            s.saved = .None
+            c.go(if c.record_display { .Record } else { .Done }, 1500)
         }
         .Done => {
             let back = if c.had_settings { try std.sys.Fs.write_atomic(settings_path(), c.settings_text) } else { try std.sys.Fs.remove(settings_path()) }

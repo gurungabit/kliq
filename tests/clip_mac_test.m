@@ -23,6 +23,13 @@ void kliq_mac_push(uint32_t kind, uint32_t id, uint64_t t_ns) {
     else { printf("FAIL: an event was lost\n"); g_failed++; }
     pthread_mutex_unlock(&g_mu);
 }
+void kliq_mac_forget(uint32_t kind) {
+    pthread_mutex_lock(&g_mu);
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < g_count; i++) if (g_events[(g_head + i) % 64].kind != kind) g_events[(g_head + kept++) % 64] = g_events[(g_head + i) % 64];
+    g_count = kept;
+    pthread_mutex_unlock(&g_mu);
+}
 uint32_t kliq_next_event(KliqEvent *out) {
     pthread_mutex_lock(&g_mu);
     bool got = g_count > 0;

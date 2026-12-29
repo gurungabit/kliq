@@ -580,6 +580,21 @@ test "a recording that starts or ends does nothing to the trim window" {
     }
 }
 
+test "a new recording clears away what a crash left, but not the file being saved" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let left = "/rec/.Kliq 2026-01-01 at 09.00.00 trimmed.mp4.part"
+        for saving in [true, false] {
+            let s = opened()
+            if saving { act(mut s, .Save { gif: true }) }
+            put_file(left, 100)
+            s.recording = [Recording.new(s.displays[0], .Display, kliq_core.PxRect { x: 0, y: 0, w: 100, h: 100 }, 1)]
+            start_recording(mut s)
+            assert s.recording[0].phase is .Starting
+            assert ((try std.sys.Fs.lstat(left)) is .Ok(_)) == saving
+        }
+    }
+}
+
 test "Kliq ends a running save before it quits" {
     provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Fixed, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
         let s = opened()

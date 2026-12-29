@@ -5,6 +5,8 @@
 
 // Queues an event from any thread and makes kliq_wake_fd readable.
 void kliq_mac_push(uint32_t kind, uint32_t id, uint64_t t_ns);
+// Takes the events of one kind that nobody has seen yet out of the queue.
+void kliq_mac_forget(uint32_t kind);
 // Copies `s` as UTF-8 into `out` when it fits and returns its full length.
 size_t kliq_mac_copy_text(NSString *s, uint8_t *out, size_t cap);
 NSString *kliq_mac_text(const uint8_t *bytes, size_t len);

@@ -348,7 +348,8 @@ pub fn start_recording(mut s: App) needs { ui.WindowHost, kliq_native.Capture, k
     if s.recording.is_empty() || !(s.recording[0].phase is .Ready) { return }
     let path = new_path(s, "mp4")
     let folder = save_folder(s)
-    clean_up(folder)
+    // The unfinished file of a save that runs has such a name too.
+    if s.trim.is_empty() || !s.trim[0].is_saving() { clean_up(folder) }
     let problem = if (try std.sys.Fs.make_dir_all(folder)) is .Err(_) {
         "The save folder could not be opened"
     } else if kliq_native.Recorder.free_space(folder) < kliq_core.ROOM_TO_RECORD {

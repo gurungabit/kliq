@@ -26,6 +26,17 @@ void kliq_mac_push(uint32_t kind, uint32_t id, uint64_t t_ns) {
     if (g_pipe[1] >= 0) (void)!write(g_pipe[1], "k", 1);
 }
 
+void kliq_mac_forget(uint32_t kind) {
+    pthread_mutex_lock(&g_mu);
+    uint32_t kept = 0;
+    for (uint32_t i = 0; i < g_count; i++) {
+        KliqEvent e = g_queue[(g_head + i) % QUEUE_CAP];
+        if (e.kind != kind) g_queue[(g_head + kept++) % QUEUE_CAP] = e;
+    }
+    g_count = kept;
+    pthread_mutex_unlock(&g_mu);
+}
+
 uint32_t kliq_next_event(KliqEvent *out) {
     pthread_mutex_lock(&g_mu);
     bool got = g_count > 0 && out;

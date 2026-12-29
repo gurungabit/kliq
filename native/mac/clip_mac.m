@@ -782,15 +782,6 @@ static NSString *part_name(NSString *path) {
     return [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:[NSString stringWithFormat:@".%@.part", name]];
 }
 
-// Takes the events of the earlier recording out of the queue; the others stay, in their order.
-static void forget_events(void) {
-    KliqEvent kept[64], e;
-    size_t n = 0;
-    while (n < 64 && kliq_next_event(&e))
-        if (e.kind != KLIQ_EVENT_CLIP) kept[n++] = e;
-    for (size_t i = 0; i < n; i++) kliq_mac_push(kept[i].kind, kept[i].id, kept[i].t_ns);
-}
-
 static void replace_file(KliqClipFile *file) {
     os_unfair_lock_lock(&g_lock);
     KliqClipFile *old = g_file;
@@ -799,7 +790,7 @@ static void replace_file(KliqClipFile *file) {
     g_file = file;
     os_unfair_lock_unlock(&g_lock);
     if (!old && !file) return;
-    forget_events();
+    kliq_mac_forget(KLIQ_EVENT_CLIP);
     // Letting go of it may take a moment.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ (void)old; });
 }
