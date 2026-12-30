@@ -13,6 +13,7 @@ pub struct Note {
     pub scale: f32
     pub crop: PxRect
     pub marks: Vec<Mark> = []
+    pub backdrop: Option<Backdrop> = .None
 }
 
 /// Reads a note; `None` when it is damaged.
@@ -65,7 +66,7 @@ pub fn Raster.thumbnail(r: Raster, at: PxRect, w: u64, h: u64) -> Raster {
 }
 
 /// How much of a pixel lies inside a rectangle with corners of radius `round`.
-priv fn corner(x: u64, w: u64, y: u64, h: u64, round: f32) -> f32 {
+fn corner(x: u64, w: u64, y: u64, h: u64, round: f32) -> f32 {
     let dx = round - (std.num.min(x, w - 1 - x).to_f32() + 0.5)
     let dy = round - (std.num.min(y, h - 1 - y).to_f32() + 0.5)
     if dx <= 0.0 || dy <= 0.0 { return 1.0 }
