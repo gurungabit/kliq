@@ -1,0 +1,135 @@
+namespace kliq
+
+priv fn app_with_one() -> App {
+    let s = App { displays: [SCREEN], settings: kliq_core.Settings.defaults(true) }
+    s.editors.push(Editor.new(1, kliq_core.test_card(800, 400), SCREEN))
+    s.editors[0].update(.Room { size: ui.Size { w: 448.0, h: 248.0 + DOCK_SPACE } })
+    s
+}
+
+priv fn ask(mut s: App, m: BackdropMsg) {
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    update(mut s, .Edit { id: 1, m: .Backdrop { m } }, mut cmds)
+}
+
+test "a background is picked, tuned and taken off, each in one undo step" {
+    let s = app_with_one()
+    ask(mut s, .Panel)
+    assert s.editors[0].backing_open && s.editors[0].doc.backdrop is .None && !s.editors[0].doc.can_undo()
+    ask(mut s, .Pick { fill: 2 })
+    assert s.editors[0].doc.backdrop == .Some(kliq_core.Backdrop { fill: 2 })
+    let zoom = s.editors[0].zoom
+    assert zoom < 0.5
+    for to in [0.5f32, 0.7, 0.9, 7.0] { ask(mut s, .Slide { a: .Room, to }) }
+    assert s.editors[0].doc.backdrop == .Some(kliq_core.Backdrop { fill: 2 }) && s.editors[0].zoom < zoom
+    ask(mut s, .LetGo)
+    assert s.editors[0].doc.backdrop == .Some(kliq_core.Backdrop { fill: 2, room: 100 })
+    s.editors[0].update(.Undo)
+    assert s.editors[0].doc.backdrop == .Some(kliq_core.Backdrop { fill: 2 }) && s.editors[0].zoom == zoom
+    ask(mut s, .None)
+    assert s.editors[0].doc.backdrop is .None && s.editors[0].zoom == 0.5
+}
+
+test "the last background is remembered and offered, and new captures start without one" {
+    let s = app_with_one()
+    ask(mut s, .Panel)
+    assert s.jobs.is_empty()
+    ask(mut s, .Pick { fill: 6 })
+    ask(mut s, .Slide { a: .Shadow, to: 0.1 })
+    ask(mut s, .LetGo)
+    assert s.settings.backdrop == kliq_core.Backdrop { fill: 6, shadow: 10 } && s.jobs.len() == 2 && s.jobs[1] is .SaveSettings
+    ask(mut s, .None)
+    assert s.settings.backdrop.shadow == 10
+    s.editors[0] = Editor.new(1, kliq_core.test_card(90, 90), SCREEN)
+    assert s.editors[0].doc.backdrop is .None
+    ask(mut s, .Panel)
+    ask(mut s, .Pick { fill: 1 })
+    assert s.editors[0].doc.backdrop == .Some(kliq_core.Backdrop { fill: 1, shadow: 10 })
+}
+
+test "marks land where they are drawn on a picture with a background, and Escape closes the panel first" {
+    let s = app_with_one()
+    ask(mut s, .Panel)
+    ask(mut s, .Pick { fill: 0 })
+    s.editors[0].update(.Escape)
+    assert !s.editors[0].backing_open
+    let e = Editor.new(1, kliq_core.test_card(800, 400), SCREEN)
+    e.update(.Room { size: ui.Size { w: 448.0, h: 248.0 + DOCK_SPACE } })
+    e.doc.put_on(.Some(kliq_core.Backdrop {}))
+    e.fit()
+    let p = e.placing().at(kliq_core.Pos.new(100.0, 100.0))
+    let q = e.placing().at(kliq_core.Pos.new(300.0, 200.0))
+    e.update(.Tool { t: .Blur })
+    e.update(.Press { p: kliq_core.Pos.new(p.x, p.y), pan: false })
+    e.update(.Release { p: kliq_core.Pos.new(q.x, q.y) })
+    assert e.doc.marks.len() == 1 && e.doc.marks[0].shape is .Blur { at } && at == kliq_core.PxRect { x: 100, y: 100, w: 200, h: 100 }
+    // Cropping looks at the bare picture.
+    e.update(.Tool { t: .Crop })
+    assert e.backdrop() is .None && e.zoom == 0.5
+    e.update(.Escape)
+    assert e.backdrop() is .Some(_)
+}
+
+@target(os: "macos")
+test "a saved picture has its background, marks and exact pixels, and text is read without it" {
+    provide { ui.WindowHost } {
+        let doc = kliq_core.Document.new(kliq_core.test_card(1200, 700))
+        doc.crop_to(kliq_core.PxRect { x: 101, y: 51, w: 1000, h: 600 })
+        doc.add(kliq_core.Mark { shape: .Line { from: kliq_core.Pos.new(200.0, 300.0), to: kliq_core.Pos.new(400.0, 300.0) }, color: 0x00ff00, width: 10.0 })
+        let page = flatten_page(doc)?
+        assert page == flatten(doc)?
+        let b = kliq_core.Backdrop { fill: 1 }
+        doc.put_on(.Some(b))
+        let got = flatten(doc)?
+        let m = b.margin(1000, 600)
+        assert got.w == 1000 + m * 2 && got.h == 600 + m * 2 && flatten_page(doc)? == page
+        let inner = kliq_core.PxRect { x: 0, y: 30, w: 1000, h: 540 }
+        assert got.crop(kliq_core.PxRect { x: m, y: m + 30, w: 1000, h: 540 }) == page.crop(inner)
+        assert got.at(m + 200, m + 249) == 0x00ff00ff
+    }
+}
+
+@target(os: "macos")
+test "a scrolling capture past the renderer's limit gets its background" {
+    provide { ui.WindowHost } {
+        let doc = kliq_core.Document.new(kliq_core.test_card(200, 17000))
+        doc.add(kliq_core.Mark { shape: .Box { at: kliq_core.Area { x: 50.0, y: 16500.0, w: 80.0, h: 60.0 } }, color: 0xff3b30, width: 4.0 })
+        let b = kliq_core.Backdrop {}
+        doc.put_on(.Some(b))
+        let got = flatten(doc)?
+        let m = b.margin(200, 17000)
+        assert got.h == 17000 + m * 2 && got.at(m + 50, m + 16530) == 0xff3b30ff
+        for y in [100u64, 8191, 8192, 16384] { assert got.at(m + 5, m + y) == doc.image.at(5, y) }
+    }
+}
+
+@target(os: "macos")
+test "the editor shows the picture as it is saved" {
+    provide { ui.WindowHost } {
+        // At real size every point of the window is two pixels of the picture.
+        let doc = kliq_core.Raster.filled(1000, 600, 0xfafafaff)
+        let e = Editor.new(1, move doc, SCREEN)
+        e.doc.put_on(.Some(kliq_core.Backdrop { fill: 5, round: 100, shadow: 100 }))
+        let size = ui.Size { w: 700.0, h: 560.0 }
+        e.update(.Room { size: stage_of(size) })
+        assert e.zoom == 0.5
+        let s = App { displays: [SCREEN], settings: kliq_core.Settings.defaults(true) }
+        let saved = flatten(e.doc)?
+        let page = e.placing().area(e.page())
+        s.editors.push(move e)
+        let shown = picture_of(mut s, .Editor { id: 1 }, size)?
+        let left = (page.x * 2.0 + 0.5).to_u64()
+        let top = ((page.y + BAR) * 2.0 + 0.5).to_u64()
+        let part = shown.crop(kliq_core.PxRect { x: left, y: top, w: saved.w, h: saved.h })
+        // The renderer mixes the edge of a round corner in linear light, so only those few pixels
+        // may differ.
+        let edges: u64 = 0
+        for i in 0..part.rgba.len() {
+            let (a, b) = (part.rgba[i], saved.rgba[i])
+            let far = if a > b { a - b } else { b - a }
+            assert far <= 60
+            if far > 3 { edges += 1 }
+        }
+        assert part.w == saved.w && part.h == saved.h && edges < 1500
+    }
+}

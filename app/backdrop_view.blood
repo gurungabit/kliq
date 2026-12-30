@@ -1,0 +1,233 @@
+/// The background under a picture in the editor: its panel, its sliders and its textures.
+namespace kliq
+
+/// The three amounts of a background.
+@derive(Copy, Eq, Show)
+pub enum Amount { Room, Round, Shadow }
+
+pub const AMOUNTS: [Amount; 3] = [.Room, .Round, .Shadow]
+
+priv fn Amount.title(a: Amount) -> str {
+    match a {
+        .Room => "Padding"
+        .Round => "Corners"
+        .Shadow => "Shadow"
+    }
+}
+
+priv fn Amount.of(a: Amount, b: kliq_core.Backdrop) -> u32 {
+    match a {
+        .Room => b.room
+        .Round => b.round
+        .Shadow => b.shadow
+    }
+}
+
+priv fn Amount.put(a: Amount, b: kliq_core.Backdrop, n: u32) -> kliq_core.Backdrop {
+    match a {
+        .Room => kliq_core.Backdrop { room: n, ..b }
+        .Round => kliq_core.Backdrop { round: n, ..b }
+        .Shadow => kliq_core.Backdrop { shadow: n, ..b }
+    }
+}
+
+@derive(Copy)
+pub enum BackdropMsg {
+    /// Opens or closes the panel.
+    Panel
+    None
+    Pick { fill: u32 }
+    /// A slider at a share of its way, until it is let go.
+    Slide { a: Amount, to: f32 }
+    LetGo
+}
+
+/// The textures that show a background, and what they were made for.
+pub struct Backing {
+    pub of: Option<(kliq_core.Backdrop, u64, u64)> = .None
+    pub sheet: ui.ImageId = ui.ImageId.none()
+    pub corners: Vec<ui.ImageId> = []
+}
+
+/// The background as it shows now, also while a slider moves. Cropping takes it away for a moment.
+pub fn Editor.backdrop(e: Editor) -> Option<kliq_core.Backdrop> {
+    if e.cropping is .Some(_) { return .None }
+    if e.trial is .Some(b) { .Some(b) } else { e.doc.backdrop }
+}
+
+/// Everything there is to see, in image pixels: the crop with its background around it, or the
+/// whole picture while it is cropped.
+pub fn Editor.page(e: Editor) -> kliq_core.Area {
+    if e.cropping is .Some(_) { return kliq_core.Area.of_px(e.doc.image.bounds()) }
+    let c = kliq_core.Area.of_px(e.doc.crop)
+    if e.backdrop() is .Some(b) { c.grown(b.margin(e.doc.crop.w, e.doc.crop.h).to_f32()) } else { c }
+}
+
+pub fn Editor.backdrop_update(mut e: Editor, m: BackdropMsg) {
+    match m {
+        .Panel => {
+            e.backing_open = !e.backing_open
+            e.styling = false
+            if e.backing_open { e.settle() }
+            return
+        }
+        .None => e.doc.put_on(.None)
+        .Pick { fill } => {
+            let b = e.doc.backdrop ?? e.offer
+            e.doc.put_on(.Some(kliq_core.Backdrop { fill, ..b }))
+        }
+        .Slide { a, to } => {
+            let b = e.trial ?? e.doc.backdrop ?? e.offer
+            e.trial = .Some(a.put(b, (kliq_core.clamp_f(to, 0.0, 1.0) * 100.0 + 0.5).to_u32()))
+        }
+        .LetGo => {
+            // The whole slide is one step to undo.
+            if e.trial is .Some(b) { e.doc.put_on(.Some(b)) }
+            e.trial = .None
+        }
+    }
+    if e.doc.backdrop is .Some(b) { e.offer = b }
+    if e.fitted { e.fit() } else { e.keep_in_view() }
+}
+
+/// The background is soft, so a small picture of it is enough on the screen.
+priv const SHEET: u64 = 640
+
+/// Makes the textures again when the background or the crop changed. Returns whether it did.
+pub fn sync_backing(mut e: Editor, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+    let want: Option<(kliq_core.Backdrop, u64, u64)> = if e.backdrop() is .Some(b) { .Some((b, e.doc.crop.w, e.doc.crop.h)) } else { .None }
+    // While it is cropped the old ones wait: most crops end where they began.
+    if want == e.backing.of || e.cropping is .Some(_) { return false }
+    if !e.backing.sheet.is_none() { w.release_image(e.backing.sheet) }
+    for id in e.backing.corners { w.release_image(id) }
+    e.backing = Backing { of: want }
+    let .Some((b, pw, ph)) = want else { return true }
+    let sheet = b.sheet(pw, ph, SHEET)
+    e.backing.sheet = w.upload_image(sheet.rgba, sheet.w, sheet.h)
+    for r in b.corners(pw, ph) { e.backing.corners.push(w.upload_image(r.rgba, r.w, r.h)) }
+    true
+}
+
+/// The background, under the picture. `seen` is the part of the page that is on the stage.
+pub fn draw_backing(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
+    if e.backdrop() is .None || e.backing.sheet.is_none() { return }
+    let page = e.placing().area(e.page())
+    let seen = page.clipped(kliq_core.Area { x: 0.0, y: 0.0, w: e.room.w, h: e.room.h })
+    if seen.w <= 0.0 || seen.h <= 0.0 { return }
+    page_shadow(mut v, look, seen)
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("backdrop", ui.Box { pad: ui.Insets { left: seen.x, top: seen.y } }) { mut v =>
+        v.stack("sheet", ui.Box { w: .Fixed { pt: seen.w }, h: .Fixed { pt: seen.h }, style: clip }) { mut v =>
+            v.row("place", ui.Box { w: .Fixed { pt: page.right() - seen.x }, h: .Fixed { pt: page.bottom() - seen.y }, align: .End, justify: .End }) { mut v =>
+                v.image("image", ui.Size { w: page.w, h: page.h }, e.backing.sheet)
+            }
+        }
+    }
+}
+
+/// Told apart from the picture's own tiles, of which there are never this many.
+priv const CORNER_KEY: u64 = 1000
+
+/// The background over the picture's corners, which makes them round. `g` places image pixels on
+/// the part of the picture that shows.
+pub fn draw_corners(e: Editor, mut v: ui.View<EditMsg>, g: Placing) {
+    let .Some(b) = e.backdrop() else { return }
+    if e.backing.corners.len() != 4 { return }
+    let c = e.doc.crop
+    let side = std.num.min(std.f32.ceil(b.radius(c.w, c.h)).to_u64(), std.num.min(c.w, c.h))
+    for i in 0..4u64 {
+        let at = kliq_core.PxRect { x: if i % 2 == 0 { c.x } else { c.x + c.w - side }, y: if i < 2 { c.y } else { c.y + c.h - side }, w: side, h: side }
+        draw_tile(mut v, CORNER_KEY + i, Tile { at, id: e.backing.corners[i] }, g)
+    }
+}
+
+/// Six across: none first, then every background.
+priv const ACROSS: u64 = 6
+priv const CHIP: f32 = 30.0
+priv const CHIP_GAP: f32 = 8.0
+priv const PANEL_PAD: f32 = 14.0
+priv const PANEL_W: f32 = 6.0 * CHIP + 5.0 * CHIP_GAP + PANEL_PAD * 2.0
+priv const PANEL_H: f32 = CHIP * 2.0 + CHIP_GAP + 14.0 + 3.0 * 28.0 + PANEL_PAD * 2.0 - 4.0
+
+/// The panel under its button in the title bar.
+pub fn draw_backdrops(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
+    let left = kliq_core.max_f(e.room.w - PANEL_W - bar_end(), 0.0)
+    let style = v.style(ui.Style {
+        bg: .Some(look.card())
+        radius: 14.0
+        border_w: 0.5
+        border: .Some(look.hairline())
+        shadow_blur: 24.0
+        shadow_dy: 8.0
+        shadow_alpha: if look.dark { 0.5 } else { 0.18 }
+        pad: ui.Insets.xy(PANEL_PAD, PANEL_PAD)
+    })
+    v.stack("backdrops", ui.Box { pad: ui.Insets { left, top: 2.0 } }) { mut v =>
+        v.col("panel", ui.Box { w: .Fixed { pt: PANEL_W }, h: .Fixed { pt: PANEL_H }, style }) { mut v =>
+            let now = e.backdrop()
+            for row in 0..2u64 {
+                v.row("row ${row}", ui.Box { h: .Fixed { pt: CHIP }, gap: CHIP_GAP }) { mut v =>
+                    for i in row * ACROSS..(row + 1) * ACROSS {
+                        if i == 0 { chip(mut v, look, 0, "No background", now is .None, .None) } else { chip(mut v, look, i, kliq_core.FILLS[i - 1].name, now is .Some(b) && b.fill.to_u64() == i - 1, .Pick { fill: (i - 1).to_u32() }) }
+                    }
+                }
+                v.spacer("gap ${row}", .Fill, .Fixed { pt: if row == 0 { CHIP_GAP } else { 10.0 } })
+            }
+            for a in AMOUNTS { slider(mut v, look, a, a.of(now ?? e.offer), now is .Some(_)) }
+        }
+        v.on_input_masked(ui.InputMask.empty().with(.Down)) { move ev => if ev.kind is .Down { .. } { .Take } else { .Pass } }
+    }
+}
+
+/// A rounded square with the background itself, or a slash for none.
+priv fn chip(mut v: ui.View<EditMsg>, look: Look, i: u64, name: str, on: bool, m: BackdropMsg) {
+    let side: ui.Sizing = .Fixed { pt: CHIP }
+    v.stack_at("chip", i, ui.Box { w: side, h: side }) { mut v =>
+        let size = ui.Size { w: CHIP, h: CHIP }
+        v.stack("paint", ui.Box { h: .Fill }) { mut v =>
+            if on { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(-2.5, -2.5, CHIP + 5.0, CHIP + 5.0), fill: ui.Color.clear(), radius: 10.5, border_w: 2.0, border_color: look.accent() }) }
+        }
+        let (from, to) = if i == 0 { (look.fill(), look.fill()) } else { (ui.Color.from_rgb(kliq_core.FILLS[i - 1].from, 1.0), ui.Color.from_rgb(kliq_core.FILLS[i - 1].to, 1.0)) }
+        let fill = v.style(ui.Style { bg: .Some(from), gradient: .Some(ui.Gradient { from, to, vertical: true }), radius: 8.0 })
+        v.rect("fill", ui.Box { w: side, h: side, style: fill })
+        let rim = v.style(ui.Style { radius: 8.0, border_w: 0.5, border: .Some(look.track()) })
+        v.rect("rim", ui.Box { w: side, h: side, style: rim })
+        if i == 0 {
+            v.canvas_static("none", size) { mut c => c.line(ui.canvas.Pt.new(8.0, CHIP - 8.0), ui.canvas.Pt.new(CHIP - 8.0, 8.0), ui.canvas.StrokeStyle { width: 1.5, ink: look.muted() }) }
+        }
+    }
+    v.describe_label(name)
+    v.describe_radio(on)
+    v.on_click(.Backdrop { m })
+}
+
+priv const KNOB: f32 = 16.0
+priv const TITLE_W: f32 = 62.0
+priv const TRACK_W: f32 = PANEL_W - PANEL_PAD * 2.0 - TITLE_W
+
+/// One amount: its name and a slider, faint while there is no background.
+priv fn slider(mut v: ui.View<EditMsg>, look: Look, a: Amount, n: u32, on: bool) {
+    v.row(a.title(), ui.Box { h: .Fixed { pt: 28.0 }, align: .Center }) { mut v =>
+        v.text_box("title", a.title(), .Fixed { pt: TITLE_W }, .Hug, text_style(mut v, 12.0, if on { look.text() } else { look.muted() }))
+        v.stack("track", ui.Box { w: .Fixed { pt: TRACK_W }, h: .Fixed { pt: 28.0 } }) { mut v =>
+            let way = TRACK_W - KNOB
+            let x = way * n.to_f32() / 100.0
+            v.stack("paint", ui.Box { h: .Fill }) { mut v =>
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 12.0, TRACK_W, 4.0), fill: look.fill(), radius: 2.0 })
+                if on { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(0.0, 12.0, x + KNOB / 2.0, 4.0), fill: look.accent(), radius: 2.0 }) }
+            }
+            let knob = v.style(ui.Style { corners: .Circle, bg: .Some(ui.Color.srgb(255, 255, 255, if on || !look.dark { 1.0 } else { 0.55 })), border_w: 0.5, border: .Some(ui.Color.srgb(0, 0, 0, 0.12)), shadow_blur: 3.0, shadow_dy: 1.0, shadow_alpha: 0.25 })
+            v.stack("place", ui.Box { pad: ui.Insets { left: x, top: 6.0 } }) { mut v => v.rect("knob", ui.Box { w: .Fixed { pt: KNOB }, h: .Fixed { pt: KNOB }, style: knob }) }
+            v.describe_label("${a.title()}, ${n} percent")
+            v.on_input_masked(ui.InputMask.empty().with(.Down).with(.Move).with(.Up).with(.Cancel)) { move ev =>
+                let to = (ev.x - KNOB / 2.0) / way
+                match ev.kind {
+                    .Down { button, .. } => if button is .Left { .Send(.Backdrop { m: .Slide { a, to } }) } else { .Take }
+                    .Move => .Send(.Backdrop { m: .Slide { a, to } })
+                    .Up { .. } | .Cancel => .Send(.Backdrop { m: .LetGo })
+                    _ => .Pass
+                }
+            }
+        }
+    }
+}

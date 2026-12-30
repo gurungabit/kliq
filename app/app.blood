@@ -414,7 +414,13 @@ priv fn update_editor(mut s: App, id: u32, move m: EditMsg, mut cmds: ui.Cmds<Ms
         if m is .Pull { p } && s.editors[i].pulls(p) { s.jobs.push(.Output { id, what: .Drag }) }
         if m is .LetGo && s.editors[i].grip is .Some(_) { s.jobs.push(.ExplainDrag) }
         let was_typing = s.editors[i].entry.open
+        if m is .Backdrop { m: .Panel } { s.editors[i].offer = s.settings.backdrop }
+        let looks = m is .Backdrop { .. }
         s.editors[i].update(move m)
+        if looks && s.editors[i].doc.backdrop is .Some(b) && b != s.settings.backdrop {
+            s.settings.backdrop = b
+            s.jobs.push(.SaveSettings)
+        }
         if s.editors[i].entry.open && !was_typing { cmds.focus(entry_id()) }
         if s.editors[i].closing { s.leave(i) }
         return

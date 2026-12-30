@@ -5,7 +5,7 @@ namespace kliq
 pub const BAR: f32 = 52.0
 
 /// Smallest editor window that shows every tool.
-pub const EDITOR_MIN: ui.Size = ui.Size { w: 540.0, h: 360.0 }
+pub const EDITOR_MIN: ui.Size = ui.Size { w: 560.0, h: 360.0 }
 
 /// The stage left under the title bar in a window of `size`.
 pub fn stage_of(size: ui.Size) -> ui.Size { ui.Size { w: size.w, h: kliq_core.max_f(size.h - BAR, 1.0) } }
@@ -21,10 +21,20 @@ pub fn draw_editor(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
             let stage = v.style(ui.Style { clip_children: true })
             v.stack("stage", ui.Box { w: .Fixed { pt: e.room.w }, h: .Fixed { pt: e.room.h }, style: stage }) { mut v =>
                 draw_stage(e, look, mut v)
+                if e.cropping is .Some(c) { draw_crop_frame(e, c, mut v) }
                 if e.entry.open { draw_entry(e, mut v) }
             }
             v.on_input_masked(ui.InputMask.empty().with(.Down).with(.Move).with(.Up).with(.Cancel).with(.Wheel)) { move ev =>
                 let p = kliq_core.Pos.new(ev.x, ev.y)
+                // Anything but the left button still moves the view.
+                if e.cropping is .Some(c) && e.gesture is .None {
+                    match ev.kind {
+                        .Down { button, .. } => if button is .Left { return .Send(.Crop { m: .Press { p } }) }
+                        .Move => return if c.grip is .None { .Pass } else { .Send(.Crop { m: .Point { p, keep: ev.mods.shift } }) }
+                        .Up { .. } | .Cancel => return .Send(.Crop { m: .LetGo })
+                        _ => {}
+                    }
+                }
                 match ev.kind {
                     .Down { button, .. } => .Send(.Press { p, pan: !(button is .Left) })
                     .Move => if e.gesture is .None { .Pass } else { .Send(.Point { p }) }
@@ -37,9 +47,14 @@ pub fn draw_editor(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
                     _ => .Pass
                 }
             }
-            dock(e, look, mut v)
-            handle(e, look, mut v)
-            if e.styling { styles(e, look, mut v) }
+            if e.cropping is .Some(_) {
+                crop_bar(e, look, mut v)
+            } else {
+                dock(e, look, mut v)
+                handle(e, look, mut v)
+                if e.styling { styles(e, look, mut v) }
+                if e.backing_open { draw_backdrops(e, look, mut v) }
+            }
         }
     }
     shortcuts(e, mut v)
@@ -57,7 +72,7 @@ priv fn shortcuts(e: Editor, mut v: ui.View<EditMsg>) {
         for t in TOOLS { v.key(letter(t.letter()), ui.Mods {}, .Tool { t }) }
         v.key(.Backspace, ui.Mods {}, .Delete)
         v.key(.Delete, ui.Mods {}, .Delete)
-        v.key(.Enter, ui.Mods {}, .Do { what: .Copy })
+        v.key(.Enter, ui.Mods {}, if e.cropping is .Some(_) { .Crop { m: .Done } } else { .Do { what: .Copy } })
     }
     v.key(letter("z"), cmd, .Undo)
     v.key(letter("z"), cmd_shift, .Redo)
@@ -82,7 +97,7 @@ priv fn shortcuts(e: Editor, mut v: ui.View<EditMsg>) {
 priv fn bar_inset() -> f32 { if is_mac() { 92.0 } else { 14.0 } }
 
 /// The same on Windows, where three buttons of 46 points each are on the right.
-priv fn bar_end() -> f32 { if is_windows() { 150.0 } else { 12.0 } }
+fn bar_end() -> f32 { if is_windows() { 150.0 } else { 12.0 } }
 
 priv fn title_bar(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
     let style = v.style(ui.Style { pad: ui.Insets { left: bar_inset(), right: bar_end() } })
@@ -98,6 +113,7 @@ priv fn title_bar(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
         } else {
             icon_button(mut v, look, "hide", "Hide private details", "eye.slash", .Idle, { mut c, st => paint_hide(mut c, st) }, .Do { what: .Hide })
         }
+        icon_button(mut v, look, "backdrop", "Background", "inset.filled.rectangle", if e.backing_open || e.backdrop() is .Some(_) { .On } else { .Idle }, { mut c, st => paint_backdrop(mut c, st) }, .Backdrop { m: .Panel })
         icon_button(mut v, look, "read", "Copy text", "text.viewfinder", .Idle, { mut c, st => paint_read(mut c, st) }, .Do { what: .Text })
         icon_button(mut v, look, "pin", "Pin to screen", "pin", .Idle, { mut c, st => paint_pin(mut c, st) }, .Do { what: .Pin })
         icon_button(mut v, look, "save", "Save", "square.and.arrow.down", .Idle, { mut c, st => paint_save(mut c, st) }, .Do { what: .Save })
@@ -118,7 +134,7 @@ priv const HANDLE_GAP: f32 = 8.0
 
 /// A floating palette of `w` by `h` with its top left corner at `x`, `y` on the stage.
 @inline
-priv fn palette(mut v: ui.View<EditMsg>, look: Look, key: str, x: f32, y: f32, w: f32, h: f32, body: |mut ui.View<EditMsg>| -> ()) {
+fn palette(mut v: ui.View<EditMsg>, look: Look, key: str, x: f32, y: f32, w: f32, h: f32, body: |mut ui.View<EditMsg>| -> ()) {
     let style = v.style(ui.Style {
         bg: .Some(look.card())
         corners: .Capsule
@@ -139,7 +155,7 @@ priv fn palette(mut v: ui.View<EditMsg>, look: Look, key: str, x: f32, y: f32, w
 /// The tools and the drag handle are centred together.
 priv fn dock_x(e: Editor) -> f32 { (e.room.w - DOCK_W - HANDLE_GAP - HANDLE_W) / 2.0 }
 
-priv fn dock_y(e: Editor) -> f32 { e.room.h - DOCK_H - DOCK_FLOAT }
+fn dock_y(e: Editor) -> f32 { e.room.h - DOCK_H - DOCK_FLOAT }
 
 priv fn dock(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
     let x = dock_x(e)
@@ -182,7 +198,7 @@ priv fn handle(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
 }
 
 /// A name and its key in a window `room` wide, centred above `x`.
-priv fn tip<M>(mut v: ui.View<M>, x: f32, y: f32, room: f32, name: str, key: str) {
+fn tip<M>(mut v: ui.View<M>, x: f32, y: f32, room: f32, name: str, key: str) {
     let w = name.len().to_f32() * 7.0 + (if key.is_empty() { 22.0 } else { 44.0 })
     let left = kliq_core.max_f(kliq_core.min_f(x - w / 2.0, room - w - 6.0), 0.0)
     let style = capsule(mut v, 11.0)
@@ -250,14 +266,15 @@ priv fn weight_dot(mut v: ui.View<EditMsg>, look: Look, w: u64, on: bool) {
 /// The picture and its marks, clipped to the crop.
 priv fn draw_stage(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
     let whole = e.placing()
-    let page = whole.area(kliq_core.Area.of_px(e.doc.crop))
+    draw_backing(e, look, mut v)
+    // While it is cropped, what goes shows too.
+    let page = whole.area(kliq_core.Area.of_px(if e.cropping is .Some(_) { e.doc.image.bounds() } else { e.doc.crop }))
     let seen = page.clipped(kliq_core.Area { x: 0.0, y: 0.0, w: e.room.w, h: e.room.h })
     if seen.w <= 0.0 || seen.h <= 0.0 { return }
     let g = Placing { zoom: whole.zoom, x: whole.x - seen.x, y: whole.y - seen.y }
     let size = ui.Size { w: seen.w, h: seen.h }
     let clip = v.style(ui.Style { clip_children: true })
-    let shadow = v.style(ui.Style { bg: .Some(look.page()), shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: if look.dark { 0.5 } else { 0.18 } })
-    patch(mut v, "shadow", seen, shadow)
+    if e.backdrop() is .None { page_shadow(mut v, look, seen) }
     v.stack("place", ui.Box { pad: ui.Insets { left: seen.x, top: seen.y } }) { mut v =>
         v.stack("page", ui.Box { w: .Fixed { pt: seen.w }, h: .Fixed { pt: seen.h }, style: clip }) { mut v =>
             for i in 0..e.tiles.len() { draw_tile(mut v, i, e.tiles[i], g) }
@@ -269,14 +286,20 @@ priv fn draw_stage(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
                 if m.shape is .Spotlight { .. } { crop_preview(mut v, g.area(m.bounds()), size) } else if m.is_effect() { effect_preview(mut v, m, g) } else { draw_mark(mut v, "draft", m, g, size) }
             }
             if moving is .None && e.selected is .Some(i) { outline(mut v, "selection", g.area(e.doc.marks[i].bounds().grown(4.0 / e.zoom))) }
-            if e.crop_draft is .Some(at) { crop_preview(mut v, g.area(kliq_core.Area.of_px(at)), size) }
+            if e.cropping is .Some(c) { crop_preview(mut v, g.area(kliq_core.Area.of_px(c.at)), size) } else { draw_corners(e, mut v, g) }
         }
     }
 }
 
+/// The soft shadow under the page.
+fn page_shadow<M>(mut v: ui.View<M>, look: Look, at: kliq_core.Area) {
+    let shadow = v.style(ui.Style { bg: .Some(look.page()), shadow_blur: 24.0, shadow_dy: 6.0, shadow_alpha: if look.dark { 0.5 } else { 0.18 } })
+    patch(mut v, "shadow", at, shadow)
+}
+
 /// Draws one texture at any offset, even a negative one, which layout can't express directly: it
 /// lies in a row that ends where the texture ends, and what doesn't fit sticks out at the start.
-priv fn draw_tile<M>(mut v: ui.View<M>, i: u64, t: Tile, g: Placing) {
+fn draw_tile<M>(mut v: ui.View<M>, i: u64, t: Tile, g: Placing) {
     let a = g.area(kliq_core.Area.of_px(t.at))
     if a.right() <= 0.0 || a.bottom() <= 0.0 { return }
     v.row("tile ${i}", ui.Box { w: .Fixed { pt: a.right() }, h: .Fixed { pt: a.bottom() }, align: .End, justify: .End }) { mut v =>

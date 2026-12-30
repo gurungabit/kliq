@@ -28,9 +28,15 @@ pub fn tiles_of(w: u64, h: u64, most: u64) -> Vec<kliq_core.PxRect> {
     out
 }
 
+/// The finished picture: what `flatten_page` gives, on its background when it has one.
+pub fn flatten(doc: kliq_core.Document) -> kliq_core.Raster needs { ui.WindowHost } fails { ExportError } {
+    let page = flatten_page(doc)?
+    if doc.backdrop is .Some(b) { b.under(page) } else { page }
+}
+
 /// The cropped picture with everything drawn on it, at full resolution. Without drawings the
 /// pixels are copied and never pass through the GPU.
-pub fn flatten(doc: kliq_core.Document) -> kliq_core.Raster needs { ui.WindowHost } fails { ExportError } {
+pub fn flatten_page(doc: kliq_core.Document) -> kliq_core.Raster needs { ui.WindowHost } fails { ExportError } {
     let base = doc.base().crop(doc.crop)
     if !doc.has_drawings() { return base }
     let out = kliq_core.Raster { w: base.w, h: base.h, rgba: Vec.filled(base.rgba.len(), 0u8) }

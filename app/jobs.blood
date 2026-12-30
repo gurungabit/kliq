@@ -220,7 +220,7 @@ priv fn write_down(mut s: App) needs { std.sys.Fs, std.sys.Clock, kliq_native.De
     s.leaving = []
     let changed = false
     for e in move gone {
-        e.finish_text()
+        e.settle()
         if e.kept == 0 {
             // Closed before the job that keeps it ran.
             changed = keep_capture(mut s, e.doc, e.scale) != 0 || changed
@@ -790,8 +790,9 @@ priv fn output(mut s: App, id: u32, what: Output) needs { ui.WindowHost, kliq_na
         look_for_details(mut s, at)
         return
     }
-    s.editors[at].finish_text()
-    let flat = try flatten(s.editors[at].doc)
+    s.editors[at].settle()
+    // A background has no text, and room around a page doesn't help reading it.
+    let flat = if what is .Text { try flatten_page(s.editors[at].doc) } else { try flatten(s.editors[at].doc) }
     let .Ok(picture) = move flat else {
         tell(mut s, "The picture could not be drawn")
         return
@@ -829,8 +830,9 @@ pub fn sync_textures(mut s: App, mut r: ui.app.Runner<Win, Msg>) -> bool needs {
     s.unused.clear()
     if sync_trim(mut s, mut r) { changed = true }
     for i in 0..s.editors.len() {
-        if !s.editors[i].stale { continue }
         let win: Win = .Editor { id: s.editors[i].id }
+        let _ = r.with_window(win) { mut w => if sync_backing(mut s.editors[i], mut w) { changed = true } }
+        if !s.editors[i].stale { continue }
         if !r.is_open(win) {
             changed = true
             continue

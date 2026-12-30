@@ -92,7 +92,7 @@ pub fn keep_capture(mut s: App, doc: kliq_core.Document, scale: f32) -> u64 need
     if !s.recent.is_empty() && ms <= s.recent[0].note.taken_ms { ms = s.recent[0].note.taken_ms + 1 }
     if !make_private(s.recent_dir) { return 0 }
     let r = Recent {
-        note: kliq_core.Note { taken_ms: ms, scale, crop: doc.crop, marks: doc.marks.clone() }
+        note: kliq_core.Note { taken_ms: ms, scale, crop: doc.crop, marks: doc.marks.clone(), backdrop: doc.backdrop }
         small: small_of(doc)
     }
     // The note goes last: without it the other files count as damaged.
@@ -124,9 +124,9 @@ pub fn note_changes(mut s: App, kept: u64, doc: kliq_core.Document) -> bool need
     for i in 0..s.recent.len() {
         let old = s.recent[i].note
         if old.taken_ms != kept { continue }
-        if old.crop == doc.crop && old.marks == doc.marks { return false }
+        if old.crop == doc.crop && old.marks == doc.marks && old.backdrop == doc.backdrop { return false }
         let r = Recent {
-            note: kliq_core.Note { taken_ms: kept, scale: old.scale, crop: doc.crop, marks: doc.marks.clone() }
+            note: kliq_core.Note { taken_ms: kept, scale: old.scale, crop: doc.crop, marks: doc.marks.clone(), backdrop: doc.backdrop }
             small: small_of(doc)
         }
         if put_note(s, r) { s.recent[i] = move r }
@@ -166,6 +166,7 @@ pub fn reopen(mut s: App, index: u64) -> bool needs { std.sys.Fs } {
     let e = Editor.new(id, move picture, s.pointer_display())
     let note = s.recent[index].note
     e.doc = kliq_core.Document.reopened(move e.doc.image, note.crop, note.marks.clone())
+    if note.backdrop is .Some(b) { e.doc.backdrop = .Some(b.checked()) }
     e.scale = note.scale
     e.kept = ms
     s.editors.push(move e)
