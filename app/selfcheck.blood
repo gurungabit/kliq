@@ -5,7 +5,7 @@
 namespace kliq
 
 @derive(Copy, Eq, Show)
-priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Shelf, Shelved, Timer, Timed, Bare, Read, Reading, Hide, Hidden, Scroll, Scrolling, Record, Recording, Recorded, Trimming, TrimShown, Playing, Trimmed, Again, Gif, Done }
+priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Shelf, Shelved, Panel, Panelled, Finding, Found, Left, Timer, Timed, Bare, Read, Reading, Hide, Hidden, Scroll, Scrolling, Record, Recording, Recorded, Trimming, TrimShown, Playing, Trimmed, Again, Gif, Films, Done }
 
 pub struct Check {
     pub dir: str
@@ -149,6 +149,17 @@ priv fn on_screen(d: kliq_native.Display, a: kliq_core.Area) -> kliq_core.Raster
     kliq_core.Raster.empty()
 }
 
+/// A page with words that every text recognition can read.
+priv fn fox_page() -> kliq_core.Raster needs { ui.WindowHost } fails { OffscreenError } {
+    offscreen<Msg>(1200, 200, true) { mut win, mut scene =>
+        let kind = scene.step_host_with((), mut win, { _s, mut v =>
+            let page = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 1.0)), pad: ui.Insets.xy(30.0, 30.0) })
+            v.row("page", ui.Box { h: .Fill, style: page }) { mut v => v.text("words", "The quick brown fox 12345", text_style(mut v, 32.0, ui.Color.srgb(0, 0, 0, 1.0))) }
+        })
+        let _ = win.present_offscreen(mut scene, kind, false)
+    }?
+}
+
 /// Says why saving a part failed and goes on without it.
 priv fn Check.trim_failed(mut c: Check, mut s: App) -> bool needs { kliq_native.Desktop, std.sys.Stdio } {
     if s.trim.is_empty() || s.trim[0].problem.is_empty() { return false }
@@ -165,6 +176,10 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
     let late = c.until_ns > 0 && now > c.until_ns
     if late {
         c.say("${c.step}", false, "gave up after 10 seconds")
+        if c.step is .Panelled || c.step is .Found || c.step is .Films {
+            let h = s.history
+            std.sys.Stdio.eprintln("      history open ${s.history_open()}, shown ${s.history_shown()}, typed ${h.typed}; ${s.recent.len()} kept, ${h.items.len()} items, ${h.shown.len()} shown, ${h.pictures.len()} pictures, ${h.bad.len()} bad, wish ${if s.history_open() { h.wish(true) } else { 0 }}, filming ${h.filming}, unread ${h.unread}")
+        }
         c.go(.Done, 0)
         return true
     }
@@ -333,6 +348,61 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
         .Shelved => {
             c.say("save from the card", s.shelf.is_empty() && s.notice is .Some(n) && n.text.starts_with("Saved"), if s.notice is .Some(n) { n.text.clone() } else { "no message" })
             s.notice = .None
+            // Beside the blue picture, one with words to search for.
+            let drawn = try fox_page()
+            if move drawn is .Ok(page) { s.shelve(page, s.displays[0]) }
+            c.go(.Panel, 300)
+        }
+        .Panel => {
+            if !s.shelf.is_empty() { s.unshelve(s.shelf[0].id) }
+            s.jobs.push(.History { what: .Toggle })
+            c.go(.Panelled, 700)
+        }
+        .Panelled => {
+            // Until every picture is there.
+            if !s.history_open() || s.history.wish(true) != 0 || s.history.pictures.len() < 2 { return true }
+            c.say("history", s.history.items.len() == 2 && s.history.bad.is_empty(), "${s.history.items.len()} captures, ${s.history.pictures.len()} pictures")
+            let typing = kliq_native.Desktop.has_keyboard(HISTORY_TITLE)
+            c.say("history keyboard", typing, if typing { "the keys reach it" } else { "it stayed with another window" })
+            let shown = c.own_window(s, "history window", s.history.size())
+            if is_mac() && !shown.is_empty() {
+                let .Some(d) = s.history.display else { return true }
+                let at = s.history.place()
+                let all = kliq_core.Area { x: at.x, y: at.y, w: s.history.size().w, h: s.history.size().h }
+                let without = on_screen(d, all)
+                // Again without that, to know the panel really was there.
+                kliq_native.Capture.leave_out("no such window")
+                let with = on_screen(d, all)
+                kliq_native.Capture.leave_out(LEFT_OUT)
+                let (off, _) = difference(without, with)
+                c.say("history left out of captures", off > 1000, "${off} of ${with.w * with.h} pixels differ with it")
+            }
+            let id = s.history.lead
+            s.jobs.push(.History { what: .Delete })
+            s.jobs.push(.History { what: .Undo })
+            c.go(.Finding, 300)
+            c.say("newest picked", id != 0 && id == s.history.items[0].id, "${s.history.picked.len()} picked")
+        }
+        .Finding => {
+            c.say("delete and undo", s.recent.len() == 2 && s.history.items.len() == 2 && s.history.gone.is_empty(), "${s.recent.len()} kept")
+            s.history.turn(true)
+            s.history.field = ui.TextField { value: "brown FOX" }
+            s.history.sort_out()
+            s.read_ns = now
+            c.go(.Found, 0)
+        }
+        .Found => {
+            if s.history.unread > 0 { return true }
+            c.say("search in captures", s.history.shown.len() == 1, "${s.history.shown.len()} of ${s.history.items.len()} found")
+            let _ = c.own_window(s, "history search", s.history.size())
+            s.panel.open = true
+            c.go(.Left, 1500)
+        }
+        .Left => {
+            c.say("history closes for another window", !s.history_open(), if s.history_open() { "still open" } else { "closed" })
+            if s.history_open() { s.jobs.push(.History { what: .Close }) }
+            s.panel.open = false
+            s.notice = .None
             delete_recent(mut s)
             s.jobs.push(.StartTimer { seconds: WAITS[0] })
             // By then it says 1.
@@ -366,13 +436,7 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             c.go(.Read, 200)
         }
         .Read => {
-            let drawn = try offscreen<Msg>(1200, 200, true) { mut win, mut scene =>
-                let kind = scene.step_host_with((), mut win, { _s, mut v =>
-                    let page = v.style(ui.Style { bg: .Some(ui.Color.srgb(255, 255, 255, 1.0)), pad: ui.Insets.xy(30.0, 30.0) })
-                    v.row("page", ui.Box { h: .Fill, style: page }) { mut v => v.text("words", "The quick brown fox 12345", text_style(mut v, 32.0, ui.Color.srgb(0, 0, 0, 1.0))) }
-                })
-                let _ = win.present_offscreen(mut scene, kind, false)
-            }
+            let drawn = try fox_page()
             s.notice = .None
             if move drawn is .Ok(picture) {
                 let _ = kliq_native.Ocr.start(picture)
@@ -568,6 +632,21 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             let .Some(done) = s.saved else { return true }
             c.say("save as GIF", done.path.ends_with(".gif") && done.bytes > 100, "${file_name(done.path)}, ${kliq_core.size_text(done.bytes)}")
             s.saved = .None
+            s.jobs.push(.Trim { what: .Close })
+            s.jobs.push(.History { what: .Toggle })
+            c.go(.Films, 1000)
+        }
+        .Films => {
+            if !s.history_open() || s.history.filming != 0 || s.history.wish(true) != 0 { return true }
+            let known: u64 = 0
+            let film: u64 = 0
+            for it in s.history.items {
+                if it.kind is .Film && it.long_ms > 0 && it.w > 0 { known += 1; film = it.id }
+            }
+            c.say("recordings in the history", known >= 2 && s.history.bad.is_empty(), "${known} videos of ${s.history.items.len()} items")
+            let _ = c.own_window(s, "history recordings", s.history.size())
+            if film != 0 { s.jobs.push(.History { what: .Act { id: film, act: .Copy } }) }
+            s.jobs.push(.History { what: .Close })
             c.go(if c.record_display { .Record } else { .Done }, 1500)
         }
         .Done => {

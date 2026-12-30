@@ -102,7 +102,8 @@ priv fn search_field(h: History, mut v: ui.View<HistoryMsg>) {
         border_w: if h.searching { 1.5 } else { 0.0 }, border: .Some(OVER.accent())
     })
     v.row("search", ui.Box { w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 28.0 }, style, align: .Center }) { mut v =>
-        icon(mut v, "magnifyingglass", OVER.muted(), { mut c, st => paint_find(mut c, st) })
+        // The icon has room around it, which the words may use.
+        v.row("lens", ui.Box { w: .Fixed { pt: 25.0 }, h: .Fixed { pt: ICON }, align: .Center }) { mut v => icon(mut v, "magnifyingglass", OVER.muted(), { mut c, st => paint_find(mut c, st) }) }
         let font = ui.Font { size_pt: 13.0 }
         if h.searching {
             let words = v.style(ui.Style { font, color: .Some(OVER.text()), bg: .Some(OVER.fill()) })
