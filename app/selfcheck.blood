@@ -365,6 +365,8 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             let typing = kliq_native.Desktop.has_keyboard(HISTORY_TITLE)
             c.say("history keyboard", typing, if typing { "the keys reach it" } else { "it stayed with another window" })
             let shown = c.own_window(s, "history window", s.history.size())
+            // `own_window` allows for a title bar, which this one must not get.
+            if !shown.is_empty() { c.say("history without a title bar", shown.h.to_f32() <= s.history.size().h * s.displays[0].scale + 1.0, "${shown.h} rows") }
             if is_mac() && !shown.is_empty() {
                 let .Some(d) = s.history.display else { return true }
                 let at = s.history.place()

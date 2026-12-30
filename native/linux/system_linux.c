@@ -659,6 +659,13 @@ static uint32_t raise_window(const uint8_t *title, size_t len, bool whole) {
     if (w == XCB_NONE) return 0;
     xcb_atom_t dialog = kliq_linux_atom("_NET_WM_WINDOW_TYPE_DIALOG");
     xcb_change_property(g_x, XCB_PROP_MODE_REPLACE, w, kliq_linux_atom("_NET_WM_WINDOW_TYPE"), XCB_ATOM_ATOM, 32, 1, &dialog);
+    if (!whole) {
+        // The panel draws its own edge. Flags 2: only the decorations are said, and there are none.
+        const uint32_t bare[5] = { 2, 0, 0, 0, 0 };
+        xcb_atom_t hints = kliq_linux_atom("_MOTIF_WM_HINTS");
+        xcb_change_property(g_x, XCB_PROP_MODE_REPLACE, w, hints, hints, 32, 5, bare);
+        tell_manager(w, "_NET_WM_STATE", 1, kliq_linux_atom("_NET_WM_STATE_SKIP_TASKBAR"), kliq_linux_atom("_NET_WM_STATE_SKIP_PAGER"), 1);
+    }
     tell_manager(w, "_NET_WM_STATE", 1, kliq_linux_atom("_NET_WM_STATE_ABOVE"), whole ? kliq_linux_atom("_NET_WM_STATE_FULLSCREEN") : 0, 1);
     tell_manager(w, "_NET_ACTIVE_WINDOW", 2, XCB_CURRENT_TIME, 0, 0);
     xcb_flush(g_x);
