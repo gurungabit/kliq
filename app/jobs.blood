@@ -835,7 +835,7 @@ pub fn sync_textures(mut s: App, mut r: ui.app.Runner<Win, Msg>) -> bool needs {
             changed = true
             continue
         }
-        let base = s.editors[i].doc.base()
+        let base = s.editors[i].base()
         let tiles: Vec<Tile> = []
         let _ = r.with_window(win) { mut w =>
             for t in s.editors[i].tiles { w.release_image(t.id) }

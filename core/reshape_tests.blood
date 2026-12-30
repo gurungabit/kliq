@@ -1,0 +1,130 @@
+namespace kliq_core
+
+priv fn at(x: f32, y: f32) -> Pos { Pos.new(x, y) }
+
+priv fn of(move shape: Shape) -> Mark { Mark { shape: move shape, width: 4.0 } }
+
+priv fn same_spot(a: Pos, b: Pos) -> bool { a.dist(b) < 0.01 }
+
+/// The mark after its handle `g` was dragged to `to`, on a picture of 200 by 100.
+priv fn pull(m: Mark, g: Grip, to: Pos, even: bool) -> Mark { m.reshaped(g, to, even, 5.0, 200, 100) }
+
+priv fn middle(m: Mark) -> Pos {
+    let .Arrow { from, to, bend } = m.shape else { return at(-1.0, -1.0) }
+    curve_middle(from, to, bend)
+}
+
+priv fn names(m: Mark) -> u64 { m.grips().len() }
+
+test "rectangles have eight handles, lines two, arrows three, pens four, and text and steps one" {
+    let r = PxRect { x: 10, y: 10, w: 40, h: 20 }
+    for m in [of(.Highlight { at: r }), of(.Pixelate { at: r }), of(.Blur { at: r }), of(.Spotlight { at: r }), of(.Cover { at: r }), of(.Box { at: Area.of_px(r) }), of(.Oval { at: Area.of_px(r) })] {
+        assert names(m) == 8
+        assert m.grips()[0] == (.Edge { x: -1, y: -1 }, at(10.0, 10.0)) && m.grips()[3] == (.Edge { x: 1, y: 0 }, at(50.0, 20.0))
+    }
+    assert names(of(.Line { from: at(0.0, 0.0), to: at(9.0, 9.0) })) == 2 && names(of(.Arrow { from: at(0.0, 0.0), to: at(9.0, 9.0) })) == 3
+    assert names(of(.Pen { points: [at(0.0, 0.0), at(9.0, 9.0)] })) == 4
+    assert names(of(.Text { at: at(0.0, 0.0), text: "a", size: 9.0 })) == 1 && names(of(.Step { at: at(0.0, 0.0), n: 1, size: 9.0 })) == 1
+}
+
+test "a dragged corner or side leaves the opposite one alone, also past it" {
+    let m = of(.Box { at: Area { x: 10.0, y: 20.0, w: 40.0, h: 30.0 } })
+    assert pull(m, .Edge { x: 1, y: 1 }, at(80.0, 90.0), false).shape == .Box { at: Area { x: 10.0, y: 20.0, w: 70.0, h: 70.0 } }
+    assert pull(m, .Edge { x: -1, y: 0 }, at(20.0, 0.0), false).shape == .Box { at: Area { x: 20.0, y: 20.0, w: 30.0, h: 30.0 } }
+    assert pull(m, .Edge { x: -1, y: -1 }, at(70.0, 60.0), false).shape == .Box { at: Area { x: 50.0, y: 50.0, w: 20.0, h: 10.0 } }
+    // With Shift the proportions stay, by the side that was dragged further.
+    assert pull(m, .Edge { x: 1, y: 1 }, at(90.0, 60.0), true).shape == .Box { at: Area { x: 10.0, y: 20.0, w: 80.0, h: 60.0 } }
+    assert pull(m, .Edge { x: -1, y: -1 }, at(-30.0, 40.0), true).shape == .Box { at: Area { x: -30.0, y: -10.0, w: 80.0, h: 60.0 } }
+}
+
+test "effects stay on whole pixels of the picture and never vanish" {
+    let m = of(.Blur { at: PxRect { x: 10, y: 20, w: 40, h: 30 } })
+    assert pull(m, .Edge { x: 1, y: 1 }, at(60.4, 70.6), false).shape == .Blur { at: PxRect { x: 10, y: 20, w: 50, h: 51 } }
+    assert pull(m, .Edge { x: 1, y: 1 }, at(900.0, 900.0), false).shape == .Blur { at: PxRect { x: 10, y: 20, w: 190, h: 80 } }
+    assert pull(m, .Edge { x: -1, y: -1 }, at(-50.0, -50.0), false).shape == .Blur { at: PxRect { x: 0, y: 0, w: 50, h: 50 } }
+    assert pull(m, .Edge { x: 1, y: 0 }, at(10.0, 0.0), false).shape == .Blur { at: PxRect { x: 10, y: 20, w: 1, h: 30 } }
+    assert m.moved(500.0, 500.0).kept_in(200, 100).shape == .Blur { at: PxRect { x: 160, y: 70, w: 40, h: 30 } }
+    let line = of(.Line { from: at(0.0, 0.0), to: at(9.0, 9.0) }).moved(500.0, 0.0)
+    assert line.kept_in(200, 100) == line
+}
+
+test "the ends of a line move by themselves, and Shift turns it in eighths" {
+    let m = of(.Line { from: at(10.0, 10.0), to: at(50.0, 10.0) })
+    assert pull(m, .To, at(60.0, 40.0), false).shape == .Line { from: at(10.0, 10.0), to: at(60.0, 40.0) }
+    assert pull(m, .From, at(0.0, 13.0), true).shape == .Line { from: at(0.0, 10.0), to: at(50.0, 10.0) }
+    assert pull(m, .To, at(14.0, 60.0), true).shape == .Line { from: at(10.0, 10.0), to: at(10.0, 60.0) }
+    assert pull(m, .To, at(-20.0, 50.0), true).shape == .Line { from: at(10.0, 10.0), to: at(-25.0, 45.0) }
+    assert on_square(at(10.0, 10.0), at(-10.0, 15.0)) == at(-10.0, 30.0)
+}
+
+test "text and steps grow from their corner in proportion" {
+    let text = of(.Text { at: at(10.0, 10.0), text: "Hello", size: 20.0 })
+    let (_, corner) = text.grips()[0]
+    let big = pull(text, .Edge { x: 1, y: 1 }, at(10.0 + (corner.x - 10.0) * 2.0, 10.0 + (corner.y - 10.0) * 2.0), false)
+    assert big.shape is .Text { at: p, size, .. } && p == at(10.0, 10.0) && std.f32.abs(size - 40.0) < 0.01
+    assert pull(text, .Edge { x: 1, y: 1 }, at(-90.0, -90.0), false).shape is .Text { size: least, .. } && least == 8.0
+    let step = of(.Step { at: at(50.0, 50.0), n: 3, size: 20.0 })
+    assert pull(step, .Edge { x: 1, y: 1 }, at(70.0, 70.0), false).shape == .Step { at: at(50.0, 50.0), n: 3, size: 40.0 }
+}
+
+test "a line drawn by hand scales with its corners, and a flat one keeps its height" {
+    let m = of(.Pen { points: [at(10.0, 10.0), at(20.0, 30.0), at(30.0, 10.0)] })
+    // The ink reaches 2 pixels past the points.
+    let wide = pull(m, .Edge { x: 1, y: 1 }, at(52.0, 32.0), false)
+    assert wide.shape == .Pen { points: [at(10.0, 10.0), at(30.0, 30.0), at(50.0, 10.0)] }
+    assert pull(m, .Edge { x: -1, y: -1 }, at(-12.0, -12.0), true).shape == .Pen { points: [at(-10.0, -10.0), at(10.0, 30.0), at(30.0, -10.0)] }
+    let flat = of(.Pen { points: [at(10.0, 10.0), at(30.0, 10.0)] })
+    assert pull(flat, .Edge { x: 1, y: 1 }, at(52.0, 40.0), false).shape == .Pen { points: [at(10.0, 10.0), at(50.0, 10.0)] }
+}
+
+test "an arrow bends through its middle handle and is straight again near the line" {
+    let m = of(.Arrow { from: at(0.0, 50.0), to: at(100.0, 50.0) })
+    let bent = pull(m, .Bend, at(50.0, 20.0), false)
+    assert same_spot(middle(bent), at(50.0, 20.0)) && bent.grips()[0] == (.Bend, middle(bent))
+    assert bent.shape is .Arrow { from, to, bend } && same_spot(curve_at(from, curve_control(from, to, bend), to, 0.5), at(50.0, 20.0))
+    // Picked up and outlined where it is drawn, not along the straight line.
+    assert bent.touches(at(50.0, 20.0), 1.0) && !bent.touches(at(50.0, 50.0), 5.0) && bent.bounds().y < 19.0
+    // The bend turns and grows with the arrow, and moves with it.
+    assert same_spot(middle(pull(bent, .To, at(0.0, 250.0), false)), at(60.0, 150.0))
+    assert bent.moved(5.0, 0.0).touches(at(55.0, 20.0), 1.0)
+    assert pull(bent, .Bend, at(70.0, 47.0), false) == m
+}
+
+test "the way back from an arrow's tip is measured on its curve" {
+    let (from, to, c) = (at(0.0, 0.0), at(100.0, 0.0), at(50.0, 80.0))
+    let t = curve_before_end(from, c, to, 20.0)
+    assert std.f32.abs(curve_at(from, c, to, t).dist(to) - 20.0) < 0.1 && t > 0.5
+    assert curve_before_end(from, c, to, 500.0) == 0.0
+}
+
+test "a bend is kept with a capture, and arrows from before there was one are straight" {
+    // Written by version 0.1.1.
+    let old = r#"{"taken_ms":1798550000123,"scale":2.0,"crop":{"x":3,"y":4,"w":50,"h":60},"marks":[{"shape":{"Arrow":{"from":{"x":1.5,"y":2.0},"to":{"x":3.0,"y":4.25}}},"color":16726832,"width":6.0}]}"#
+    assert Note.parse(old) is .Some(n) && n.marks[0] == Mark { shape: .Arrow { from: at(1.5, 2.0), to: at(3.0, 4.25) }, width: 6.0, color: 16726832 }
+    let note = Note { taken_ms: 1, scale: 2.0, crop: PxRect { x: 0, y: 0, w: 9, h: 9 }, marks: [of(.Arrow { from: at(1.0, 2.0), to: at(30.0, 4.0), bend: at(0.1, -0.3) })] }
+    assert Note.parse(std.json.encode(note)) == .Some(note)
+}
+
+priv fn square(x: f32) -> Mark { of(.Box { at: Area { x, y: 10.0, w: 30.0, h: 30.0 } }) }
+
+test "a mark goes over the next one it meets, and passes those it doesn't" {
+    let d = Document.new(test_card(200, 100))
+    for x in [10.0f32, 150.0, 20.0] { d.add(square(x)) }
+    d.add(of(.Blur { at: PxRect { x: 0, y: 0, w: 60, h: 60 } }))
+    assert d.restack(0, true) == 2 && d.marks[2] == square(10.0) && d.marks[0] == square(150.0)
+    assert d.restack(2, true) == 2 && d.restack(0, false) == 0
+    d.undo()
+    assert d.marks[0] == square(10.0) && d.marks.len() == 4
+    assert d.restack(2, false) == 0 && d.marks[0] == square(20.0)
+}
+
+test "an amended edit is taken back together with the one before it" {
+    let d = Document.new(test_card(200, 100))
+    let m = of(.Line { from: at(0.0, 0.0), to: at(9.0, 9.0) })
+    d.add(m.clone())
+    d.replace(0, m.moved(1.0, 0.0))
+    d.amend(0, m.moved(2.0, 0.0))
+    assert d.marks[0] == m.moved(2.0, 0.0)
+    d.undo()
+    assert d.marks[0] == m
+}

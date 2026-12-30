@@ -1,0 +1,259 @@
+/// Changing marks that are already on the picture: what the pointer takes hold of, moving and
+/// reshaping it, and the handles that show it.
+namespace kliq
+
+/// How far from the middle of a handle the pointer still takes it, and how far from a mark.
+priv const GRIP_REACH: f32 = 9.0
+priv const MARK_REACH: f32 = 6.0
+
+/// A frame smaller than this gets its handles further out, or they would cover the mark.
+priv const LEAST_FRAME: f32 = 30.0
+
+/// A frame with a side shorter than this has no handle in the middle of that side, only at its corners.
+priv const LONG_SIDE: f32 = 44.0
+
+/// A bend closer to the straight line than this snaps to it.
+priv const STRAIGHT: f32 = 6.0
+
+/// Where the handles of `m` are drawn on the stage, and where they really are.
+pub fn Editor.spots(e: Editor, m: kliq_core.Mark) -> Vec<(kliq_core.Grip, kliq_core.Pos, kliq_core.Pos)> {
+    let g = e.placing()
+    let a = g.area(m.bounds())
+    let (px, py) = e.room_around(m)
+    let out: Vec<(kliq_core.Grip, kliq_core.Pos, kliq_core.Pos)> = []
+    for (grip, p) in m.grips() {
+        let real = kliq_core.Pos.new(p.x * g.zoom + g.x, p.y * g.zoom + g.y)
+        let shown = if grip is .Edge { x, y } { real.moved(x.to_f32() * px, y.to_f32() * py) } else { real }
+        // An arrow too short for three handles has none in its middle.
+        if grip is .Bend && a.w + a.h < LONG_SIDE { continue }
+        if grip is .Edge { x, y } && (x == 0 && a.w + px * 2.0 < LONG_SIDE || y == 0 && a.h + py * 2.0 < LONG_SIDE) { continue }
+        out.push((grip, shown, real))
+    }
+    out
+}
+
+/// Space between a mark and the frame its handles are on: none where that is the mark's own edge.
+priv fn Editor.room_around(e: Editor, m: kliq_core.Mark) -> (f32, f32) {
+    let a = e.placing().area(m.frame() ?? m.bounds())
+    let gap: f32 = if m.shape is .Text { .. } || m.shape is .Step { .. } || m.shape is .Pen { .. } { 4.0 } else { 0.0 }
+    (kliq_core.max_f(LEAST_FRAME - a.w, gap * 2.0) / 2.0, kliq_core.max_f(LEAST_FRAME - a.h, gap * 2.0) / 2.0)
+}
+
+/// What a press at stage point `p` takes hold of: a handle of the selected mark or that mark, and
+/// with the Select tool any other. With the other tools a press on another mark draws on it.
+pub fn Editor.under(e: Editor, p: kliq_core.Pos) -> Under {
+    if e.entry.open || e.tool is .Crop { return .Nothing }
+    let at = e.to_image(p)
+    let slop = MARK_REACH / e.zoom
+    if e.selected is .Some(index) {
+        let best = GRIP_REACH
+        let found: Under = .Nothing
+        for (grip, shown, _) in e.spots(e.doc.marks[index]) {
+            if shown.dist(p) <= best {
+                best = shown.dist(p)
+                found = .Grip { grip }
+            }
+        }
+        if !(found is .Nothing) { return found }
+        if e.doc.marks[index].touches(at, slop) { return .Mark { index } }
+    }
+    if e.tool is .Select && e.doc.mark_at(at, slop) is .Some(index) { return .Mark { index } }
+    .Nothing
+}
+
+/// Starts moving or reshaping what is under stage point `p`; false when that is nothing.
+fn Editor.grab(mut e: Editor, p: kliq_core.Pos, hold: Hold) -> bool {
+    let from = e.to_image(p)
+    match e.under(p) {
+        .Nothing => return false
+        .Mark { index } => {
+            e.selected = .Some(index)
+            e.gesture = .Move { index, from, copy: hold.alt }
+        }
+        .Grip { grip } => {
+            let .Some(index) = e.selected else { return false }
+            for (one, _, real) in e.spots(e.doc.marks[index]) {
+                if one != grip { continue }
+                let at = e.to_image(real)
+                e.gesture = .Reshape { index, grip, from, off: kliq_core.Pos.new(from.x - at.x, from.y - at.y) }
+            }
+        }
+    }
+    true
+}
+
+/// Brings the draft of a moved or reshaped mark up to date with the pointer at `p`.
+fn Editor.change(mut e: Editor, from: kliq_core.Pos, p: kliq_core.Pos, hold: Hold) {
+    // A click only selects.
+    if e.draft is .None && from.dist(p) * e.zoom < MIN_DRAG { return }
+    let (w, h) = (e.doc.image.w, e.doc.image.h)
+    let index: u64 = 0
+    let copy = false
+    match e.gesture {
+        .Move { index: i, copy: c, .. } => {
+            index = i
+            copy = c
+            let to = if hold.shift { kliq_core.on_eighth(from, p) } else { p }
+            e.draft = .Some(e.doc.marks[i].moved(to.x - from.x, to.y - from.y).kept_in(w, h))
+        }
+        .Reshape { index: i, grip, off, .. } => {
+            index = i
+            e.draft = .Some(e.doc.marks[i].reshaped(grip, p.moved(0.0 - off.x, 0.0 - off.y), hold.shift, STRAIGHT / e.zoom, w, h))
+        }
+        _ => return
+    }
+    if !copy && e.lifted is .None && e.doc.marks[index].is_effect() {
+        e.lifted = .Some(index)
+        e.stale = true
+    }
+}
+
+/// Ends moving or reshaping mark `index` with its draft, in one step for undo.
+fn Editor.put_down(mut e: Editor, index: u64, copy: bool, move draft: Option<kliq_core.Mark>) {
+    e.let_go()
+    let .Some(m) = move draft else { return }
+    if m.is_effect() { e.stale = true }
+    if copy { e.add_copy(move m) } else { e.doc.replace(index, move m) }
+}
+
+/// Forgets an unfinished change.
+fn Editor.let_go(mut e: Editor) {
+    e.gesture = .None
+    e.draft = .None
+    if e.lifted is .Some(_) { e.stale = true }
+    e.lifted = .None
+}
+
+/// Adds a copy of a mark and selects it. A step gets the next number.
+priv fn Editor.add_copy(mut e: Editor, move m: kliq_core.Mark) {
+    if m.is_effect() { e.stale = true }
+    if m.shape is .Step { at, size, .. } {
+        e.doc.add(kliq_core.Mark { shape: .Step { at, n: e.doc.next_step(), size }, ..m })
+    } else {
+        e.doc.add(move m)
+    }
+    e.selected = .Some(e.doc.marks.len() - 1)
+}
+
+/// How far a copy lies from the original, in points.
+priv const COPY_OFF: f32 = 12.0
+
+fn Editor.duplicate(mut e: Editor) {
+    let .Some(i) = e.selected else { return }
+    if !(e.gesture is .None) { return }
+    let by = COPY_OFF * e.scale
+    e.add_copy(e.doc.marks[i].moved(by, by).kept_in(e.doc.image.w, e.doc.image.h))
+}
+
+/// Moves the selected mark by points of the picture. A run of these is one step for undo.
+fn Editor.nudge(mut e: Editor, dx: f32, dy: f32) {
+    let .Some(i) = e.selected else { return }
+    if !(e.gesture is .None) { return }
+    let m = e.doc.marks[i].moved(dx * e.scale, dy * e.scale).kept_in(e.doc.image.w, e.doc.image.h)
+    if m == e.doc.marks[i] { return }
+    if m.is_effect() { e.stale = true }
+    if e.nudging { e.doc.amend(i, move m) } else { e.doc.replace(i, move m) }
+    e.nudging = true
+}
+
+fn Editor.restack(mut e: Editor, up: bool) {
+    let .Some(i) = e.selected else { return }
+    if !(e.gesture is .None) { return }
+    let to = e.doc.restack(i, up)
+    if to != i && e.doc.marks[to].is_effect() { e.stale = true }
+    e.selected = .Some(to)
+}
+
+/// The two ends of what is drawn by a drag from `a` to `b`.
+fn Editor.span(e: Editor, a: kliq_core.Pos, b: kliq_core.Pos, hold: Hold) -> (kliq_core.Pos, kliq_core.Pos) {
+    let to = if !hold.shift || e.tool is .Step { b } else if e.tool is .Arrow || e.tool is .Line { kliq_core.on_eighth(a, b) } else { kliq_core.on_square(a, b) }
+    if hold.alt { (kliq_core.Pos.new(a.x * 2.0 - to.x, a.y * 2.0 - to.y), to) } else { (a, to) }
+}
+
+/// The mark whose draft is drawn instead of it.
+fn Editor.moving(e: Editor) -> Option<u64> {
+    if e.draft is .None { return .None }
+    match e.gesture {
+        .Move { index, copy: false, .. } => .Some(index)
+        .Reshape { index, .. } => .Some(index)
+        _ => .None
+    }
+}
+
+/// The picture with its effects, as the editor shows it now: without the one that is being changed.
+pub fn Editor.base(e: Editor) -> kliq_core.Raster {
+    let .Some(gone) = e.lifted else { return e.doc.base() }
+    let marks: Vec<kliq_core.Mark> = []
+    for i in 0..e.doc.marks.len() { if i != gone && e.doc.marks[i].is_effect() { marks.push(e.doc.marks[i].clone()) } }
+    let image = e.doc.image.crop(e.doc.image.bounds())
+    let d = kliq_core.Document.reopened(move image, e.doc.crop, move marks)
+    d.base()
+}
+
+/// The keys that change the selected mark.
+fn change_keys(mut v: ui.View<EditMsg>) {
+    let ways: [(ui.KeyIn, f32, f32); 4] = [(.Left, -1.0, 0.0), (.Right, 1.0, 0.0), (.Up, 0.0, -1.0), (.Down, 0.0, 1.0)]
+    for (key, dx, dy) in ways {
+        v.key(key, ui.Mods {}, .Nudge { dx, dy })
+        v.key(key, ui.Mods { shift: true }, .Nudge { dx: dx * 10.0, dy: dy * 10.0 })
+    }
+    let cmd = ui.Mods { cmd: true }
+    v.key(letter("d"), cmd, .Duplicate)
+    v.key(letter("]"), cmd, .Restack { up: true })
+    v.key(letter("["), cmd, .Restack { up: false })
+}
+
+/// The handles of the selected mark, and what the pointer would take.
+fn draw_handles(e: Editor, mut v: ui.View<EditMsg>) {
+    if e.entry.open || e.gesture is .Draw { .. } { return }
+    let size = e.room
+    if e.hover is .Mark { index } && index < e.doc.marks.len() { halo(mut v, e.doc.marks[index], e.placing(), size) }
+    if e.draft is .Some(m) {
+        handles_of(e, m, mut v)
+    } else if e.selected is .Some(i) && i < e.doc.marks.len() {
+        handles_of(e, e.doc.marks[i], mut v)
+    }
+}
+
+/// Lies over what a click would take.
+priv fn halo(mut v: ui.View<EditMsg>, m: kliq_core.Mark, g: Placing, size: ui.Size) {
+    let ink = OVER.accent().with_alpha(0.35)
+    let around = kliq_core.max_f(m.width * g.zoom, 0.0) + 7.0
+    let pen = ui.canvas.StrokeStyle { width: around, ink }
+    match m.shape {
+        .Line { from, to } => v.canvas_static("halo", size) { mut c => c.line(g.at(from), g.at(to), pen) }
+        .Arrow { from, to, bend } => v.canvas_static("halo", size) { mut c => c.quad_bezier(g.at(from), g.at(kliq_core.curve_control(from, to, bend)), g.at(to), pen) }
+        _ => frame(mut v, "halo", g.area(m.bounds()).grown(3.0), 2.0, OVER.accent().with_alpha(0.6))
+    }
+}
+
+priv fn frame(mut v: ui.View<EditMsg>, key: str, a: kliq_core.Area, line: f32, color: ui.Color) {
+    v.stack(key, ui.Box { h: .Fill }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a.x, a.y, a.w, a.h), fill: ui.Color.clear(), radius: 3.0, border_w: line, border_color: color })
+    }
+}
+
+/// Across a handle, and one the pointer is on.
+priv const DOT: f32 = 10.0
+priv const DOT_OVER: f32 = 13.0
+
+priv fn handles_of(e: Editor, m: kliq_core.Mark, mut v: ui.View<EditMsg>) {
+    let spots = e.spots(m)
+    // A box is its own frame.
+    if m.frame() is .Some(a) && !(m.shape is .Box { .. }) {
+        let on = e.placing().area(a)
+        let (px, py) = e.room_around(m)
+        frame(mut v, "frame", kliq_core.Area { x: on.x - px, y: on.y - py, w: on.w + px * 2.0, h: on.h + py * 2.0 }, 1.0, OVER.accent())
+    }
+    v.stack("handles", ui.Box { h: .Fill }) { mut v =>
+        for (grip, p, _) in spots {
+            let over = e.hover == .Grip { grip } || (e.gesture is .Reshape { grip: held, .. } && held == grip)
+            let side = if over { DOT_OVER } else { DOT }
+            // A thin dark edge outside the white one keeps it visible on any picture.
+            for (more, fill) in [(1.0f32, ui.Color.srgb(0, 0, 0, 0.25)), (0.0, ui.Color.srgb(255, 255, 255, 1.0)), (-1.5, OVER.accent())] {
+                let d = side + more * 2.0
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(p.x - d / 2.0, p.y - d / 2.0, d, d), fill, radius: d / 2.0 })
+            }
+        }
+    }
+}

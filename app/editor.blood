@@ -85,8 +85,28 @@ pub struct Entry {
 pub enum Gesture {
     None
     Draw { from: kliq_core.Pos }
-    Move { index: u64, from: kliq_core.Pos }
+    /// `copy` leaves the mark where it is and moves a new one.
+    Move { index: u64, from: kliq_core.Pos, copy: bool }
+    /// A handle, pressed `off` pixels away from its place on the mark.
+    Reshape { index: u64, grip: kliq_core.Grip, from: kliq_core.Pos, off: kliq_core.Pos }
     Pan { from: kliq_core.Pos }
+}
+
+/// The keys held with the pointer.
+@derive(Copy, Eq)
+pub struct Hold {
+    /// Squares, circles, lines in steps of 45 degrees, and the same proportions.
+    pub shift: bool = false
+    /// From the middle while drawing, or a copy of a mark that is dragged.
+    pub alt: bool = false
+}
+
+/// What a press on the picture would take hold of.
+@derive(Copy, Eq)
+pub enum Under {
+    Nothing
+    Grip { grip: kliq_core.Grip }
+    Mark { index: u64 }
 }
 
 /// Part of the image as one texture; the GPU takes at most `MAX_SIDE` pixels per side.
@@ -107,6 +127,12 @@ pub struct Editor {
     pub weight: u64 = 1
     pub selected: Option<u64> = .None
     pub gesture: Gesture = .None
+    /// What the pointer is over while no button is down.
+    pub hover: Under = .Nothing
+    /// The last edit was an arrow key, so the next one belongs to it.
+    pub nudging: bool = false
+    /// An effect that is being moved or reshaped, which its pixels don't show meanwhile.
+    pub lifted: Option<u64> = .None
     /// The mark being drawn, or the moved copy of the one being dragged.
     pub draft: Option<kliq_core.Mark> = .None
     pub crop_draft: Option<kliq_core.PxRect> = .None
@@ -135,9 +161,16 @@ pub enum EditMsg {
     Color { c: u32 }
     Weight { w: u64 }
     Styles
-    Press { p: kliq_core.Pos, pan: bool }
-    Point { p: kliq_core.Pos }
-    Release { p: kliq_core.Pos }
+    Press { p: kliq_core.Pos, pan: bool, hold: Hold = Hold {} }
+    Point { p: kliq_core.Pos, hold: Hold = Hold {} }
+    Release { p: kliq_core.Pos, hold: Hold = Hold {} }
+    /// The pointer came over something else.
+    Hover { over: Under }
+    /// Moves the selected mark, in points.
+    Nudge { dx: f32, dy: f32 }
+    Duplicate
+    /// Over the next mark that meets the selected one, or under it.
+    Restack { up: bool }
     Wheel { p: kliq_core.Pos, dx: f32, dy: f32, zoom: bool }
     ZoomBy { by: f32 }
     Fit
@@ -281,8 +314,9 @@ priv fn Editor.step_size(e: Editor) -> f32 { STEP_SIZES[e.weight] * e.scale }
 /// Points closer than this to the last one add nothing to a freehand line.
 priv const PEN_STEP: f32 = 2.0
 
-priv fn Editor.press(mut e: Editor, stage: kliq_core.Pos, pan: bool) {
+priv fn Editor.press(mut e: Editor, stage: kliq_core.Pos, pan: bool, hold: Hold) {
     e.styling = false
+    e.hover = .Nothing
     if e.entry.open {
         e.finish_text()
         if e.tool is .Text { return }
@@ -292,11 +326,10 @@ priv fn Editor.press(mut e: Editor, stage: kliq_core.Pos, pan: bool) {
         return
     }
     let p = e.to_image(stage)
+    if e.grab(stage, hold) { return }
+    e.selected = .None
     match e.tool {
-        .Select => {
-            e.selected = e.doc.mark_at(p, 6.0 / e.zoom)
-            if e.selected is .Some(index) { e.gesture = .Move { index, from: p } }
-        }
+        .Select => {}
         .Text => {
             e.entry = Entry { open: true, at: kliq_core.Pos.new(p.x, p.y - e.text_size() * LINE / 2.0) }
             e.selected = .None
@@ -314,7 +347,7 @@ priv fn Editor.press(mut e: Editor, stage: kliq_core.Pos, pan: bool) {
     }
 }
 
-priv fn Editor.point(mut e: Editor, stage: kliq_core.Pos) {
+priv fn Editor.point(mut e: Editor, stage: kliq_core.Pos, hold: Hold) {
     let p = e.to_image(stage)
     match e.gesture {
         .None => {}
@@ -322,14 +355,15 @@ priv fn Editor.point(mut e: Editor, stage: kliq_core.Pos) {
             e.slide(from.x - stage.x, from.y - stage.y)
             e.gesture = .Pan { from: stage }
         }
-        .Move { index, from } => e.draft = .Some(e.doc.marks[index].moved(p.x - from.x, p.y - from.y))
+        .Move { from, .. } | .Reshape { from, .. } => e.change(from, p, hold)
         .Draw { from } => {
             if e.tool is .Crop {
                 e.crop_draft = .Some(e.pixels_between(from, p))
             } else if e.tool is .Pen {
                 e.extend_pen(p)
             } else {
-                e.draft = e.shape_between(from, p)
+                let (a, b) = e.span(from, p, hold)
+                e.draft = e.shape_between(a, b)
             }
         }
     }
@@ -350,8 +384,8 @@ priv fn Editor.extend_pen(mut e: Editor, p: kliq_core.Pos) {
 /// Smallest drag, in stage points, that draws something.
 pub const MIN_DRAG: f32 = 3.0
 
-priv fn Editor.release(mut e: Editor, stage: kliq_core.Pos) {
-    e.point(stage)
+priv fn Editor.release(mut e: Editor, stage: kliq_core.Pos, hold: Hold) {
+    e.point(stage, hold)
     let p = e.to_image(stage)
     let g = e.gesture
     e.gesture = .None
@@ -361,14 +395,8 @@ priv fn Editor.release(mut e: Editor, stage: kliq_core.Pos) {
     e.crop_draft = .None
     match g {
         .None | .Pan { .. } => {}
-        .Move { index, from } => {
-            if from.dist(p) * e.zoom < MIN_DRAG { return }
-            if move draft is .Some(m) {
-                let pixels = m.is_effect()
-                e.doc.replace(index, move m)
-                if pixels { e.stale = true }
-            }
-        }
+        .Move { index, copy, .. } => e.put_down(index, copy, move draft)
+        .Reshape { index, .. } => e.put_down(index, false, move draft)
         .Draw { from } => {
             if crop is .Some(at) {
                 if from.dist(p) * e.zoom >= MIN_DRAG && at.w > 1 && at.h > 1 {
@@ -380,10 +408,13 @@ priv fn Editor.release(mut e: Editor, stage: kliq_core.Pos) {
             if !(e.tool is .Pen || e.tool is .Step) && from.dist(p) * e.zoom < MIN_DRAG { return }
             if move draft is .Some(m) {
                 if m.is_effect() {
-                    if e.pixels_between(from, p).is_empty() { return }
+                    let a = m.bounds()
+                    if a.w < 1.0 || a.h < 1.0 { return }
                     e.stale = true
                 }
                 e.doc.add(move m)
+                // The next line drawn by hand often starts on the last one, so that one lets go.
+                if !(e.tool is .Pen) { e.selected = .Some(e.doc.marks.len() - 1) }
             }
         }
     }
@@ -410,12 +441,15 @@ pub fn Editor.hide(mut e: Editor, words: Vec<kliq_core.Word>, x: u64, y: u64) ->
 
 /// Everything except `Do`, which needs the operating system. The app removes a closing editor.
 pub fn Editor.update(mut e: Editor, move m: EditMsg) {
+    // The pointer resting on the picture doesn't end a run of arrow keys; anything else does.
+    if !(m is .Nudge { .. } || m is .Hover { .. } || m is .Room { .. }) { e.nudging = false }
     match move m {
         .Tool { t } => {
             e.finish_text()
             e.tool = t
             e.styling = false
             e.selected = .None
+            e.hover = .Nothing
         }
         .Color { c } => {
             e.color = c
@@ -426,9 +460,13 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
             e.restyle()
         }
         .Styles => e.styling = !e.styling
-        .Press { p, pan } => e.press(p, pan)
-        .Point { p } => e.point(p)
-        .Release { p } => e.release(p)
+        .Press { p, pan, hold } => e.press(p, pan, hold)
+        .Point { p, hold } => e.point(p, hold)
+        .Release { p, hold } => e.release(p, hold)
+        .Hover { over } => e.hover = over
+        .Nudge { dx, dy } => e.nudge(dx, dy)
+        .Duplicate => e.duplicate()
+        .Restack { up } => e.restack(up)
         .Wheel { p, dx, dy, zoom } => {
             if zoom {
                 e.zoom_at(p, std.f32.exp(0.0 - dy * 0.01))
@@ -447,6 +485,7 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
         .Redo => e.travel(false)
         .Delete => {
             if e.selected is .Some(i) {
+                e.let_go()
                 e.stale = e.stale || e.doc.marks[i].is_effect()
                 e.doc.remove(i)
                 e.selected = .None
@@ -455,8 +494,7 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
         .Escape => {
             e.styling = false
             e.entry = Entry {}
-            e.gesture = .None
-            e.draft = .None
+            e.let_go()
             e.crop_draft = .None
             e.selected = .None
         }
@@ -482,8 +520,7 @@ priv fn Editor.travel(mut e: Editor, back: bool) {
     let crop = e.doc.crop
     if back { e.doc.undo() } else { e.doc.redo() }
     e.selected = .None
-    e.gesture = .None
-    e.draft = .None
+    e.let_go()
     e.stale = true
     if e.doc.crop != crop { e.fit() }
 }

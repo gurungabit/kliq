@@ -38,8 +38,12 @@ pub fn draw_mark<M>(mut v: ui.View<M>, key: str, m: kliq_core.Mark, g: Placing, 
             dot(mut v, "${key} from", g.at(from), width, ink)
             dot(mut v, "${key} to", g.at(to), width, ink)
         }
-        .Arrow { from, to } => {
+        .Arrow { from, to, bend } => {
             let long = kliq_core.min_f(kliq_core.max_f(m.width * 4.5, 12.0), kliq_core.max_f(from.dist(to), 1.0))
+            if bend != kliq_core.Pos.new(0.0, 0.0) {
+                draw_bent(mut v, key, m, (from, to, bend), long, g, size)
+                return
+            }
             let (a, b) = kliq_core.arrow_head(from, to, long)
             // The shaft stops inside the head, so its round end never shows past the tip.
             let neck = kliq_core.Pos.new((a.x + b.x) / 2.0 * 0.7 + to.x * 0.3, (a.y + b.y) / 2.0 * 0.7 + to.y * 0.3)
@@ -120,6 +124,36 @@ pub fn draw_mark<M>(mut v: ui.View<M>, key: str, m: kliq_core.Mark, g: Placing, 
         _ => {}
     }
 }
+
+/// An arrow with a curved shaft. The head points along the last piece of the curve.
+priv fn draw_bent<M>(mut v: ui.View<M>, key: str, m: kliq_core.Mark, ends: (kliq_core.Pos, kliq_core.Pos, kliq_core.Pos), long: f32, g: Placing, size: ui.Size) {
+    let (from, to, bend) = ends
+    let ink = ui.Color.from_rgb(m.color, 1.0)
+    let width = m.width * g.zoom
+    let pen = ui.canvas.StrokeStyle { width, ink }
+    let c = kliq_core.curve_control(from, to, bend)
+    let back = kliq_core.curve_at(from, c, to, kliq_core.curve_before_end(from, c, to, long))
+    let (a, b) = kliq_core.arrow_head(back, to, long)
+    // As with a straight one, the shaft stops inside the head.
+    let end = kliq_core.curve_before_end(from, c, to, long * 0.7)
+    v.canvas_static(key, size) { mut p =>
+        for i in 0..SHAFT_ARCS {
+            let (t0, t1) = (end * i.to_f32() / SHAFT_ARCS.to_f32(), end * (i + 1).to_f32() / SHAFT_ARCS.to_f32())
+            // The part of a curve between two of its points is pulled by where their tangents meet.
+            let u = 1.0 - t0
+            let mid = kliq_core.Pos.new(
+                u * (1.0 - t1) * from.x + (u * t1 + t0 * (1.0 - t1)) * c.x + t0 * t1 * to.x
+                u * (1.0 - t1) * from.y + (u * t1 + t0 * (1.0 - t1)) * c.y + t0 * t1 * to.y
+            )
+            p.quad_bezier(g.at(kliq_core.curve_at(from, c, to, t0)), g.at(mid), g.at(kliq_core.curve_at(from, c, to, t1)), pen)
+        }
+    }
+    dot(mut v, "${key} from", g.at(from), width, ink)
+    v.canvas_static("${key} head", size) { mut p => p.tri_solid(g.at(a), g.at(b), g.at(to), ink, 0u32) }
+}
+
+/// Pieces of a bent shaft; a single one shows flat spots where it bends most.
+priv const SHAFT_ARCS: u64 = 12
 
 /// Enough arcs that an ellipse as large as a screen has no corners.
 priv const OVAL_ARCS: u64 = 48

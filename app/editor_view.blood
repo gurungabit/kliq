@@ -21,14 +21,21 @@ pub fn draw_editor(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
             let stage = v.style(ui.Style { clip_children: true })
             v.stack("stage", ui.Box { w: .Fixed { pt: e.room.w }, h: .Fixed { pt: e.room.h }, style: stage }) { mut v =>
                 draw_stage(e, look, mut v)
+                draw_handles(e, mut v)
                 if e.entry.open { draw_entry(e, mut v) }
             }
-            v.on_input_masked(ui.InputMask.empty().with(.Down).with(.Move).with(.Up).with(.Cancel).with(.Wheel)) { move ev =>
+            v.on_input_masked(ui.InputMask.empty().with(.Down).with(.Move).with(.Up).with(.Cancel).with(.Leave).with(.Wheel)) { move ev =>
                 let p = kliq_core.Pos.new(ev.x, ev.y)
+                let hold = Hold { shift: ev.mods.shift, alt: ev.mods.opt }
                 match ev.kind {
-                    .Down { button, .. } => .Send(.Press { p, pan: !(button is .Left) })
-                    .Move => if e.gesture is .None { .Pass } else { .Send(.Point { p }) }
-                    .Up { .. } => .Send(.Release { p })
+                    .Down { button, .. } => .Send(.Press { p, pan: !(button is .Left), hold })
+                    .Move => {
+                        if !(e.gesture is .None) { return .Send(.Point { p, hold }) }
+                        let over = e.under(p)
+                        if over == e.hover { .Pass } else { .Send(.Hover { over }) }
+                    }
+                    .Up { .. } => .Send(.Release { p, hold })
+                    .Leave => if e.hover is .Nothing { .Pass } else { .Send(.Hover { over: .Nothing }) }
                     .Cancel => .Send(.Escape)
                     .Wheel { dx, dy, precise } => {
                         let step: f32 = if precise { 1.0 } else { 24.0 }
@@ -58,6 +65,7 @@ priv fn shortcuts(e: Editor, mut v: ui.View<EditMsg>) {
         v.key(.Backspace, ui.Mods {}, .Delete)
         v.key(.Delete, ui.Mods {}, .Delete)
         v.key(.Enter, ui.Mods {}, .Do { what: .Copy })
+        if e.selected is .Some(_) { change_keys(mut v) }
     }
     v.key(letter("z"), cmd, .Undo)
     v.key(letter("z"), cmd_shift, .Redo)
@@ -261,14 +269,13 @@ priv fn draw_stage(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
     v.stack("place", ui.Box { pad: ui.Insets { left: seen.x, top: seen.y } }) { mut v =>
         v.stack("page", ui.Box { w: .Fixed { pt: seen.w }, h: .Fixed { pt: seen.h }, style: clip }) { mut v =>
             for i in 0..e.tiles.len() { draw_tile(mut v, i, e.tiles[i], g) }
-            let moving: Option<u64> = if e.gesture is .Move { index, .. } && e.draft is .Some(_) { .Some(index) } else { .None }
+            let moving = e.moving()
             for i in 0..e.doc.marks.len() {
                 if moving != .Some(i) { draw_mark(mut v, "mark ${i}", e.doc.marks[i], g, size) }
             }
             if e.draft is .Some(m) {
                 if m.shape is .Spotlight { .. } { crop_preview(mut v, g.area(m.bounds()), size) } else if m.is_effect() { effect_preview(mut v, m, g) } else { draw_mark(mut v, "draft", m, g, size) }
             }
-            if moving is .None && e.selected is .Some(i) { outline(mut v, "selection", g.area(e.doc.marks[i].bounds().grown(4.0 / e.zoom))) }
             if e.crop_draft is .Some(at) { crop_preview(mut v, g.area(kliq_core.Area.of_px(at)), size) }
         }
     }
@@ -281,12 +288,6 @@ priv fn draw_tile<M>(mut v: ui.View<M>, i: u64, t: Tile, g: Placing) {
     if a.right() <= 0.0 || a.bottom() <= 0.0 { return }
     v.row("tile ${i}", ui.Box { w: .Fixed { pt: a.right() }, h: .Fixed { pt: a.bottom() }, align: .End, justify: .End }) { mut v =>
         v.image("image", ui.Size { w: a.w, h: a.h }, t.id)
-    }
-}
-
-priv fn outline<M>(mut v: ui.View<M>, key: str, a: kliq_core.Area) {
-    v.stack(key, ui.Box { h: .Fill }) { mut v =>
-        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a.x, a.y, a.w, a.h), fill: ui.Color.clear(), radius: 3.0, border_w: 1.5, border_color: OVER.accent() })
     }
 }
 

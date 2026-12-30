@@ -1,0 +1,276 @@
+namespace kliq
+
+priv const LAB: kliq_native.Display = kliq_native.Display { id: 1, flags: 3, w: 800.0, h: 600.0, scale: 2.0, px_w: 1600, px_h: 1200 }
+
+priv fn pos(x: f32, y: f32) -> kliq_core.Pos { kliq_core.Pos.new(x, y) }
+
+/// A picture of 800 by 400 pixels at half a point each. Stage point `x`, `y` is pixel `2x - 48`, `2y - 48`.
+priv fn lab(t: Tool) -> Editor {
+    let e = Editor.new(1, kliq_core.test_card(800, 400), LAB)
+    e.update(.Room { size: ui.Size { w: 448.0, h: 248.0 + DOCK_SPACE } })
+    e.update(.Tool { t })
+    e
+}
+
+priv const SHIFT: Hold = Hold { shift: true }
+priv const ALT: Hold = Hold { alt: true }
+
+/// A drag in two moves with keys held.
+priv fn tug(mut e: Editor, from: kliq_core.Pos, to: kliq_core.Pos, hold: Hold) {
+    e.update(.Press { p: from, pan: false, hold })
+    e.update(.Point { p: pos((from.x + to.x) / 2.0, (from.y + to.y) / 2.0), hold })
+    e.update(.Point { p: to, hold })
+    e.update(.Release { p: to, hold })
+}
+
+priv fn edits(e: Editor) -> u64 {
+    let d = e.doc.clone()
+    let n: u64 = 0
+    while d.can_undo() {
+        d.undo()
+        n += 1
+    }
+    n
+}
+
+test "a new mark is selected, and its handle changes it with any tool in one step" {
+    for t in [Tool.Box, Tool.Oval, Tool.Highlight, Tool.Spotlight, Tool.Pixelate, Tool.Blur] {
+        let e = lab(t)
+        tug(mut e, pos(50.0, 50.0), pos(150.0, 100.0), Hold {})
+        assert e.selected == .Some(0) && e.under(pos(150.0, 100.0)) == .Grip { grip: .Edge { x: 1, y: 1 } }
+        // Pressed a little beside its middle, the corner doesn't jump to the pointer.
+        tug(mut e, pos(152.0, 101.0), pos(182.0, 131.0), Hold {})
+        let a = e.doc.marks[0].frame() ?? kliq_core.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+        assert e.doc.marks.len() == 1 && a == kliq_core.Area { x: 52.0, y: 52.0, w: 260.0, h: 160.0 }
+        assert edits(e) == 2 && e.selected == .Some(0) && e.gesture is .None && e.draft is .None && e.lifted is .None
+    }
+}
+
+test "the ends and the middle of an arrow are handles" {
+    let e = lab(.Arrow)
+    tug(mut e, pos(50.0, 100.0), pos(250.0, 100.0), Hold {})
+    tug(mut e, pos(150.0, 100.0), pos(150.0, 60.0), Hold {})
+    assert e.doc.marks.len() == 1 && e.doc.marks[0].shape is .Arrow { bend, .. } && bend.dist(pos(0.0, -0.2)) < 0.001
+    tug(mut e, pos(250.0, 100.0), pos(250.0, 150.0), Hold {})
+    assert e.doc.marks[0].shape is .Arrow { to, bend: same, .. } && to == pos(452.0, 252.0) && same.y < -0.1
+    // Back near the straight line it snaps.
+    let (_, at, _) = e.spots(e.doc.marks[0])[0]
+    tug(mut e, at, pos(151.0, 127.0), Hold {})
+    assert e.doc.marks[0].shape is .Arrow { bend: none, .. } && none == pos(0.0, 0.0) && edits(e) == 4
+}
+
+test "drawing over other marks draws, and only Select picks them" {
+    let e = lab(.Line)
+    tug(mut e, pos(50.0, 60.0), pos(150.0, 60.0), Hold {})
+    tug(mut e, pos(50.0, 120.0), pos(150.0, 120.0), Hold {})
+    // On the first line, which is not selected any more.
+    assert e.under(pos(100.0, 60.0)) == .Nothing
+    tug(mut e, pos(100.0, 60.0), pos(100.0, 160.0), Hold {})
+    assert e.doc.marks.len() == 3 && e.selected == .Some(2)
+    // On the selected one.
+    tug(mut e, pos(100.0, 90.0), pos(130.0, 90.0), Hold {})
+    assert e.doc.marks.len() == 3 && e.doc.marks[2].shape is .Line { from, .. } && from == pos(212.0, 72.0)
+    e.update(.Escape)
+    tug(mut e, pos(130.0, 90.0), pos(160.0, 90.0), Hold {})
+    assert e.doc.marks.len() == 4
+    e.update(.Tool { t: .Select })
+    assert e.under(pos(60.0, 60.0)) == .Mark { index: 0 }
+    e.update(.Press { p: pos(60.0, 60.0), pan: false })
+    e.update(.Release { p: pos(60.0, 60.0) })
+    assert e.selected == .Some(0) && edits(e) == 5
+    e.update(.Press { p: pos(300.0, 200.0), pan: false })
+    assert e.selected is .None
+}
+
+test "a line drawn by hand lets go, so the next stroke can start on it" {
+    let e = lab(.Pen)
+    tug(mut e, pos(50.0, 60.0), pos(150.0, 60.0), Hold {})
+    assert e.selected is .None
+    tug(mut e, pos(100.0, 60.0), pos(100.0, 160.0), Hold {})
+    assert e.doc.marks.len() == 2
+    e.update(.Tool { t: .Select })
+    tug(mut e, pos(100.0, 140.0), pos(100.0, 140.0), Hold {})
+    assert e.selected == .Some(1) && e.spots(e.doc.marks[1]).len() == 4
+}
+
+test "Shift draws squares and turns lines in eighths, Alt draws from the middle" {
+    let e = lab(.Oval)
+    tug(mut e, pos(100.0, 100.0), pos(140.0, 110.0), SHIFT)
+    assert e.doc.marks[0].shape == .Oval { at: kliq_core.Area { x: 152.0, y: 152.0, w: 80.0, h: 80.0 } }
+    e.update(.Tool { t: .Box })
+    tug(mut e, pos(200.0, 100.0), pos(220.0, 110.0), ALT)
+    assert e.doc.marks[1].shape == .Box { at: kliq_core.Area { x: 312.0, y: 132.0, w: 80.0, h: 40.0 } }
+    tug(mut e, pos(300.0, 100.0), pos(320.0, 90.0), Hold { shift: true, alt: true })
+    assert e.doc.marks[2].shape == .Box { at: kliq_core.Area { x: 512.0, y: 112.0, w: 80.0, h: 80.0 } }
+    e.update(.Tool { t: .Arrow })
+    tug(mut e, pos(50.0, 200.0), pos(150.0, 190.0), SHIFT)
+    assert e.doc.marks[3].shape == .Arrow { from: pos(52.0, 352.0), to: pos(252.0, 352.0) }
+    // Letting go of the key before the button counts.
+    e.update(.Press { p: pos(50.0, 150.0), pan: false, hold: SHIFT })
+    e.update(.Point { p: pos(150.0, 140.0), hold: SHIFT })
+    e.update(.Release { p: pos(150.0, 140.0) })
+    assert e.doc.marks[4].shape == .Arrow { from: pos(52.0, 252.0), to: pos(252.0, 232.0) }
+}
+
+test "Shift keeps the proportions at a corner" {
+    let e = lab(.Box)
+    tug(mut e, pos(50.0, 50.0), pos(150.0, 100.0), Hold {})
+    tug(mut e, pos(150.0, 100.0), pos(250.0, 110.0), SHIFT)
+    assert e.doc.marks[0].shape == .Box { at: kliq_core.Area { x: 52.0, y: 52.0, w: 400.0, h: 200.0 } }
+}
+
+test "arrow keys move by points, and a run of them is one step" {
+    let e = lab(.Blur)
+    tug(mut e, pos(50.0, 50.0), pos(100.0, 100.0), Hold {})
+    for _ in 0..3u64 { e.update(.Nudge { dx: 1.0, dy: 0.0 }) }
+    e.update(.Hover { over: .Nothing })
+    e.update(.Nudge { dx: 0.0, dy: -10.0 })
+    assert e.doc.marks[0].shape == .Blur { at: kliq_core.PxRect { x: 58, y: 32, w: 100, h: 100 } } && edits(e) == 2 && e.stale
+    // Clicking it ends the run, and at the edge it stops with its size.
+    e.update(.Press { p: pos(80.0, 60.0), pan: false })
+    e.update(.Release { p: pos(80.0, 60.0) })
+    for _ in 0..90u64 { e.update(.Nudge { dx: 10.0, dy: 0.0 }) }
+    assert e.doc.marks[0].shape == .Blur { at: kliq_core.PxRect { x: 700, y: 32, w: 100, h: 100 } } && edits(e) == 3
+    e.update(.Undo)
+    assert e.doc.marks[0].bounds().x == 58.0
+    e.update(.Escape)
+    e.update(.Nudge { dx: 1.0, dy: 0.0 })
+    assert e.doc.marks[0].bounds().x == 58.0
+}
+
+test "an effect dragged out of the picture stays in it" {
+    let e = lab(.Pixelate)
+    tug(mut e, pos(50.0, 50.0), pos(100.0, 100.0), Hold {})
+    tug(mut e, pos(75.0, 75.0), pos(600.0, 75.0), Hold {})
+    assert e.doc.marks[0].shape == .Pixelate { at: kliq_core.PxRect { x: 700, y: 52, w: 100, h: 100 } }
+}
+
+test "duplicating and dragging with Alt add a selected copy, and a step counts on" {
+    let e = lab(.Step)
+    tug(mut e, pos(100.0, 100.0), pos(100.0, 100.0), Hold {})
+    e.update(.Duplicate)
+    assert e.doc.marks.len() == 2 && e.selected == .Some(1) && e.doc.marks[1].shape is .Step { at, n, .. } && n == 2 && at == pos(176.0, 176.0)
+    tug(mut e, pos(112.0, 112.0), pos(200.0, 112.0), ALT)
+    assert e.doc.marks.len() == 3 && e.selected == .Some(2) && e.doc.marks[2].shape is .Step { at: third, n: count, .. } && count == 3 && third == pos(352.0, 176.0)
+    assert e.doc.marks[1].shape is .Step { at: same, .. } && same == pos(176.0, 176.0) && edits(e) == 3
+    // Only a click with Alt copies nothing.
+    tug(mut e, pos(200.0, 112.0), pos(200.0, 112.0), ALT)
+    assert e.doc.marks.len() == 3
+}
+
+test "a mark goes over and under the ones it meets and stays selected" {
+    let e = lab(.Line)
+    tug(mut e, pos(50.0, 60.0), pos(150.0, 60.0), Hold {})
+    tug(mut e, pos(100.0, 160.0), pos(100.0, 30.0), Hold {})
+    e.update(.Restack { up: false })
+    assert e.selected == .Some(0) && e.doc.marks[0].shape is .Line { from, .. } && from == pos(152.0, 272.0)
+    e.update(.Restack { up: true })
+    assert e.selected == .Some(1)
+}
+
+test "an effect that is being changed leaves its place, and Escape puts it back" {
+    let e = lab(.Pixelate)
+    tug(mut e, pos(50.0, 50.0), pos(100.0, 100.0), Hold {})
+    e.stale = false
+    e.update(.Press { p: pos(75.0, 75.0), pan: false })
+    e.update(.Point { p: pos(76.0, 75.0) })
+    // Not for a click.
+    assert e.lifted is .None && !e.stale && e.base() == e.doc.base()
+    e.update(.Point { p: pos(175.0, 75.0) })
+    assert e.lifted == .Some(0) && e.stale && e.base() == e.doc.image
+    e.stale = false
+    e.update(.Escape)
+    assert e.lifted is .None && e.stale && e.base() == e.doc.base() && edits(e) == 1
+}
+
+test "small marks have their handles around them, so that they can still be moved" {
+    let e = lab(.Box)
+    tug(mut e, pos(100.0, 100.0), pos(108.0, 108.0), Hold {})
+    assert e.under(pos(104.0, 100.0)) == .Mark { index: 0 }
+    // It has only corners: more would touch each other.
+    assert e.spots(e.doc.marks[0]).len() == 4 && e.under(pos(104.0, 119.0)) == .Nothing
+    // The frame is 30 points wide, and dragging its corner starts from the mark's own.
+    assert e.under(pos(119.0, 119.0)) == .Grip { grip: .Edge { x: 1, y: 1 } }
+    tug(mut e, pos(119.0, 119.0), pos(139.0, 119.0), Hold {})
+    assert e.doc.marks[0].shape == .Box { at: kliq_core.Area { x: 152.0, y: 152.0, w: 56.0, h: 16.0 } }
+}
+
+test "nothing is taken hold of while cropping or typing" {
+    let e = lab(.Box)
+    tug(mut e, pos(50.0, 50.0), pos(150.0, 100.0), Hold {})
+    e.update(.Tool { t: .Crop })
+    e.selected = .Some(0)
+    assert e.under(pos(150.0, 100.0)) == .Nothing
+    e.update(.Tool { t: .Text })
+    e.update(.Press { p: pos(100.0, 75.0), pan: false })
+    e.selected = .Some(0)
+    assert e.entry.open && e.under(pos(150.0, 100.0)) == .Nothing
+}
+
+/// The width text really takes, as a share of its size.
+priv fn real_width(text: str) -> f32 needs { ui.WindowHost } {
+    let w: f32 = 0.0
+    let _ = (try offscreen<Msg>(40, 40, false) { mut win, mut scene =>
+        let _ = scene.step_host_with((), mut win) { _s, mut v => w = v.measure_text(text, text_font(100.0)) / 100.0 }
+    }).ok()
+    w
+}
+
+@target(os: "macos")
+test "the frame around text fits it" {
+    provide { ui.WindowHost } {
+        for text in ["Look at this button", "Click here!", "Willi (illi)", "NOT THIS ONE", "10:45, $1,299.00", "émigré"] {
+            let m = kliq_core.Mark { shape: .Text { at: pos(0.0, 0.0), text: text.clone(), size: 1.0 } }
+            let share = m.bounds().w / real_width(text)
+            assert share > 0.88 && share < 1.15
+        }
+    }
+}
+
+@target(os: "macos")
+test "the pointer and the keys reach the handles" {
+    provide { ui.WindowHost } {
+        let size = ui.Size { w: 640.0, h: 460.0 }
+        let s = App { displays: [LAB], settings: kliq_core.Settings.defaults(true) }
+        s.editors.push(Editor.new(1, kliq_core.test_card(800, 400), LAB))
+        s.editors[0].update(.Room { size: stage_of(size) })
+        s.editors[0].update(.Tool { t: .Box })
+        let win = ui.Window.open(size.w, size.h, "", .Dark, .Headless { scale: .Retina2x })
+        defer win.close()
+        let scene = ui.Scene.open<Msg>(512, size.w, size.h)
+        scene.prefer(.Instant)
+        let w: Win = .Editor { id: 1 }
+        let _ = scene.step_host_with((), mut win, { _s, mut v => draw(w, s, mut v) })
+        poke(mut scene, mut win, w, mut s, .Down { x: 200.0, y: BAR + 80.0 })
+        poke(mut scene, mut win, w, mut s, .Move { x: 300.0, y: BAR + 160.0 })
+        poke(mut scene, mut win, w, mut s, .Up { x: 300.0, y: BAR + 160.0 })
+        assert s.editors[0].doc.marks.len() == 1 && s.editors[0].selected == .Some(0)
+        poke(mut scene, mut win, w, mut s, .Move { x: 301.0, y: BAR + 161.0 })
+        assert s.editors[0].hover == .Grip { grip: .Edge { x: 1, y: 1 } }
+        poke(mut scene, mut win, w, mut s, .Move { x: 250.0, y: BAR + 120.0 })
+        assert s.editors[0].hover == .Nothing
+        let was = s.editors[0].doc.marks[0].bounds()
+        poke(mut scene, mut win, w, mut s, .Key { key: .Right })
+        poke(mut scene, mut win, w, mut s, .Key { key: .Down, mods: ui.Mods { shift: true } })
+        assert s.editors[0].doc.marks[0].bounds() == was.moved(2.0, 20.0)
+        poke(mut scene, mut win, w, mut s, .Key { key: .Char { ch: 'd' }, mods: ui.Mods { cmd: true } })
+        assert s.editors[0].doc.marks.len() == 2 && s.editors[0].selected == .Some(1)
+        poke(mut scene, mut win, w, mut s, .Key { key: .Char { ch: '[' }, mods: ui.Mods { cmd: true } })
+        assert s.editors[0].selected == .Some(0)
+        poke(mut scene, mut win, w, mut s, .Key { key: .Char { ch: ']' }, mods: ui.Mods { cmd: true } })
+        assert s.editors[0].selected == .Some(1)
+        poke(mut scene, mut win, w, mut s, .Key { key: .Backspace })
+        assert s.editors[0].doc.marks.len() == 1 && s.editors[0].selected is .None
+    }
+}
+
+@target(os: "macos")
+test "a bent arrow is in the exported picture where it is on the screen" {
+    provide { ui.WindowHost } {
+        let d = kliq_core.Document.new(kliq_core.Raster.filled(400, 200, 0xffffffff))
+        d.add(kliq_core.Mark { shape: .Arrow { from: pos(50.0, 150.0), to: pos(350.0, 150.0), bend: pos(0.0, -0.4) }, color: 0x0000ff, width: 8.0 })
+        let out = flatten(d)?
+        // The middle of the shaft, its start and the head, and nothing along the straight line.
+        assert out.at(200, 30) == 0x0000ffff && out.at(50, 150) == 0x0000ffff && out.at(341, 138) == 0x0000ffff && out.at(200, 150) == 0xffffffff
+    }
+}
