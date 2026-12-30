@@ -316,6 +316,10 @@ uint32_t kliq_window_overlay(const uint8_t *title, size_t len) {
     }
 }
 
+uint32_t kliq_window_keyboard(const uint8_t *title, size_t len) {
+    @autoreleasepool { return [NSApp.keyWindow.title isEqualToString:kliq_mac_text(title, len)]; }
+}
+
 // Dragging a file out
 
 @interface KliqDrag : NSObject <NSDraggingSource>

@@ -199,12 +199,20 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
         .Compare => {
             // The turn after the job ran: the overlay has been drawn and shown.
             if !s.overlay.is_open() { return true }
-            c.rounds.push((now - c.pressed_ns) / 1000)
             if c.rounds.len() < ROUNDS {
-                s.close_overlay()
-                c.go(.Open, 150)
+                c.rounds.push((now - c.pressed_ns) / 1000)
+                if c.rounds.len() < ROUNDS {
+                    s.close_overlay()
+                    c.go(.Open, 150)
+                } else {
+                    // The keyboard follows a moment after the window.
+                    c.go(.Compare, 300)
+                }
                 return true
             }
+            let typing = false
+            for i in 0..s.displays.len() { if kliq_native.Desktop.has_keyboard(overlay_title(i)) { typing = true } }
+            c.say("keyboard", typing, if typing { "Escape and the other keys reach the overlay" } else { "it stayed with another window" })
             let first = c.rounds[0]
             let times = c.rounds.clone()
             times.sort()

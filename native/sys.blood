@@ -196,6 +196,7 @@ pub extern service Sys {
     fn scroll(dx: i32, dy: i32) -> u32 = "kliq_scroll"
 
     fn window_overlay(title: [u8]) -> u32 = "kliq_window_overlay"
+    fn window_keyboard(title: [u8]) -> u32 = "kliq_window_keyboard"
     fn app_activate() = "kliq_app_activate"
     fn drag_file(path: [u8]) -> u32 = "kliq_drag_file"
     fn app_listed(on: u32) = "kliq_app_listed"

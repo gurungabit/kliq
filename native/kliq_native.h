@@ -247,6 +247,7 @@ uint32_t kliq_scroll(int32_t dx, int32_t dy);
 
 // Window touches the UI toolkit has no call for. `title` names one of this app's windows.
 uint32_t kliq_window_overlay(const uint8_t *title, size_t len);
+uint32_t kliq_window_keyboard(const uint8_t *title, size_t len);  // 1 when it gets what is typed
 void kliq_app_activate(void);
 // Drags a file out of the app's front window, for the mouse button that is already down. Returns 0
 // when the button is up or the system refuses. The drop itself may end after this returns.

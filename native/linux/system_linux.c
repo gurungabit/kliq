@@ -542,6 +542,15 @@ uint32_t kliq_window_overlay(const uint8_t *title, size_t len) {
     return 1;
 }
 
+uint32_t kliq_window_keyboard(const uint8_t *title, size_t len) {
+    if (!g_x) return 0;
+    xcb_window_t w = titled(g_screen->root, (const char *)title, len, 3);
+    xcb_get_input_focus_reply_t *r = xcb_get_input_focus_reply(g_x, xcb_get_input_focus(g_x), NULL);
+    bool here = r && w != XCB_NONE && r->focus == w;
+    free(r);
+    return here ? 1u : 0u;
+}
+
 void kliq_app_listed(uint32_t on) { (void)on; }  // docks list windows, not programs
 void kliq_app_activate(void) {}  // the toolkit asks for the keyboard when it opens a window
 

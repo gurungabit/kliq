@@ -96,6 +96,7 @@ priv layer QuietDesktop: kliq_native.Desktop {
     fn opens_at_login() -> bool { false }
     fn set_opens_at_login(on: bool) -> bool { false }
     fn raise_overlay(title: str) -> bool { true }
+    fn has_keyboard(title: str) -> bool { true }
     fn activate() {}
     fn drag_file(path: str) -> bool { false }
     fn scroll_access() -> kliq_native.ScrollAccess { .Never }

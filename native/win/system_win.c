@@ -674,19 +674,42 @@ static BOOL CALLBACK same_title(HWND hwnd, LPARAM ctx) {
     return FALSE;
 }
 
-uint32_t kliq_window_overlay(const uint8_t *title, size_t len) {
+static HWND titled(const uint8_t *title, size_t len) {
     wchar_t *want = kliq_win_wide(title, len);
-    if (!want) return 0;
     Find f = { .title = want };
-    EnumThreadWindows(GetCurrentThreadId(), same_title, (LPARAM)&f);
+    if (want) EnumThreadWindows(GetCurrentThreadId(), same_title, (LPARAM)&f);
     free(want);
-    if (!f.hwnd) return 0;
+    return f.hwnd;
+}
+
+// Windows lets a program bring its window to the front only right after the user has touched that
+// program. That isn't so when the timer ends, or when someone goes on typing after the shortcut.
+// Once the hidden window is in front, Kliq may bring any of its own there.
+static void take_front(void) {
+    HWND front = GetForegroundWindow();
+    DWORD pid = 0, thread = front ? GetWindowThreadProcessId(front, &pid) : 0;
+    if (pid == GetCurrentProcessId() || (SetForegroundWindow(g_host) && GetForegroundWindow() == g_host)) return;
+    // Windows sharing their input may do it at any time. One that hangs would hang Kliq too.
+    if (!thread || IsHungAppWindow(front) || !AttachThreadInput(GetCurrentThreadId(), thread, TRUE)) return;
+    SetForegroundWindow(g_host);
+    AttachThreadInput(GetCurrentThreadId(), thread, FALSE);
+}
+
+uint32_t kliq_window_keyboard(const uint8_t *title, size_t len) {
+    HWND hwnd = titled(title, len);
+    return hwnd && GetForegroundWindow() == hwnd && GetFocus() == hwnd;
+}
+
+uint32_t kliq_window_overlay(const uint8_t *title, size_t len) {
+    HWND hwnd = titled(title, len);
+    if (!hwnd) return 0;
+    take_front();
     // No opening animation, rounded corners or shadow: the overlay has to look like the screen.
     BOOL off = TRUE;
-    DwmSetWindowAttribute(f.hwnd, 3 /* DWMWA_TRANSITIONS_FORCEDISABLED */, &off, sizeof off);
+    DwmSetWindowAttribute(hwnd, 3 /* DWMWA_TRANSITIONS_FORCEDISABLED */, &off, sizeof off);
     DWORD square = 1;  // DWMWCP_DONOTROUND
-    DwmSetWindowAttribute(f.hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &square, sizeof square);
-    SetWindowPos(f.hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &square, sizeof square);
+    SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     return 1;
 }
 

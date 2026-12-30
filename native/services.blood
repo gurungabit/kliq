@@ -156,6 +156,8 @@ pub service Desktop {
     fn set_opens_at_login(on: bool) -> bool
     /// Raises the app's window called `title` above everything, menu bar included.
     fn raise_overlay(title: str) -> bool
+    /// Whether the app's window called `title` gets what is typed.
+    fn has_keyboard(title: str) -> bool
     fn activate()
     /// Drags a file out of the front window with the mouse button that is down; false when it is up.
     fn drag_file(path: str) -> bool
@@ -418,6 +420,7 @@ pub layer Desktop.Live: Desktop needs { Sys } {
     fn opens_at_login() -> bool { Sys.login_item() != 0 }
     fn set_opens_at_login(on: bool) -> bool { Sys.login_item_set(if on { 1 } else { 0 }) != 0 }
     fn raise_overlay(title: str) -> bool { Sys.window_overlay(title) != 0 }
+    fn has_keyboard(title: str) -> bool { Sys.window_keyboard(title) != 0 }
     fn activate() { Sys.app_activate() }
     fn drag_file(path: str) -> bool { Sys.drag_file(path) != 0 }
     fn scroll_access() -> ScrollAccess {
