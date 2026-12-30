@@ -7,6 +7,7 @@
 // The command can't be told to pause. A pause ends it, going on starts it again with a file of its
 // own, and at the end the parts are joined without encoding anything again.
 #include "kliq_linux.h"
+#include "encode_linux.h"
 #include <gio/gio.h>
 #include <glib/gstdio.h>
 #include <signal.h>
@@ -121,10 +122,9 @@ static GPtrArray *command(const Recorder *r, uint32_t node, const char *path) {
     // A computer that is too slow drops frames here instead of falling behind.
     add(a, "! video/x-raw,framerate=" FPS " ! queue leaky=downstream max-size-buffers=5 max-size-bytes=0 max-size-time=0 ! videoconvert ! videoscale");
     addf(a, "! video/x-raw,format=%s,width=%u,height=%u,pixel-aspect-ratio=1/1,colorimetry=bt709", strcmp(g_video, "vah264enc") == 0 ? "NV12" : "I420", w, h);
-    uint32_t kbits = MAX((uint32_t)((double)w * h * 1.6 / 1000), 1500u);
-    if (strcmp(g_video, "x264enc") == 0) addf(a, "! x264enc speed-preset=veryfast bframes=0 key-int-max=60 bitrate=%u", kbits);
-    else if (strcmp(g_video, "vah264enc") == 0) addf(a, "! vah264enc b-frames=0 key-int-max=60 bitrate=%u", kbits);
-    else addf(a, "! openh264enc gop-size=60 bitrate=%u", kbits * 1000);
+    char *encoder = kliq_linux_encoder(g_video, w, h, false);
+    addf(a, "! %s", encoder);
+    g_free(encoder);
     add(a, "! h264parse ! " WAIT " ! m.");
     static const char plain[] = "! " WAIT " ! audioconvert ! audioresample ! audio/x-raw,rate=48000,channels=2";
     bool computer = k->sound && g_sound, mic = k->microphone && g_mixes;

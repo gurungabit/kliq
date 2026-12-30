@@ -40,7 +40,7 @@ Escape cancels. A new capture waits on a small card in the corner of the screen 
 - The computer stays awake. When less than 1 GB is free, Kliq stops and saves what it has.
 - If Kliq or the computer crashes, the file still plays, up to the last few seconds.
 
-**Trimming:** press Trim on the card that appears after a recording, or pick one under "Trim a recording" in Kliq's menu, which has the last ten in the save folder. Drag either end of the film strip, or use the arrow keys, with Shift for a whole second. Drag the middle of the yellow box to move it as a whole; click in it to see a moment. Play or the space bar plays the part you keep, with its sound; Linux can't do that yet.
+**Trimming:** press Trim on the card that appears after a recording, or pick one under "Trim a recording" in Kliq's menu, which has the last ten in the save folder. Drag either end of the film strip, or use the arrow keys, with Shift for a whole second. Drag the middle of the yellow box to move it as a whole; click in it to see a moment. Play or the space bar plays the part you keep, with its sound.
 
 - **Save** writes the part to a new MP4 next to the recording, which stays as it is. Nothing you cut off is in the new file.
 - **Save as GIF** makes a GIF without sound, at most 15 pictures a second and 960 pixels wide or high. Ten seconds take about 0.6 MB when little moves and 20 MB for full-screen video.
@@ -96,7 +96,7 @@ cc -std=c23 -Inative tests/mix_test.c native/mix.c -lm -o /tmp/mix && /tmp/mix  
 cc -std=c23 -Inative tests/gif_test.c native/gif.c -lm -o /tmp/gif && /tmp/gif    # the GIF writer
 ```
 
-`tests/clip_mac_test.m` (trimming) and `tests/ocr_test.m` (words and their places) are for macOS, and `tests/clip_win_test.c` (playing) is for Windows; the command that builds each is in its first lines.
+`tests/clip_mac_test.m` (trimming) and `tests/ocr_test.m` (words and their places) are for macOS, `tests/clip_win_test.c` (playing) is for Windows and `tests/clip_linux_test.c` (playing and trimming) for Linux; the command that builds each is in its first lines.
 
 With no other Kliq running, this runs the real app through its main jobs on the real screen and prints what passed. It takes about 20 seconds, uses the clipboard, and saves pictures of Kliq's own test pattern in the folder you name, which must exist:
 

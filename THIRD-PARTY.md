@@ -16,6 +16,7 @@ On Linux, Kliq also uses these libraries. They are not part of this repository:
 | GLib and GIO | LGPL 2.1 or later | The system's own |
 | libxcb, libpng, FreeType, HarfBuzz, Fontconfig, Wayland, xkbcommon, D-Bus | Permissive licenses (D-Bus: AFL 2.1 or GPL 2) | The system's own |
 | GStreamer, with the encoder it finds: x264 (GPL 2 or later), OpenH264 (BSD) or the graphics driver's | LGPL 2.1 or later | A separate program for screen recording, if the user installs it |
+| PulseAudio's client library, or PipeWire's in its place | LGPL 2.1 or later | The system's own, loaded to play a recording's sound if it is there |
 | Tesseract | Apache 2.0 | A separate program, if the user installs it |
 
 ## Blood and Switchblade

@@ -6,7 +6,9 @@
 // from outside it can reach the new file. Everything goes through sockets in GStreamer's own packet
 // format (`gdpdepay`), which carries the times along.
 #include "kliq_linux.h"
+#include "encode_linux.h"
 #include "gif.h"
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <gio/gio.h>
@@ -341,8 +343,10 @@ static uint32_t key_before(const Track *v, uint32_t i) {
 
 typedef struct Clip Clip;
 typedef struct Want { uint64_t ms; uint32_t slot, max_w, max_h; } Want;
-typedef struct Ready { KliqClipPicture is; uint8_t *rgba; } Ready;
-typedef struct Child { GSubprocess *p; Clip *clip; bool saving; } Child;
+typedef struct Ready { KliqClipPicture is; uint8_t *rgba; bool played; } Ready;
+// What a command runs for: to look, to save, or one time of playing, which are counted from there on.
+enum { LOOKING, SAVING };
+typedef struct Child { GSubprocess *p; Clip *clip; uint32_t job; } Child;
 
 struct Clip {
     uint32_t refs;
@@ -352,6 +356,7 @@ struct Clip {
     bool open, saving, cancelled;
     GQueue wants[2], ready;  // the large picture and the film strip have a thread each
     bool looks[2];
+    uint32_t playing;        // which time it is playing, or 0
     GCond asked;
     GPtrArray *children;
     _Atomic uint32_t progress, moves;
@@ -377,28 +382,28 @@ static void tell(const Clip *c, uint32_t what) {  // with g_mu
     if (c == g_clip) kliq_linux_push(KLIQ_EVENT_CLIP, what, kliq_now_ns());
 }
 
-static void kill_children(Clip *c, bool only_saving) {  // with g_mu
+static void kill_children(Clip *c, uint32_t job) {  // with g_mu
     for (guint i = 0; i < c->children->len; i++) {
         Child *k = c->children->pdata[i];
-        if (k->saving || !only_saving) g_subprocess_force_exit(k->p);
+        if (k->job == job) g_subprocess_force_exit(k->p);
     }
 }
 
 // Talking to GStreamer
 
 // Starts a pipeline. It finds `fds` from 3 on, which are closed here.
-static bool start(Child *k, Clip *c, bool saving, const char *pipeline, const int *fds, int count) {
+static bool start(Child *k, Clip *c, uint32_t job, const char *pipeline, const int *fds, int count) {
     GSubprocessLauncher *l = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE);
     for (int i = 0; i < count; i++) g_subprocess_launcher_take_fd(l, fds[i], 3 + i);
     char *line = g_strconcat("gst-launch-1.0 -q ", pipeline, NULL), **words = g_strsplit(line, " ", -1);
-    *k = (Child){ .p = g_subprocess_launcher_spawnv(l, (const gchar *const *)words, NULL), .clip = c, .saving = saving };
+    *k = (Child){ .p = g_subprocess_launcher_spawnv(l, (const gchar *const *)words, NULL), .clip = c, .job = job };
     g_strfreev(words);
     g_free(line);
     g_object_unref(l);
     if (!k->p) return false;
     g_mutex_lock(&g_mu);
     g_ptr_array_add(c->children, k);
-    if (c != g_clip || (saving && c->cancelled)) g_subprocess_force_exit(k->p);
+    if (c != g_clip || (job == SAVING && c->cancelled) || (job > SAVING && c->playing != job)) g_subprocess_force_exit(k->p);
     g_mutex_unlock(&g_mu);
     return true;
 }
@@ -514,7 +519,7 @@ struct Decoder {
     uint32_t asked, answered;  // how often it was told to hand out everything, and did
 };
 
-static bool start_decoder(Decoder *d, Clip *c, bool saving, const char *caps, const char *steps) {
+static bool start_decoder(Decoder *d, Clip *c, uint32_t job, const char *caps, const char *steps) {
     int pair[2];
     if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) != 0) return false;
     *d = (Decoder){ .clip = c, .fd = pair[0], .out = g_byte_array_new(), .asked = 1 };
@@ -522,7 +527,7 @@ static bool start_decoder(Decoder *d, Clip *c, bool saving, const char *caps, co
     add_text(d->out, CAPS, caps);
     add_segment(d->out, 0);
     char *line = g_strdup_printf("fdsrc fd=3 blocksize=262144 ! gdpdepay ! %s ! gdppay ! fdsink fd=3", steps);
-    bool ok = start(&d->child, c, saving, line, &pair[1], 1);
+    bool ok = start(&d->child, c, job, line, &pair[1], 1);
     g_free(line);
     return ok;
 }
@@ -659,7 +664,7 @@ static gpointer look_thread(gpointer data) {
             if (d.out && (new_w != w || new_h != h || tries > 0)) stop_decoder(&d);
             if (!d.out) {
                 char *steps = picture_steps(which == 0 ? 0 : 4, "RGBA", w = new_w, h = new_h);
-                bool ok = start_decoder(&d, c, false, v->caps, steps);
+                bool ok = start_decoder(&d, c, LOOKING, v->caps, steps);
                 g_free(steps);
                 if (!ok) break;
             }
@@ -670,7 +675,8 @@ static gpointer look_thread(gpointer data) {
             if (closed) break;
         }
         g_mutex_lock(&g_mu);
-        if (got && c == g_clip) {
+        // One that was wanted before playing began would show the wrong moment now.
+        if (got && c == g_clip && !(want->slot == 0 && c->playing)) {
             Ready *r = g_new(Ready, 1);
             *r = (Ready){ .is = { .ms = want->ms, .slot = want->slot, .w = w, .h = h }, .rgba = d.data };
             d.data = NULL;
@@ -688,14 +694,356 @@ static gpointer look_thread(gpointer data) {
     return NULL;
 }
 
-// Saving
+// Reading a part from its start to its end
 
 #define WAIT "queue max-size-time=10000000000 max-size-bytes=0 max-size-buffers=0"
 #define RATE 48000
 #define FRAME 8u  // two channels of 32-bit floats
 
+static const char *g_sound_decoder;  // found by kliq_clip_can
+
+static bool more_video(Decoder *d) {
+    const Track *v = &d->clip->movie.video;
+    while (d->next <= d->last && d->out->len < 1u << 18) {
+        uint32_t i = d->next++;
+        if (!add_piece(d->out, d->clip->fd, &v->all[i], (uint64_t)(shown(v, i) + 1) * SECOND, v->all[i].key ? 0 : DELTA_UNIT)) return false;
+    }
+    return d->out->len > 0;
+}
+
+// Begins to decode pictures `first` to `last`.
+static bool decode_part(Clip *c, uint32_t job, Decoder *d, const char *format, uint32_t w, uint32_t h, uint32_t first, uint32_t last) {
+    const Track *v = &c->movie.video;
+    char *steps = picture_steps(0, format, w, h);
+    bool ok = start_decoder(d, c, job, v->caps, steps);
+    g_free(steps);
+    if (!ok) return false;
+    d->next = d->last = stored(v, first);
+    for (uint32_t n = first; n <= last; n++) {
+        d->next = MIN(d->next, stored(v, n));
+        d->last = MAX(d->last, stored(v, n));
+    }
+    d->next = key_before(v, d->next);
+    d->more = more_video;
+    return true;
+}
+
+// The next picture of the part, in the order they show.
+static bool next_picture(Decoder *d, uint32_t first, uint32_t last, uint32_t *n) {
+    for (uint32_t type; (type = next_packet(d)) != 0;) {
+        if (type != BUFFER || d->pts < SECOND || d->pts > (uint64_t)d->clip->movie.video.count * SECOND) continue;
+        *n = (uint32_t)(d->pts / SECOND) - 1;
+        if (*n >= first && *n <= last) return true;
+    }
+    return false;
+}
+
+#define EARLIEST (100 * SECOND)  // keeps times above zero that lie before the film's start
+
+static bool more_sound(Decoder *d) {
+    const Track *t = &d->clip->movie.sound;
+    while (d->next <= d->last && d->out->len < 1u << 16) {
+        uint32_t i = d->next++;
+        if (!add_piece(d->out, d->clip->fd, &t->all[i], (uint64_t)(when(t, i) + EARLIEST), 0)) return false;
+    }
+    return d->out->len > 0;
+}
+
+// Takes the next frames of a part, or silence when there is no data.
+typedef bool (*TakeSound)(void *who, const uint8_t *data, int64_t frames);
+
+// Decodes the sound of a part, exactly from its first frame to its last, less what is missing at its
+// end. `late` is how many frames later to begin.
+static bool read_sound(Clip *c, uint32_t job, int64_t start_at, int64_t end_at, int64_t late, TakeSound take, void *who) {
+    const Track *t = &c->movie.sound;
+    int64_t skip = scaled(start_at, RATE, SECOND) + late, total = scaled(end_at, RATE, SECOND) - skip, at = 0;
+    Decoder d = { 0 };
+    char *steps = g_strdup_printf("%s ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,rate=%d,channels=2,layout=interleaved",
+        strstr(t->caps, "x-opus") ? "opusdec" : g_sound_decoder, RATE);
+    bool ok = start_decoder(&d, c, job, t->caps, steps), any = false;
+    g_free(steps);
+    // A few pieces from before the part, because each one overlaps the next.
+    while (d.next + 1 < t->count && when(t, d.next + 1) < start_at) d.next++;
+    d.next -= MIN(d.next, 4u);
+    d.last = t->count - 1;
+    while (d.last > d.next && when(t, d.last) >= end_at) d.last--;
+    d.more = more_sound;
+    for (uint32_t type; ok && at < total && (type = next_packet(&d)) != 0;) {
+        if (type != BUFFER || d.pts == NEVER) continue;
+        any = true;
+        int64_t frames = (int64_t)(d.len / FRAME), begins_at = scaled((int64_t)d.pts - EARLIEST, RATE, SECOND) - skip;
+        // Rounded times are off by a little. More than that is a hole, or sound that comes twice.
+        if (at > 0 && llabs(begins_at - at) <= RATE / 200) begins_at = at;
+        int64_t from = MAX(at - begins_at, 0), until = MIN(frames, total - begins_at);
+        if (until <= from) continue;
+        if (begins_at > at) { ok = take(who, NULL, begins_at - at); at = begins_at; }
+        ok = ok && take(who, d.data + from * FRAME, until - from);
+        at += until - from;
+    }
+    stop_decoder(&d);
+    return ok && any;
+}
+
+// Playing
+
+// PulseAudio's simple interface, which PipeWire has too. It says when a sound will be heard, which
+// GStreamer's command can't. It is loaded when it's needed, and without it a part plays silently.
+typedef struct PulseForm { int format; uint32_t rate; uint8_t channels; } PulseForm;
+typedef struct PulseRoom { uint32_t most, keep, begin, ask, record; } PulseRoom;
+static struct {
+    void *(*open)(const char *server, const char *app, int direction, const char *device, const char *name, const PulseForm *form, const void *map, const PulseRoom *room, int *error);
+    int (*write)(void *out, const void *data, size_t bytes, int *error);
+    uint64_t (*latency)(void *out, int *error);  // in microseconds
+    void (*close)(void *out);
+} g_pulse;
+
+static gpointer load_pulse(gpointer data) {
+    (void)data;
+    void *lib = dlopen("libpulse-simple.so.0", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) return NULL;
+    *(void **)&g_pulse.open = dlsym(lib, "pa_simple_new");
+    *(void **)&g_pulse.write = dlsym(lib, "pa_simple_write");
+    *(void **)&g_pulse.latency = dlsym(lib, "pa_simple_get_latency");
+    *(void **)&g_pulse.close = dlsym(lib, "pa_simple_free");
+    return g_pulse.open && g_pulse.write && g_pulse.latency && g_pulse.close ? &g_pulse : NULL;
+}
+
+static void *open_speakers(void) {
+    static GOnce once = G_ONCE_INIT;
+    if (!g_once(&once, load_pulse, NULL)) return NULL;
+    PulseForm form = { .format = 5, .rate = RATE, .channels = 2 };  // 32-bit floats, little-endian
+    PulseRoom room = { .most = UINT32_MAX, .keep = RATE / 10 * FRAME, .begin = UINT32_MAX, .ask = RATE / 50 * FRAME, .record = UINT32_MAX };
+    return g_pulse.open(NULL, "Kliq", 1, NULL, "Recording", &form, NULL, &room, NULL);
+}
+
+typedef struct Play {
+    Clip *clip;
+    uint32_t turn;
+    int64_t from, to;
+    uint32_t max_w, max_h;
+    _Atomic bool ready;    // the first picture is there, and the sound may begin
+    _Atomic bool alone;    // the pictures don't wait for the sound any more, which ends then
+    _Atomic bool silent;   // there is no sound, or no more of it
+    _Atomic int64_t zero;  // when the film's start was heard, or would have been
+    _Atomic int64_t known; // when that was last found out; 0 before the first sound
+} Play;
+
+static int64_t now_ns(void) { return (int64_t)kliq_now_ns(); }
+
+static bool play_over(const Play *p) {
+    g_mutex_lock(&g_mu);
+    bool over = p->clip != g_clip || p->clip->playing != p->turn;
+    g_mutex_unlock(&g_mu);
+    return over;
+}
+
+typedef struct Voice { Play *play; void *out; int64_t written; bool begun; } Voice;
+
+static bool voice_over(const Voice *v) { return atomic_load(&v->play->alone) || play_over(v->play); }
+
+// Finds out what is being heard now.
+static bool hear(const Voice *v) {
+    Play *p = v->play;
+    int error = 0;
+    int64_t late = (int64_t)g_pulse.latency(v->out, &error) * 1000, now = now_ns();
+    if (error) return false;
+    int64_t heard = scaled(v->written, SECOND, RATE) - late;
+    if (heard < 2 * MS) return true;  // it hasn't begun
+    int64_t zero = now - heard - p->from, before = atomic_load(&p->zero);
+    // It is only roughly known at each moment, and evened out so that the pictures don't stutter.
+    if (atomic_load(&p->known) && llabs(zero - before) < 40 * MS) zero = before + (zero - before) / 8;
+    atomic_store(&p->zero, zero);
+    atomic_store(&p->known, now);
+    return true;
+}
+
+static bool speak(void *who, const uint8_t *data, int64_t frames) {
+    static const uint8_t silence[RATE / 100 * FRAME];
+    Voice *v = who;
+    while (!v->begun && !atomic_load(&v->play->ready)) {
+        if (voice_over(v)) return false;
+        g_usleep(2000);
+    }
+    v->begun = true;
+    while (frames > 0) {
+        int64_t n = MIN(frames, RATE / 100);
+        // This waits while enough is on its way.
+        if (voice_over(v) || g_pulse.write(v->out, data ? data : silence, (size_t)n * FRAME, NULL) < 0) return false;
+        v->written += n;
+        frames -= n;
+        if (data) data += n * FRAME;
+        if (!hear(v)) return false;
+    }
+    return true;
+}
+
+static gpointer voice_thread(gpointer data) {
+    Voice v = { .play = data };
+    Play *p = v.play;
+    if ((v.out = open_speakers())) {
+        read_sound(p->clip, p->turn, p->from, p->to, 0, speak, &v);
+        // Where the sound ends early or is damaged, it is silent. That keeps the time to the end.
+        bool ok = speak(&v, NULL, scaled(p->to - p->from, RATE, SECOND) - v.written);
+        while (ok && !voice_over(&v)) {
+            g_usleep(10000);
+            ok = hear(&v);
+        }
+        g_pulse.close(v.out);  // drops what hasn't been heard
+    }
+    atomic_store(&p->silent, true);
+    return NULL;
+}
+
+// Takes back a picture of playing that nobody has looked at.
+static bool take_back(Clip *c) {  // with g_mu
+    for (GList *l = c->ready.head; l; l = l->next) {
+        Ready *r = l->data;
+        if (!r->played) continue;
+        g_queue_delete_link(&c->ready, l);
+        g_free(r->rgba);
+        g_free(r);
+        return true;
+    }
+    return false;
+}
+
+// Puts a copy of the picture out, with the moment it shows.
+static void hand(const Play *p, const uint8_t *rgba, uint32_t w, uint32_t h, uint64_t ms) {
+    Clip *c = p->clip;
+    Ready *r = g_new(Ready, 1);
+    *r = (Ready){ .is = { .ms = ms, .w = w, .h = h }, .rgba = g_memdup2(rgba, (size_t)w * h * 4), .played = true };
+    g_mutex_lock(&g_mu);
+    if (c == g_clip && c->playing == p->turn) {
+        // The event of the one it replaces is still waiting.
+        bool told = take_back(c);
+        g_queue_push_tail(&c->ready, r);
+        if (!told) tell(c, KLIQ_CLIP_PICTURE);
+        r = NULL;
+    }
+    g_mutex_unlock(&g_mu);
+    if (r) g_free(r->rgba);
+    g_free(r);
+}
+
+// The sound keeps the time, and the computer's clock does when there is none or it stops, as when
+// the headphones are unplugged.
+static void play_pictures(Play *p, Decoder *d) {
+    const Track *v = &p->clip->movie.video;
+    uint32_t w, h, n = 0, first = picture_at(v, p->from + MS - 1), last = picture_at(v, p->to - 1);
+    fit(v, p->max_w, p->max_h, &w, &h);
+    size_t size = (size_t)w * h * 4;
+    if (!decode_part(p->clip, p->turn, d, "RGBA", w, h, first, last) || !next_picture(d, first, last, &n) || d->len != size) return;
+    uint8_t *rgba = d->data;  // what shows; the decoder holds the one after it
+    d->data = NULL;
+    d->room = 0;
+    bool more = next_picture(d, first, last, &n) && d->len == size, fresh = true, loud = !atomic_load(&p->silent);
+    int64_t begun = now_ns(), handed = 0, at = p->from;
+    atomic_store(&p->ready, true);
+    if (!loud) atomic_store(&p->zero, begun - p->from);
+    while (!play_over(p)) {
+        int64_t now = now_ns(), known = atomic_load(&p->known);
+        // Sleeping speakers, wireless ones above all, can take a second or two to wake up.
+        if (loud && (atomic_load(&p->silent) || now - (known ? known : begun) > (known ? SECOND / 2 : 3 * SECOND))) {
+            loud = false;
+            atomic_store(&p->alone, true);
+            if (!known) atomic_store(&p->zero, now - p->from);
+        }
+        if (!loud || known) at = MAX(at, now - atomic_load(&p->zero));
+        // The last frames are a little less than the part, whose ends are whole milliseconds.
+        if (at >= p->to - 2 * MS) break;
+        // A computer that is too slow leaves pictures out, but not all of them.
+        while (more && begins(v, n) <= at / MS * MS + MS - 1 && (!fresh || now_ns() - handed < SECOND / 10)) {
+            uint8_t *old = rgba;
+            rgba = d->data;
+            d->data = old;
+            d->room = size;
+            fresh = true;
+            more = next_picture(d, first, last, &n) && d->len == size;
+        }
+        // A still screen may be one picture a second. It goes out again to move the line.
+        if (fresh || now - handed >= SECOND / 30) {
+            hand(p, rgba, w, h, (uint64_t)(at / MS));
+            handed = now;
+            fresh = false;
+        }
+        g_usleep(4000);
+    }
+    g_free(rgba);
+}
+
+static gpointer play_thread(gpointer data) {
+    Play *p = data;
+    Clip *c = p->clip;
+    bool sound = c->movie.sound.count > 0 && c->movie.sound.caps && g_sound_decoder;
+    if (!sound) atomic_store(&p->silent, true);
+    GThread *voice = sound ? g_thread_new("kliq-clip-voice", voice_thread, p) : NULL;
+    Decoder d = { 0 };
+    play_pictures(p, &d);
+    g_mutex_lock(&g_mu);
+    if (c->playing == p->turn) {
+        c->playing = 0;
+        tell(c, KLIQ_CLIP_PLAYED);
+    }
+    kill_children(c, p->turn);
+    g_mutex_unlock(&g_mu);
+    atomic_store(&p->alone, true);
+    stop_decoder(&d);
+    if (voice) g_thread_join(voice);
+    g_mutex_lock(&g_mu);
+    drop(c);
+    g_mutex_unlock(&g_mu);
+    g_free(p);
+    return NULL;
+}
+
+// Takes waiting events about recordings away: those with this number, or all. Only the UI thread
+// takes events, and only it calls this.
+static void forget(uint32_t id) {
+    KliqEvent kept[64];
+    uint32_t n = 0;
+    for (KliqEvent e; n < 64 && kliq_next_event(&e);) if (e.kind != KLIQ_EVENT_CLIP || (id && e.id != id)) kept[n++] = e;
+    for (uint32_t i = 0; i < n; i++) kliq_linux_push(kept[i].kind, kept[i].id, kept[i].t_ns);
+}
+
+static void pause_playing(void) {  // with g_mu
+    Clip *c = g_clip;
+    if (c) {
+        if (c->playing) kill_children(c, c->playing);
+        c->playing = 0;
+        take_back(c);
+    }
+    forget(KLIQ_CLIP_PLAYED);
+}
+
+uint32_t kliq_clip_play(uint64_t from_ms, uint64_t to_ms, uint32_t max_w, uint32_t max_h) {
+    static uint32_t turns = SAVING;
+    g_mutex_lock(&g_mu);
+    pause_playing();
+    Clip *c = g_clip;
+    bool ok = c && c->open && max_w > 0 && max_h > 0 && from_ms < to_ms && from_ms < (uint64_t)(c->movie.length / MS);
+    if (ok) {
+        Play *p = g_new0(Play, 1);
+        if (++turns <= SAVING) turns = SAVING + 1;
+        *p = (Play){ .clip = c, .turn = turns, .from = (int64_t)from_ms * MS, .to = MIN((int64_t)MIN(to_ms, (uint64_t)(c->movie.length / MS + 1)) * MS, c->movie.length), .max_w = max_w, .max_h = max_h };
+        c->playing = p->turn;
+        c->refs++;
+        g_thread_unref(g_thread_new("kliq-clip-play", play_thread, p));
+    }
+    g_mutex_unlock(&g_mu);
+    return ok ? 1u : 0u;
+}
+
+// The threads see it within moments, and end by themselves.
+void kliq_clip_pause(void) {
+    g_mutex_lock(&g_mu);
+    pause_playing();
+    g_mutex_unlock(&g_mu);
+}
+
+// Saving
+
 // What is installed; found once and kept.
-static const char *g_video, *g_sound, *g_sound_decoder;
+static const char *g_video, *g_sound;
 static bool g_reads;
 static GMutex g_can;  // guards these while they are looked for
 
@@ -729,7 +1077,7 @@ uint32_t kliq_clip_can(void) {
         }
         g_free(all);
     }
-    uint32_t can = g_reads ? KLIQ_CAN_GIF | (g_video ? KLIQ_CAN_TRIM : 0u) : 0u;
+    uint32_t can = g_reads ? KLIQ_CAN_GIF | KLIQ_CAN_PLAY | (g_video ? KLIQ_CAN_TRIM : 0u) : 0u;
     g_mutex_unlock(&g_can);
     return can;
 }
@@ -742,6 +1090,7 @@ typedef struct Save {
     uint32_t first, last;  // pictures, in the order they show
     int fd;                // the unfinished file
     int sound;             // where the encoder takes sound, or -1
+    int64_t sent;          // frames of it so far
     bool sound_ok;
 } Save;
 
@@ -771,45 +1120,12 @@ static bool choose(Save *s) {
     return s->to > s->from;
 }
 
-static bool more_video(Decoder *d) {
-    const Track *v = &d->clip->movie.video;
-    while (d->next <= d->last && d->out->len < 1u << 18) {
-        uint32_t i = d->next++;
-        if (!add_piece(d->out, d->clip->fd, &v->all[i], (uint64_t)(shown(v, i) + 1) * SECOND, v->all[i].key ? 0 : DELTA_UNIT)) return false;
-    }
-    return d->out->len > 0;
-}
-
-static bool decode_part(Save *s, Decoder *d, const char *format, uint32_t w, uint32_t h) {
-    const Track *v = &s->clip->movie.video;
-    char *steps = picture_steps(0, format, w, h);
-    bool ok = start_decoder(d, s->clip, true, v->caps, steps);
-    g_free(steps);
-    if (!ok) return false;
-    d->next = d->last = stored(v, s->first);
-    for (uint32_t n = s->first; n <= s->last; n++) {
-        d->next = MIN(d->next, stored(v, n));
-        d->last = MAX(d->last, stored(v, n));
-    }
-    d->next = key_before(v, d->next);
-    d->more = more_video;
+static bool next_of(Save *s, Decoder *d, uint32_t *n) {
+    if (!next_picture(d, s->first, s->last, n)) return false;
+    int64_t done = begins(&s->clip->movie.video, *n) - s->from;
+    atomic_store(&s->clip->progress, (uint32_t)CLAMP(scaled(done, 990, s->to - s->from), 0, 990));
     return true;
 }
-
-// The next picture of the part, in the order they show.
-static bool next_picture(Save *s, Decoder *d, uint32_t *n) {
-    for (uint32_t type; (type = next_packet(d)) != 0;) {
-        if (type != BUFFER || d->pts < SECOND || d->pts > (uint64_t)s->clip->movie.video.count * SECOND) continue;
-        *n = (uint32_t)(d->pts / SECOND) - 1;
-        if (*n < s->first || *n > s->last) continue;
-        int64_t done = begins(&s->clip->movie.video, *n) - s->from;
-        atomic_store(&s->clip->progress, (uint32_t)CLAMP(scaled(done, 990, s->to - s->from), 0, 990));
-        return true;
-    }
-    return false;
-}
-
-// Sound. Times are counted in samples from the start of the part.
 
 // AAC encoders put their sound this many samples late; what they get is taken from that much later on.
 static int64_t encoder_delay(void) {
@@ -819,66 +1135,31 @@ static int64_t encoder_delay(void) {
     return 0;
 }
 
-#define EARLIEST (100 * SECOND)  // keeps times above zero that lie before the film's start
-
-static bool more_sound(Decoder *d) {
-    const Track *t = &d->clip->movie.sound;
-    while (d->next <= d->last && d->out->len < 1u << 16) {
-        uint32_t i = d->next++;
-        if (!add_piece(d->out, d->clip->fd, &t->all[i], (uint64_t)(when(t, i) + EARLIEST), 0)) return false;
-    }
-    return d->out->len > 0;
-}
-
-static bool send_sound(Save *s, int64_t *at, const uint8_t *data, int64_t frames) {
+static bool send_sound(void *who, const uint8_t *data, int64_t frames) {
     static const uint8_t silence[4096 * FRAME];
+    Save *s = who;
     while (frames > 0) {
-        int64_t n = data ? frames : MIN(frames, 4096);
-        uint64_t pts = (uint64_t)scaled(*at, SECOND, RATE), end = (uint64_t)scaled(*at + n, SECOND, RATE);
+        int64_t n = data ? frames : MIN(frames, 4096), at = s->sent;
+        uint64_t pts = (uint64_t)scaled(at, SECOND, RATE), end = (uint64_t)scaled(at + n, SECOND, RATE);
         if (!send_buffer(s->clip, s->sound, data ? data : silence, (size_t)n * FRAME, pts, end - pts)) return false;
-        *at += n;
+        s->sent += n;
         frames -= n;
     }
     return true;
 }
 
 static bool cut_sound(Save *s) {
-    const Track *t = &s->clip->movie.sound;
-    int64_t skip = scaled(s->from, RATE, SECOND) + encoder_delay(), total = scaled(s->to, RATE, SECOND) - skip, at = 0;
-    Decoder d = { 0 };
-    char *steps = g_strdup_printf("%s ! audioconvert ! audioresample ! audio/x-raw,format=F32LE,rate=%d,channels=2,layout=interleaved",
-        strstr(t->caps, "x-opus") ? "opusdec" : g_sound_decoder, RATE);
-    bool ok = start_decoder(&d, s->clip, true, t->caps, steps);
-    g_free(steps);
-    // A few pieces from before the part, because each one overlaps the next.
-    while (d.next + 1 < t->count && when(t, d.next + 1) < s->from) d.next++;
-    d.next -= MIN(d.next, 4u);
-    d.last = t->count - 1;
-    while (d.last > d.next && when(t, d.last) >= s->to) d.last--;
-    d.more = more_sound;
     GByteArray *head = g_byte_array_new();
     add_text(head, STREAM_START, HELLO);
     add_text(head, CAPS, "audio/x-raw, format=(string)F32LE, rate=(int)48000, channels=(int)2, layout=(string)interleaved, channel-mask=(bitmask)0x3");
     add_segment(head, 0);
-    ok = ok && send_all(s->clip, s->sound, head->data, head->len);
+    bool ok = send_all(s->clip, s->sound, head->data, head->len);
     g_byte_array_free(head, TRUE);
-    bool any = false;
-    for (uint32_t type; ok && at < total && (type = next_packet(&d)) != 0;) {
-        if (type != BUFFER || d.pts == NEVER) continue;
-        any = true;
-        int64_t frames = (int64_t)(d.len / FRAME), begins_at = scaled((int64_t)d.pts - EARLIEST, RATE, SECOND) - skip;
-        // Rounded times are off by a little. More than that is a hole, or sound that comes twice.
-        if (at > 0 && llabs(begins_at - at) <= RATE / 200) begins_at = at;
-        int64_t from = MAX(at - begins_at, 0), until = MIN(frames, total - begins_at);
-        if (until <= from) continue;
-        if (begins_at > at) ok = send_sound(s, &at, NULL, begins_at - at);
-        ok = ok && send_sound(s, &at, d.data + from * FRAME, until - from);
-    }
-    stop_decoder(&d);
+    ok = ok && read_sound(s->clip, SAVING, s->from, s->to, encoder_delay(), send_sound, s);
     // This one keeps the last of what it got, so it gets something it may keep.
-    if (strcmp(g_sound, "voaacenc") == 0) ok = ok && send_sound(s, &at, NULL, 1600);
+    if (strcmp(g_sound, "voaacenc") == 0) ok = ok && send_sound(s, NULL, 1600);
     shutdown(s->sound, SHUT_WR);
-    return ok && any;
+    return ok;
 }
 
 static gpointer sound_thread(gpointer data) {
@@ -888,13 +1169,10 @@ static gpointer sound_thread(gpointer data) {
 }
 
 static char *encoder(const Track *v, bool sound) {
-    // The settings of record_linux.c, but with room to spare: at the recording's own rate, the second
-    // round of encoding could be seen. x264 takes no more of it than this quality needs.
-    uint32_t kbits = MAX((uint32_t)((double)v->w * v->h * 1.6 / 1000), 1500u) * 2;
+    char *video = kliq_linux_encoder(g_video, v->w, v->h, true);
     GString *a = g_string_new("mp4mux name=m ! fdsink fd=3 fdsrc fd=4 blocksize=262144 ! gdpdepay ! ");
-    if (strcmp(g_video, "x264enc") == 0) g_string_append_printf(a, "x264enc speed-preset=veryfast bframes=0 key-int-max=60 pass=qual quantizer=18 bitrate=%u", kbits * 2);
-    else if (strcmp(g_video, "vah264enc") == 0) g_string_append_printf(a, "vah264enc b-frames=0 key-int-max=60 bitrate=%u", kbits);
-    else g_string_append_printf(a, "openh264enc gop-size=60 bitrate=%u", kbits * 1000);
+    g_string_append(a, video);
+    g_free(video);
     // Only needed by the others, and it forgets how long a picture shows.
     if (strcmp(g_video, "x264enc") != 0) g_string_append(a, " ! h264parse");
     g_string_append(a, " ! " WAIT " ! m.");
@@ -922,13 +1200,13 @@ static bool save_mp4(Save *s) {
     if (sound && socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sounds) != 0) { close(pictures[0]); close(pictures[1]); return false; }
     Child enc = { 0 };
     char *line = encoder(v, sound);
-    bool ok = start(&enc, c, true, line, (int[]){ fcntl(s->fd, F_DUPFD_CLOEXEC, 3), pictures[1], sounds[1] }, sound ? 3 : 2);
+    bool ok = start(&enc, c, SAVING, line, (int[]){ fcntl(s->fd, F_DUPFD_CLOEXEC, 3), pictures[1], sounds[1] }, sound ? 3 : 2);
     g_free(line);
     s->sound = sounds[0];
     GThread *also = ok && sound ? g_thread_new("kliq-clip-sound", sound_thread, s) : NULL;
 
     Decoder d = { 0 };
-    ok = ok && decode_part(s, &d, strcmp(g_video, "vah264enc") == 0 ? "NV12" : "I420", v->w, v->h);
+    ok = ok && decode_part(c, SAVING, &d, strcmp(g_video, "vah264enc") == 0 ? "NV12" : "I420", v->w, v->h, s->first, s->last);
     // The decoder says how its pictures look, and the encoder has to know the same.
     GByteArray *head = g_byte_array_new();
     add_text(head, STREAM_START, HELLO);
@@ -947,7 +1225,7 @@ static bool save_mp4(Save *s) {
     size_t held_len = 0, held_room = 0;
     int64_t held_at = 0;
     while (ok) {
-        bool one = next_picture(s, &d, &n);
+        bool one = next_of(s, &d, &n);
         int64_t at = one ? MAX(begins(v, n) - s->from, 0) : s->to - s->from;
         // Not every encoder passes on how long the last one shows. If that is long, it comes again near its end.
         bool twice = held && !one && at - held_at > 100 * MS;
@@ -983,10 +1261,10 @@ static bool save_gif(Save *s) {
     g_mutex_lock(&g_gif);
     KliqGif *g = file ? kliq_gif_open(file, w, h) : NULL;
     Decoder d = { 0 };
-    bool ok = g && decode_part(s, &d, "RGBA", w, h);
+    bool ok = g && decode_part(s->clip, SAVING, &d, "RGBA", w, h, s->first, s->last);
     uint64_t beat = 0;
     uint32_t count = 0;
-    while (ok && next_picture(s, &d, &n)) {
+    while (ok && next_of(s, &d, &n)) {
         // The pictures of a GIF come at even times; one that shows at none of them is left out.
         while (s->from + (int64_t)beat * SECOND / fps + MS <= begins(v, n)) beat++;
         int64_t at = (int64_t)beat * SECOND / fps;
@@ -1042,10 +1320,6 @@ static char *hidden_name(const char *path) {
     return hidden;
 }
 
-// Playing is not written for this system yet, and kliq_clip_can says so.
-uint32_t kliq_clip_play(uint64_t from_ms, uint64_t to_ms, uint32_t max_w, uint32_t max_h) { return 0; }
-void kliq_clip_pause(void) {}
-
 uint32_t kliq_clip_save(const KliqClipSave *what, const uint8_t *path, size_t len) {
     uint32_t can = kliq_clip_can();
     if (!what || !(can & (what->kind == KLIQ_CLIP_GIF ? KLIQ_CAN_GIF : KLIQ_CAN_TRIM))) return 0;
@@ -1077,7 +1351,7 @@ void kliq_clip_cancel(void) {
     g_mutex_lock(&g_mu);
     if (g_clip && g_clip->saving) {
         g_clip->cancelled = true;
-        kill_children(g_clip, true);
+        kill_children(g_clip, SAVING);
     }
     g_mutex_unlock(&g_mu);
 }
@@ -1106,14 +1380,10 @@ static void leave(void) {  // with g_mu
     Clip *c = g_clip;
     if (!c) return;
     g_clip = NULL;
-    kill_children(c, false);
+    for (guint i = 0; i < c->children->len; i++) g_subprocess_force_exit(((Child *)c->children->pdata[i])->p);
     g_cond_broadcast(&c->asked);
     drop(c);
-    // What it had to say and nobody has read yet. Only the UI thread takes events, and it is here.
-    KliqEvent kept[64];
-    uint32_t n = 0;
-    for (KliqEvent e; n < 64 && kliq_next_event(&e);) if (e.kind != KLIQ_EVENT_CLIP) kept[n++] = e;
-    for (uint32_t i = 0; i < n; i++) kliq_linux_push(kept[i].kind, kept[i].id, kept[i].t_ns);
+    forget(0);
 }
 
 void kliq_clip_open(const uint8_t *path, size_t len) {
