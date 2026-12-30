@@ -225,7 +225,7 @@ pub fn paint_rim<M>(mut v: ui.View<M>, text: str, x: f32, y: f32, size: f32, col
     let far = size * RIM_SHARE
     for i in 0..RIM_COPIES {
         let t = i.to_f32() * 6.2831853 / RIM_COPIES.to_f32()
-        let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x + far * std.f32.cos(t), y + far * std.f32.sin(t), TEXT_ROOM, size * LINE), color: ink, font: text_font(size) })
+        let _ = v.paint_text(text, ui.PaintText { at: line_box(x + far * std.f32.cos(t), y + far * std.f32.sin(t), size), color: ink, font: text_font(size) })
     }
 }
 
@@ -233,11 +233,19 @@ pub fn paint_rim<M>(mut v: ui.View<M>, text: str, x: f32, y: f32, size: f32, col
 pub fn paint_line<M>(mut v: ui.View<M>, text: str, x: f32, y: f32, size: f32, color: u32, on_label: bool) {
     if text.is_empty() { return }
     if !on_label { paint_rim(mut v, text, x, y, size, color) }
-    let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(x, y, TEXT_ROOM, size * LINE), color: text_ink(color, on_label), font: text_font(size) })
+    let _ = v.paint_text(text, ui.PaintText { at: line_box(x, y, size), color: text_ink(color, on_label), font: text_font(size) })
 }
 
 /// Wider than any image, so text never wraps.
 priv const TEXT_ROOM: f32 = 20000.0
+
+/// Where a line of text is painted: around its place, with room to spare. The toolkit puts text in the
+/// middle of its box and cuts off the rest, and the fonts of Windows and Linux are higher than a line
+/// of Kliq's.
+priv fn line_box(x: f32, y: f32, size: f32) -> ui.Rect {
+    let more = size * 0.25
+    ui.Rect.new(x, y - more, TEXT_ROOM, size * LINE + more * 2.0)
+}
 
 /// Line height as a share of the text size.
 pub const LINE: f32 = 1.25

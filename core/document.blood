@@ -322,7 +322,7 @@ pub fn Mark.bounds(m: Mark) -> Area {
 pub fn label_pad(size: f32) -> Pos { Pos.new(size * 0.42, size * 0.16) }
 
 /// How wide each letter from the space to `~` is in macOS's semibold system font, in hundredths of the
-/// text size. The fonts of the other systems come close.
+/// text size.
 priv const LETTERS: [u8; 95] = [
     20, 30, 44, 63, 63, 86, 69, 27, 36, 36, 44, 63, 23, 44, 23, 29, 64, 47, 59
     62, 63, 61, 64, 56, 63, 64, 23, 23, 63, 63, 63, 52, 88, 67, 63, 70, 69, 57
@@ -330,6 +330,16 @@ priv const LETTERS: [u8; 95] = [
     65, 63, 36, 29, 36, 64, 55, 50, 53, 58, 53, 58, 54, 34, 58, 57, 23, 23, 52
     23, 84, 56, 56, 58, 58, 34, 50, 34, 56, 51, 76, 51, 52, 49, 36, 23, 36, 63
 ]
+
+/// How much wider text really gets: at the usual sizes macOS sets its font a little wider than the
+/// table, and the fonts of Windows (Segoe UI) and Linux (mostly Noto Sans) are wider still.
+priv fn font_width() -> f32 {
+    match std.os.target() {
+        .Linux => 1.13
+        .Windows => 1.04
+        _ => 1.03
+    }
+}
 
 /// About how wide a line is, as a share of the text size.
 priv fn line_width(line: str) -> f32 {
@@ -340,7 +350,7 @@ priv fn line_width(line: str) -> f32 {
         if (c & 0xc0) == 0x80 { continue }
         w += if c >= 0xe0 { 100u64 } else if c < 32 || c > 126 { 58 } else { LETTERS[(c - 32).to_u64()].to_u64() }
     }
-    w.to_f32() / 100.0
+    w.to_f32() / 100.0 * font_width()
 }
 
 pub fn Mark.touches(m: Mark, p: Pos, slop: f32) -> bool {
