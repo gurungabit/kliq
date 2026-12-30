@@ -1,22 +1,22 @@
-/// The recent captures: the untouched picture and its marks, in a folder only this user can read.
+/// The captures of the history: the untouched picture and its marks, in a folder only this user can
+/// read.
 ///
 /// Each capture is three files named after the moment it was taken: `.qoi` with the pixels, which
-/// are written once and quickly, `.small.qoi` for the menu, and `.json` with the marks.
+/// are written once and quickly, `.card.qoi` with the small picture for the history, and `.json`
+/// with the marks and the text found in it.
 namespace kliq
 
 pub struct Recent {
     pub note: kliq_core.Note
-    /// The picture in the menu.
-    pub small: kliq_core.Raster
+    /// The size of its pixels' file.
+    pub bytes: u64 = 0
 }
 
-/// Size of the picture in the menu, in pixels; it shows at half that in points.
-priv const SMALL_W: u64 = 72
-priv const SMALL_H: u64 = 48
-
 priv const PIXELS: str = ".qoi"
-priv const SMALL: str = ".small.qoi"
+priv const CARD_FILE: str = ".card.qoi"
 priv const NOTE: str = ".json"
+/// Kliq 0.1 kept the menu's picture in it.
+priv const OLD_SMALL: str = ".small.qoi"
 
 fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64() / 1000000 }
 
@@ -42,19 +42,18 @@ priv fn get_picture(path: str) -> Option<kliq_core.Raster> needs { std.sys.Fs } 
     .Some(kliq_core.Raster { w: w.to_u64(), h: h.to_u64(), rgba: move pixels })
 }
 
-priv fn put_note(s: App, r: Recent) -> bool needs { std.sys.Fs } {
-    put_picture(file(s, r.note.taken_ms, SMALL), r.small)
-        && (try std.sys.Fs.write_atomic(file(s, r.note.taken_ms, NOTE), std.json.encode(r.note))) is .Ok(_)
+priv fn put_note(s: App, n: kliq_core.Note) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.write_atomic(file(s, n.taken_ms, NOTE), std.json.encode(n))) is .Ok(_)
 }
 
 /// Deletes the files of one capture. One that is missing already is fine.
 priv fn delete_files(s: App, taken_ms: u64) needs { std.sys.Fs } {
-    for kind in [PIXELS, SMALL, NOTE] { let _ = (try std.sys.Fs.remove(file(s, taken_ms, kind))).ok() }
+    for kind in [PIXELS, CARD_FILE, OLD_SMALL, NOTE] { let _ = (try std.sys.Fs.remove(file(s, taken_ms, kind))).ok() }
 }
 
 /// The moment in a file name, when the file is one of Kliq's.
 priv fn moment_of(name: str) -> Option<u64> {
-    for kind in [SMALL, PIXELS, NOTE] {
+    for kind in [CARD_FILE, OLD_SMALL, PIXELS, NOTE] {
         if name.ends_with(kind) { return try std.num.parse_u64(name[0..name.len() - kind.len()]) }
     }
     .None
@@ -75,35 +74,38 @@ pub fn load_recent(mut s: App) needs { std.sys.Fs, std.sys.Clock } {
         let ms = moments[i]
         let text = std.sys.Fs.read_text(file(s, ms, NOTE)) ?? ""
         let note = kliq_core.Note.parse(text)
-        let small = get_picture(file(s, ms, SMALL))
-        let there = std.sys.Fs.exists(file(s, ms, PIXELS)) ?? false
-        if there && s.recent.len() < kliq_core.RECENT_MOST && !s.settings.keep.is_over(ms, now) && move note is .Some(n) && n.taken_ms == ms && move small is .Some(p) {
-            s.recent.push(Recent { note: move n, small: move p })
+        let bytes = size_of(file(s, ms, PIXELS))
+        if bytes > 0 && !s.settings.keep.is_over(ms, now) && move note is .Some(n) && n.taken_ms == ms {
+            s.recent.push(Recent { note: move n, bytes })
         } else {
             delete_files(s, ms)
         }
     }
+    let _ = drop_old(mut s)
 }
 
 /// Adds a capture and returns its moment; 0 when captures are not kept or it could not be written.
-pub fn keep_capture(mut s: App, doc: kliq_core.Document, scale: f32) -> u64 needs { std.sys.Fs, std.sys.Clock } {
+pub fn keep_capture(mut s: App, doc: kliq_core.Document, scale: f32) -> u64 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock } {
     if s.settings.keep is .Off || doc.image.is_empty() { return 0 }
     let ms = now_ms()
     if !s.recent.is_empty() && ms <= s.recent[0].note.taken_ms { ms = s.recent[0].note.taken_ms + 1 }
     if !make_private(s.recent_dir) { return 0 }
-    let r = Recent {
-        note: kliq_core.Note { taken_ms: ms, scale, crop: doc.crop, marks: doc.marks.clone(), backdrop: doc.backdrop }
-        small: small_of(doc)
-    }
+    let note = kliq_core.Note { taken_ms: ms, scale, crop: doc.crop, marks: doc.marks.clone(), backdrop: doc.backdrop }
     // The note goes last: without it the other files count as damaged.
-    if !put_picture(file(s, ms, PIXELS), doc.image) || !put_note(s, r) {
+    if !put_picture(file(s, ms, PIXELS), doc.image) || !put_note(s, note) {
         delete_files(s, ms)
         return 0
     }
-    let _ = (try s.recent.insert(0, move r)).ok()
+    // One that fails is made again when it is needed.
+    let _ = put_picture(file(s, ms, CARD_FILE), card_of(doc))
+    let _ = (try s.recent.insert(0, Recent { note: move note, bytes: size_of(file(s, ms, PIXELS)) })).ok()
     let _ = drop_old(mut s)
+    s.read_soon()
     ms
 }
+
+/// Has the new capture read for the search in a moment. The self-check reads what it needs itself.
+priv fn App.read_soon(mut s: App) needs { ui.WindowHost } { if !s.checking { s.read_ns = ui.WindowHost.now_ns() + READ_NEW_NS } }
 
 /// Makes a folder that other users of the computer can't look into.
 fn make_private(dir: str) -> bool needs { std.sys.Fs } {
@@ -113,36 +115,74 @@ fn make_private(dir: str) -> bool needs { std.sys.Fs } {
     (try std.sys.Fs.create_dir_mode(dir, 0o700)) is .Ok(_)
 }
 
-/// The picture for the menu shows pixelated and blurred parts as they are in the editor.
-priv fn small_of(doc: kliq_core.Document) -> kliq_core.Raster {
+/// The small picture of a capture, with its marks.
+fn card_of(doc: kliq_core.Document) -> kliq_core.Raster needs { ui.WindowHost } {
+    let page = card_page(doc)
+    let .Some(b) = doc.backdrop else { return page }
+    // A background's measures follow the picture's size, so a small one looks like the large one.
+    let whole = b.under(page)
+    let k = kliq_core.card_scale(whole.w, whole.h)
+    whole.shrunk(whole.bounds(), std.num.max((whole.w.to_f32() * k + 0.5).to_u64(), 1), std.num.max((whole.h.to_f32() * k + 0.5).to_u64(), 1))
+}
+
+/// The same without its background.
+priv fn card_page(doc: kliq_core.Document) -> kliq_core.Raster needs { ui.WindowHost } {
+    let at = kliq_core.card_part(doc.crop)
+    let k = kliq_core.card_scale(at.w, at.h)
+    let (w, h) = (std.num.max((at.w.to_f32() * k + 0.5).to_u64(), 1), std.num.max((at.h.to_f32() * k + 0.5).to_u64(), 1))
     let effects = for m in doc.marks { if m.is_effect() { break true } } else { false }
-    if effects { doc.base().thumbnail(doc.crop, SMALL_W, SMALL_H) } else { doc.image.thumbnail(doc.crop, SMALL_W, SMALL_H) }
+    let small = if effects { doc.base().shrunk(at, w, h) } else { doc.image.shrunk(at, w, h) }
+    if !doc.has_drawings() || small.is_empty() { return small }
+    // The marks are drawn small, which is quicker than shrinking the finished picture.
+    let g = Placing { zoom: k, x: 0.0 - at.x.to_f32() * k, y: 0.0 - at.y.to_f32() * k }
+    let drawn = (try draw_over(small, doc.marks, g)).ok()
+    if move drawn is .Some(r) { r } else { small }
+}
+
+/// Where the capture taken at `ms` is among the others.
+pub fn App.recent_at(s: App, ms: u64) -> Option<u64> {
+    for i in 0..s.recent.len() { if s.recent[i].note.taken_ms == ms { return .Some(i) } }
+    .None
 }
 
 /// Writes down the marks and crop an editor leaves behind. Returns whether anything changed.
-pub fn note_changes(mut s: App, kept: u64, doc: kliq_core.Document) -> bool needs { std.sys.Fs } {
-    for i in 0..s.recent.len() {
-        let old = s.recent[i].note
-        if old.taken_ms != kept { continue }
-        if old.crop == doc.crop && old.marks == doc.marks && old.backdrop == doc.backdrop { return false }
-        let r = Recent {
-            note: kliq_core.Note { taken_ms: kept, scale: old.scale, crop: doc.crop, marks: doc.marks.clone(), backdrop: doc.backdrop }
-            small: small_of(doc)
-        }
-        if put_note(s, r) { s.recent[i] = move r }
-        return true
+pub fn note_changes(mut s: App, kept: u64, doc: kliq_core.Document) -> bool needs { ui.WindowHost, std.sys.Fs } {
+    let .Some(i) = s.recent_at(kept) else { return false }
+    if s.recent[i].note.crop == doc.crop && s.recent[i].note.marks == doc.marks && s.recent[i].note.backdrop == doc.backdrop { return false }
+    // Its text is read again: something may be covered now, or cut off.
+    let note = kliq_core.Note { taken_ms: kept, scale: s.recent[i].note.scale, crop: doc.crop, marks: doc.marks.clone(), backdrop: doc.backdrop }
+    if put_note(s, note) {
+        let _ = put_picture(file(s, kept, CARD_FILE), card_of(doc))
+        s.recent[i].note = move note
+        s.read_soon()
+        for j in 0..s.reads.len() { if s.reads[j].capture == kept { s.reads[j].capture = GONE } }
     }
-    false
+    true
 }
 
-/// Deletes captures that are too old or too many. Returns whether there were any.
+/// Stands for a capture whose text nobody wants any more; none was taken at this moment.
+const GONE: u64 = 1
+
+/// Writes down what was read in a capture.
+pub fn note_words(mut s: App, kept: u64, text: str) needs { std.sys.Fs } {
+    let .Some(i) = s.recent_at(kept) else { return }
+    s.recent[i].note.text = kliq_core.note_text(text)
+    s.recent[i].note.read = true
+    let _ = put_note(s, s.recent[i].note)
+}
+
+/// Deletes captures that are too old, too many or take too much room. Returns whether there were any.
 pub fn drop_old(mut s: App) -> bool needs { std.sys.Fs, std.sys.Clock } {
     let now = now_ms()
     let before = s.recent.len()
+    let bytes: u64 = 0
+    for r in s.recent { bytes += r.bytes }
     while !s.recent.is_empty() {
-        let last = s.recent[s.recent.len() - 1].note.taken_ms
-        if s.recent.len() <= kliq_core.RECENT_MOST && !s.settings.keep.is_over(last, now) { break }
-        delete_files(s, last)
+        let last = s.recent.len() - 1
+        let ms = s.recent[last].note.taken_ms
+        if s.recent.len() <= kliq_core.RECENT_MOST && (bytes <= kliq_core.RECENT_BYTES || last == 0) && !s.settings.keep.is_over(ms, now) { break }
+        bytes -= s.recent[last].bytes
+        delete_files(s, ms)
         let _ = (try s.recent.pop()).ok()
     }
     s.recent.len() != before
@@ -153,21 +193,43 @@ pub fn delete_recent(mut s: App) needs { std.sys.Fs } {
     s.recent.clear()
 }
 
-/// Opens capture `index` in an editor with its marks; false when its picture can't be read.
-pub fn reopen(mut s: App, index: u64) -> bool needs { std.sys.Fs } {
+/// A capture as it was left, from its files. `None` when it can't be read; it is then forgotten.
+fn read_capture(mut s: App, index: u64) -> Option<kliq_core.Document> needs { std.sys.Fs } {
     let ms = s.recent[index].note.taken_ms
     let read = get_picture(file(s, ms, PIXELS))
     let .Some(picture) = move read else {
         delete_files(s, ms)
         let _ = (try s.recent.remove(index)).ok()
-        return false
+        return .None
     }
+    let doc = kliq_core.Document.reopened(move picture, s.recent[index].note.crop, s.recent[index].note.marks.clone())
+    if s.recent[index].note.backdrop is .Some(b) { doc.backdrop = .Some(b.checked()) }
+    .Some(doc)
+}
+
+/// The small picture of a capture, if its file is there.
+fn read_card(s: App, ms: u64) -> Option<kliq_core.Raster> needs { std.sys.Fs } { get_picture(file(s, ms, CARD_FILE)) }
+
+/// The same, made anew when it isn't.
+fn make_card(mut s: App, index: u64) -> Option<kliq_core.Raster> needs { ui.WindowHost, std.sys.Fs } {
+    let ms = s.recent[index].note.taken_ms
+    let read = read_capture(mut s, index)
+    let .Some(doc) = move read else { return .None }
+    let card = card_of(doc)
+    let _ = put_picture(file(s, ms, CARD_FILE), card)
+    let _ = (try std.sys.Fs.remove(file(s, ms, OLD_SMALL))).ok()
+    .Some(card)
+}
+
+/// Opens capture `index` in an editor with its marks; false when its picture can't be read.
+pub fn reopen(mut s: App, index: u64) -> bool needs { std.sys.Fs } {
+    let (ms, scale) = (s.recent[index].note.taken_ms, s.recent[index].note.scale)
+    let read = read_capture(mut s, index)
+    let .Some(doc) = move read else { return false }
     let id = s.new_id()
-    let e = Editor.new(id, move picture, s.pointer_display())
-    let note = s.recent[index].note
-    e.doc = kliq_core.Document.reopened(move e.doc.image, note.crop, note.marks.clone())
-    if note.backdrop is .Some(b) { e.doc.backdrop = .Some(b.checked()) }
-    e.scale = note.scale
+    let e = Editor.new(id, kliq_core.Raster.empty(), s.pointer_display())
+    e.doc = move doc
+    e.scale = scale
     e.kept = ms
     e.draw_like(s.settings.drawing)
     s.editors.push(move e)

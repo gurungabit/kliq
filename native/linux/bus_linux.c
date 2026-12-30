@@ -25,7 +25,7 @@ static _Atomic bool g_dark;
 static bool g_shortcuts;
 
 // Action names for `--do`, in the order of the app's actions.
-static const char *const ACTIONS[] = { "area", "repeat", "window", "display", "text", "scroll", "record", "measure" };
+static const char *const ACTIONS[] = { "area", "repeat", "window", "display", "text", "scroll", "record", "measure", "history" };
 
 static void act(const char *what) {
     for (uint32_t i = 0; i < G_N_ELEMENTS(ACTIONS); i++) {
@@ -300,7 +300,7 @@ static void bind_all(const Shortcut *keys, uint32_t n) {
         uint32_t m = keys[i].mods;
         trigger = g_strdup_printf("%s%s%s%s%s", m & KLIQ_MOD_CTRL ? "CTRL+" : "", m & KLIQ_MOD_ALT ? "ALT+" : "",
             m & KLIQ_MOD_SHIFT ? "SHIFT+" : "", m & KLIQ_MOD_CMD ? "LOGO+" : "", key);
-        static const char *const names[] = { "Capture an area", "Repeat the last area", "Capture a window", "Capture a display", "Copy text", "Scrolling capture", "Record the screen", "Measure" };
+        static const char *const names[] = { "Capture an area", "Repeat the last area", "Capture a window", "Capture a display", "Copy text", "Scrolling capture", "Record the screen", "Measure", "Capture history" };
         GVariantBuilder d;
         g_variant_builder_init(&d, G_VARIANT_TYPE_VARDICT);
         g_variant_builder_add(&d, "{sv}", "description", g_variant_new_string(keys[i].id < G_N_ELEMENTS(names) ? names[keys[i].id] : "Kliq"));

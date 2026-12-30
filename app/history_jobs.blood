@@ -1,0 +1,447 @@
+/// The history's work with the system: its files, the clipboard, the pictures of recordings, and
+/// reading the text in captures for the search.
+namespace kliq
+
+/// Recordings shown at most.
+priv const FILMS_MOST: u64 = 200
+/// Pictures read from their files in one turn; one that has to be made has a turn of its own.
+priv const CARDS_AT_ONCE: u64 = 6
+/// The first picture of a GIF is within so many bytes.
+priv const GIF_HEAD: u64 = 8_000_000
+
+priv fn film_folder(s: App) -> str { "${s.recent_dir}/Recordings" }
+
+pub fn history_job(mut s: App, what: HistoryJob) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, std.sys.Fs, std.sys.Clock } {
+    if what is .Toggle {
+        if s.history_open() { close_history(mut s) } else { open_history(mut s) }
+        return
+    }
+    if !s.history_open() { return }
+    match what {
+        .Toggle => {}
+        .Front => {
+            kliq_native.Capture.leave_out(LEFT_OUT)
+            let _ = kliq_native.Desktop.raise_panel(HISTORY_TITLE)
+        }
+        .Watch => watch_history(mut s)
+        .Fill => fill_pictures(mut s)
+        .Act { id, act } => act_on(mut s, id, act)
+        .Delete => delete_picked(mut s)
+        .Undo => bring_back(mut s)
+        .Drag { id } => drag_item(mut s, id)
+        .Close => close_history(mut s)
+    }
+}
+
+priv fn open_history(mut s: App) needs { kliq_native.Capture, kliq_native.Desktop, std.sys.Fs, std.sys.Clock } {
+    s.displays = kliq_native.Capture.displays()
+    if s.displays.is_empty() { return }
+    s.history = History { display: .Some(s.pointer_display()), grid: s.history.grid }
+    refresh_history(mut s)
+    // Enter and the copy key work at once on the newest.
+    if !s.history.shown.is_empty() { s.history.pick(s.history.id_of(0)) }
+    // Next turn, when the panel is already on the screen.
+    s.jobs.push(.History { what: .Front })
+}
+
+/// Closes the panel. What was deleted in it is gone from now on.
+pub fn close_history(mut s: App) needs { kliq_native.Clips, std.sys.Fs } {
+    if !s.history_open() { return }
+    if s.history.filming != 0 { kliq_native.Clips.close() }
+    forget_deleted(mut s)
+    // Its textures go with the window.
+    s.history = History { grid: s.history.grid }
+}
+
+priv fn forget_deleted(mut s: App) needs { std.sys.Fs } {
+    for group in s.history.gone { for r in group { delete_files(s, r.note.taken_ms) } }
+    s.history.gone.clear()
+}
+
+/// Closes the panel once another app is used.
+priv fn watch_history(mut s: App) needs { ui.WindowHost, kliq_native.Clips, kliq_native.Desktop, std.sys.Fs } {
+    if s.history.touched_ns == 0 { s.history.touched_ns = ui.WindowHost.now_ns() }
+    if s.history.dragging || !s.history_shown() { return }
+    if kliq_native.Desktop.has_keyboard(HISTORY_TITLE) {
+        s.history.typed = true
+    } else if s.history.typed && !s.history.pinned {
+        close_history(mut s)
+    }
+}
+
+/// Looks up again what there is. Does nothing while the panel is closed.
+pub fn refresh_history(mut s: App) needs { kliq_native.Desktop, std.sys.Fs, std.sys.Clock } {
+    if !s.history_open() { return }
+    let items: Vec<kliq_core.Item> = []
+    let unread: u64 = 0
+    for r in s.recent {
+        let n = r.note
+        let at = kliq_core.card_part(n.crop)
+        items.push(kliq_core.Item { id: n.taken_ms, ms: n.taken_ms, day: kliq_native.Desktop.day_text(n.taken_ms), clock: kliq_native.Desktop.clock_text(n.taken_ms), kind: .Shot, w: at.w, h: at.h, words: n.text.clone() })
+        if !n.read { unread += 1 }
+    }
+    add_films(mut s, mut items)
+    items.sort_by(|a: kliq_core.Item, b: kliq_core.Item| -> std.Ordering { if a.ms > b.ms { .Less } else if a.ms < b.ms { .Greater } else { .Equal } })
+    s.history.items = move items
+    s.history.unread = if s.cant_read { 0 } else { unread }
+    s.history.today = kliq_native.Desktop.day_text(now_ms())
+    s.history.sort_out()
+}
+
+/// Adds the recordings in the save folder. Their pictures are kept beside the captures.
+priv fn add_films(mut s: App, mut items: Vec<kliq_core.Item>) needs { kliq_native.Desktop, std.sys.Fs } {
+    let folder = save_folder(s)
+    let listed = (try std.sys.Fs.list(folder)).ok()
+    let .Some(files) = move listed else { return }
+    let names: Vec<str> = []
+    for f in files { names.push(f.name.clone()) }
+    let cards: Vec<kliq_core.FilmCard> = []
+    let kept = (try std.sys.Fs.list(film_folder(s))).ok()
+    if move kept is .Some(all) { for f in all { if kliq_core.FilmCard.parse(f.name) is .Some(c) { cards.push(c) } } }
+    let used: Vec<bool> = Vec.filled(cards.len(), false)
+    for name in kliq_core.films_in(names, FILMS_MOST) {
+        let path = "${folder}/${name}"
+        // The one that is being made isn't finished.
+        if !s.recording.is_empty() && s.recording[0].path == path { continue }
+        let .Ok(st) = try std.sys.Fs.lstat(path) else { continue }
+        let ms = (st.modified.ns / 1000000).to_u64()
+        let it = kliq_core.Item { id: film_id(mut s.history, path), ms, day: kliq_native.Desktop.day_text(ms), clock: kliq_native.Desktop.clock_text(ms), kind: if name.ends_with(".gif") { .Gif } else { .Film }, words: name.clone(), path }
+        for i in 0..cards.len() {
+            if cards[i].ms != ms || cards[i].bytes != st.len { continue }
+            used[i] = true
+            know(mut it, cards[i])
+        }
+        items.push(move it)
+    }
+    // The recording was deleted, changed, or is in another folder now.
+    for i in 0..cards.len() { if !used[i] { let _ = (try std.sys.Fs.remove("${film_folder(s)}/${cards[i].name()}")).ok() } }
+}
+
+priv fn film_id(mut h: History, path: str) -> u64 {
+    for i in 0..h.paths.len() { if h.paths[i] == path { return FILM_ID + i } }
+    h.paths.push(path.clone())
+    FILM_ID + h.paths.len() - 1
+}
+
+/// Takes over what the picture's file says about a recording.
+priv fn know(mut it: kliq_core.Item, c: kliq_core.FilmCard) {
+    it.card = c.name()
+    it.long_ms = c.long_ms
+    it.w = c.w
+    it.h = c.h
+}
+
+/// Whether `Clips` may be used for the history: never while the trim window or a recording needs it.
+priv fn App.may_film(s: App) -> bool { s.history.filming == 0 && s.trim.is_empty() && s.recording.is_empty() }
+
+/// Fetches pictures that are seen and missing: a few that have files, or one that has to be made.
+priv fn fill_pictures(mut s: App) needs { ui.WindowHost, kliq_native.Clips, kliq_native.Desktop, std.sys.Fs, std.sys.Clock } {
+    for _ in 0..CARDS_AT_ONCE {
+        let id = s.history.wish(s.may_film())
+        let .Some(i) = s.history.find(id) else { return }
+        if !s.history.items[i].is_shot() {
+            if !s.history.items[i].card.is_empty() {
+                let kept = get_picture("${film_folder(s)}/${s.history.items[i].card}")
+                if move kept is .Some(picture) { s.history.pictures.push(Shown { id, picture: move picture }) } else { s.history.items[i].card = "" }
+                continue
+            }
+            if s.history.items[i].kind is .Gif { read_gif(mut s, i) } else { open_film(mut s, i) }
+            return
+        }
+        let kept = read_card(s, id)
+        if move kept is .Some(picture) {
+            s.history.pictures.push(Shown { id, picture: move picture })
+            continue
+        }
+        let made: Option<kliq_core.Raster> = if s.recent_at(id) is .Some(at) { make_card(mut s, at) } else { .None }
+        if move made is .Some(picture) {
+            s.history.pictures.push(Shown { id, picture: move picture })
+        } else {
+            // Its picture is damaged, and the capture was dropped.
+            refresh_history(mut s)
+        }
+        return
+    }
+}
+
+/// Keeps the picture of recording `i` in a file named after what is known about it.
+priv fn keep_film(mut s: App, i: u64, picture: kliq_core.Raster, long_ms: u64, w: u64, h: u64) needs { std.sys.Fs } {
+    let c = kliq_core.FilmCard { ms: s.history.items[i].ms, bytes: size_of(s.history.items[i].path), long_ms, w, h }
+    let small = picture.shrunk(picture.bounds(), std.num.max((picture.w.to_f32() * kliq_core.card_scale(picture.w, picture.h)).to_u64(), 1), std.num.max((picture.h.to_f32() * kliq_core.card_scale(picture.w, picture.h)).to_u64(), 1))
+    if make_private(s.recent_dir) && make_private(film_folder(s)) { let _ = put_picture("${film_folder(s)}/${c.name()}", small) }
+    know(mut s.history.items[i], c)
+    let id = s.history.items[i].id
+    s.history.pictures.push(Shown { id, picture: move small })
+    // Its place may have another width now.
+    s.history.sort_out()
+}
+
+priv fn read_gif(mut s: App, i: u64) needs { std.sys.Fs } {
+    let head = (try read_head(s.history.items[i].path, GIF_HEAD)).ok()
+    let decoded: Option<image.Image> = if move head is .Some(bytes) { (try image.decode(bytes, image.Caps { max_pixels: 100_000_000 })).ok() } else { .None }
+    let .Some(p) = move decoded else {
+        s.history.bad.push(s.history.items[i].id)
+        return
+    }
+    let image.Image { w, h, pixels } = move p
+    let picture = kliq_core.Raster { w: w.to_u64(), h: h.to_u64(), rgba: move pixels }
+    keep_film(mut s, i, picture, 0, picture.w, picture.h)
+}
+
+/// The first `most` bytes of a file, or all of a smaller one.
+priv fn read_head(path: str, most: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out = std.bytes.Bytes.new()
+    let fd = std.sys.Fs.open(path, .Read)?
+    let read = try std.sys.Fs.read_at(fd, 0, most, mut out)
+    std.sys.Fs.close(move fd)?
+    let _ = move read?
+    out
+}
+
+/// Has the system open a recording, for one picture of it.
+priv fn open_film(mut s: App, i: u64) needs { kliq_native.Clips } {
+    let id = s.history.items[i].id
+    if (kliq_native.Clips.abilities() & kliq_native.CAN_TRIM) == 0 {
+        s.history.bad.push(id)
+        return
+    }
+    s.history.filming = id
+    kliq_native.Clips.open(s.history.items[i].path)
+}
+
+/// The system reported something about the recording that was opened for its picture.
+pub fn film_news(mut s: App, is: kliq_native.ClipNews) needs { kliq_native.Clips, std.sys.Fs } {
+    let id = s.history.filming
+    if id == 0 { return }
+    let place = s.history.find(id)
+    let info = kliq_native.Clips.info() ?? kliq_native.ClipInfo {}
+    if place is .Some(_) && is is .Opened && info.ms > 0 && info.w > 0 && info.h > 0 {
+        // Not the very first moment, in which a screen is often still empty.
+        kliq_native.Clips.want(1, std.num.min(info.ms / 3, 1000), kliq_core.CARD_W.to_u32(), kliq_core.CARD_H.to_u32())
+        return
+    }
+    let got: Option<(kliq_native.ClipPicture, kliq_core.Raster)> = if is is .Picture { kliq_native.Clips.take_picture() } else { .None }
+    if place is .Some(i) && move got is .Some((_, picture)) && !picture.is_empty() {
+        keep_film(mut s, i, picture, info.ms, info.w.to_u64(), info.h.to_u64())
+    } else {
+        s.history.bad.push(id)
+    }
+    s.history.filming = 0
+    kliq_native.Clips.close()
+}
+
+/// The place of a recording that is still in its folder; tells the user when it isn't.
+priv fn film_at(mut s: App, id: u64) -> Option<u64> needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, std.sys.Fs, std.sys.Clock } {
+    let .Some(i) = s.history.find(id) else { return .None }
+    if is_there(s.history.items[i].path) { return .Some(i) }
+    tell(mut s, "This recording is not in its folder any more")
+    refresh_history(mut s)
+    .None
+}
+
+/// A capture with its marks, as one picture.
+priv fn whole_capture(mut s: App, id: u64) -> Option<kliq_core.Raster> needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, std.sys.Fs, std.sys.Clock } {
+    let .Some(at) = s.recent_at(id) else { return .None }
+    let read = read_capture(mut s, at)
+    let .Some(doc) = move read else {
+        tell(mut s, "This capture could not be read")
+        refresh_history(mut s)
+        return .None
+    }
+    let flat: Option<kliq_core.Raster> = try flatten(doc)
+    if flat is .None { tell(mut s, "The picture could not be drawn") }
+    flat
+}
+
+priv fn act_on(mut s: App, id: u64, act: CardAct) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, std.sys.Fs, std.sys.Clock } {
+    if id >= FILM_ID {
+        let .Some(i) = film_at(mut s, id) else { return }
+        let path = s.history.items[i].path.clone()
+        match act {
+            .Copy => tell(mut s, if kliq_native.Desktop.copy_file(path) { "Copied" } else { "Could not copy the recording" })
+            .Open => {
+                if s.history.items[i].kind is .Gif || (kliq_native.Clips.abilities() & kliq_native.CAN_TRIM) == 0 {
+                    kliq_native.Desktop.reveal(path)
+                } else if !open_trim(mut s, path) {
+                    return
+                }
+                if !s.history.pinned { close_history(mut s) }
+            }
+            .Reveal => kliq_native.Desktop.reveal(path)
+            .Save | .Delete => {}
+        }
+        return
+    }
+    match act {
+        .Copy => {
+            let picture = whole_capture(mut s, id)
+            let .Some(r) = move picture else { return }
+            let copied = copy_picture(mut s, r)
+            // The clipboard holds one picture, so it must not look like all of them.
+            if copied && s.history.picked.len() > 1 { tell(mut s, "Copied the one picked last") }
+        }
+        .Save => {
+            let picture = whole_capture(mut s, id)
+            if move picture is .Some(r) { tell_saved(mut s, save_new(s, r)) }
+        }
+        .Open => {
+            let .Some(at) = s.recent_at(id) else { return }
+            let before = s.editors.len()
+            open_recent(mut s, at)
+            if s.editors.len() > before && !s.history.pinned { close_history(mut s) } else { refresh_history(mut s) }
+        }
+        .Delete | .Reveal => {}
+    }
+}
+
+priv fn drag_item(mut s: App, id: u64) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, std.sys.Fs, std.sys.Clock } {
+    if id >= FILM_ID {
+        let .Some(i) = film_at(mut s, id) else { return }
+        s.history.dragging = kliq_native.Desktop.drag_file(s.history.items[i].path)
+    } else {
+        let picture = whole_capture(mut s, id)
+        let .Some(r) = move picture else { return }
+        s.history.dragging = true
+        drag_out(mut s, r)
+    }
+    // The other app may come to the front with it, which is no reason to close.
+    s.history.typed = false
+    // The drag swallows the pointer's leaving.
+    s.history.pointer = .None
+}
+
+/// Takes the picked captures out of the history. Their files stay until the panel closes.
+priv fn delete_picked(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, std.sys.Fs, std.sys.Clock } {
+    let next: Option<u64> = .None
+    let group: Vec<Recent> = []
+    let films = false
+    for id in s.history.picked {
+        if id >= FILM_ID { films = true }
+        let .Some(at) = s.recent_at(id) else { continue }
+        if s.history.rank(id) is .Some(r) { next = .Some(std.num.min(next ?? r, r)) }
+        let one = (try s.recent.remove(at)).ok()
+        if move one is .Some(r) { group.push(move r) }
+    }
+    if films { tell(mut s, "Recordings stay in your folder") }
+    if group.is_empty() { return }
+    s.history.gone.push(move group)
+    refresh_history(mut s)
+    if s.history.shown.is_empty() { return }
+    // On to what took its place, so that several can go one after the other.
+    if s.history.picked.is_empty() && next is .Some(r) {
+        s.history.pick(s.history.id_of(std.num.min(r, s.history.shown.len() - 1)))
+        s.history.follow()
+    }
+}
+
+/// Brings back what was deleted last.
+priv fn bring_back(mut s: App) needs { kliq_native.Desktop, std.sys.Fs, std.sys.Clock } {
+    let last = (try s.history.gone.pop()).ok()
+    let .Some(group) = move last else { return }
+    let ids: Vec<u64> = []
+    for r in move group {
+        let ms = r.note.taken_ms
+        let at: u64 = 0
+        while at < s.recent.len() && s.recent[at].note.taken_ms > ms { at += 1 }
+        let _ = (try s.recent.insert(at, move r)).ok()
+        ids.push(ms)
+    }
+    refresh_history(mut s)
+    s.history.picked = ids.clone()
+    s.history.lead = ids[0]
+    s.history.sort_out()
+    s.history.follow()
+}
+
+/// Uploads the pictures that arrived, lets go of those far away and asks for the missing ones.
+/// Returns whether something new has to be drawn.
+pub fn sync_history(mut s: App, mut r: ui.app.Runner<Win, Msg>) -> bool needs { ui.WindowHost } {
+    if !s.history_open() { return false }
+    if !s.history_shown() {
+        // The textures went with the window, and so did the pointer.
+        s.history.pictures.clear()
+        s.history.pointer = .None
+        s.history.typed = false
+        return false
+    }
+    if !r.is_open(.History) { return true }
+    let changed = false
+    let old = s.history.let_go()
+    let _ = r.with_window(.History) { mut w =>
+        for id in old { w.release_image(id) }
+        changed = s.history.upload(mut w)
+    }
+    if s.history.wish(s.may_film()) != 0 { s.jobs.push(.History { what: .Fill }) }
+    changed
+}
+
+/// Makes textures of the pictures that are still pixels.
+pub fn History.upload(mut h: History, mut w: ui.Window) -> bool needs { ui.WindowHost } {
+    let changed = false
+    for i in 0..h.pictures.len() {
+        if !h.pictures[i].texture.is_none() || h.pictures[i].picture.is_empty() { continue }
+        let id = w.upload_image(h.pictures[i].picture.rgba, h.pictures[i].picture.w, h.pictures[i].picture.h)
+        h.pictures[i].texture = id
+        h.pictures[i].picture = kliq_core.Raster.empty()
+        changed = true
+    }
+    changed
+}
+
+/// Forgets the picture of one capture, which looks different now.
+pub fn forget_picture(mut s: App, id: u64) {
+    for i in 0..s.history.pictures.len() {
+        if s.history.pictures[i].id != id { continue }
+        if !s.history.pictures[i].texture.is_none() { s.unused.push((.History, s.history.pictures[i].texture)) }
+        let _ = (try s.history.pictures.remove(i)).ok()
+        return
+    }
+}
+
+/// When the next capture is read for the search: after a start, after a new capture, after the last
+/// one, and when something else was going on.
+pub const READ_FIRST_NS: u64 = 20_000_000_000
+pub const READ_NEW_NS: u64 = 5_000_000_000
+priv const READ_NEXT_NS: u64 = 2_000_000_000
+/// The user's hands have been off the panel for so long.
+priv const QUIET_NS: u64 = 1_500_000_000
+
+/// Starts reading the newest capture that has not been read, when nothing else is going on.
+pub fn read_capture_text(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Ocr, std.sys.Fs } {
+    s.read_ns = 0
+    if s.cant_read { return }
+    let next: Option<u64> = for i in 0..s.recent.len() { if !s.recent[i].note.read { break .Some(i) } } else { .None }
+    let .Some(i) = next else { return }
+    let now = ui.WindowHost.now_ns()
+    let touched = s.history_open() && (s.history.touched_ns == 0 || now < s.history.touched_ns + QUIET_NS)
+    if touched || s.overlay.is_open() || !s.reads.is_empty() || !s.scrolling.is_empty() || !s.recording.is_empty() || s.countdown is .Some(_) || s.waiting is .Some(_) {
+        s.read_ns = now + READ_NEXT_NS
+        return
+    }
+    let id = s.recent[i].note.taken_ms
+    let read = read_capture(mut s, i)
+    let flat: Option<kliq_core.Raster> = if move read is .Some(doc) { (try flatten_page(doc)).ok() } else { .None }
+    if move flat is .Some(picture) {
+        s.reads.push(Read { image: move picture, capture: id })
+        read_next(mut s)
+    } else {
+        // It can't be drawn; asking again would not help.
+        note_words(mut s, id, "")
+        s.read_ns = now + READ_NEXT_NS
+    }
+}
+
+/// Keeps what was read in captures.
+pub fn keep_texts(mut s: App) needs { ui.WindowHost, std.sys.Fs } {
+    s.read_ns = ui.WindowHost.now_ns() + READ_NEXT_NS
+    let all = move s.heard
+    s.heard = []
+    for (id, text) in move all {
+        note_words(mut s, id, text)
+        if s.history.find(id) is .Some(i) && s.recent_at(id) is .Some(at) {
+            s.history.items[i].words = s.recent[at].note.text.clone()
+            if s.history.unread > 0 { s.history.unread -= 1 }
+            s.history.sort_out()
+        }
+    }
+}

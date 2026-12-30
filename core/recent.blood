@@ -1,8 +1,9 @@
-/// What Kliq remembers about a recent capture besides its pixels, and its small picture.
+/// What Kliq remembers about a capture besides its pixels, and its small picture.
 namespace kliq_core
 
-/// The oldest capture goes when there are more than this.
-pub const RECENT_MOST: u64 = 20
+/// The oldest captures go when there are more than this, or when they take more bytes together.
+pub const RECENT_MOST: u64 = 500
+pub const RECENT_BYTES: u64 = 2_000_000_000
 
 /// How a capture was left: enough to open it again with its marks still editable.
 @derive(Eq, std.Json)
@@ -14,6 +15,24 @@ pub struct Note {
     pub crop: PxRect
     pub marks: Vec<Mark> = []
     pub backdrop: Option<Backdrop> = .None
+    /// The words in it, for the search, once somebody has looked for them.
+    pub text: str = ""
+    pub read: bool = false
+}
+
+/// The longest text kept of one capture, in bytes.
+priv const TEXT_MOST: u64 = 12_000
+
+/// Recognized text the way a note keeps it: one line, and not endless.
+pub fn note_text(text: str) -> str {
+    let out = ""
+    for word in text.replace("\n", " ").split(" ") {
+        if word.is_empty() { continue }
+        if out.len() + word.len() >= TEXT_MOST { break }
+        if !out.is_empty() { out.push(" ") }
+        out.push(word)
+    }
+    out
 }
 
 /// Reads a note; `None` when it is damaged.
@@ -63,6 +82,61 @@ pub fn Raster.thumbnail(r: Raster, at: PxRect, w: u64, h: u64) -> Raster {
         }
     }
     out
+}
+
+/// Largest size of a card in the history, in pixels, and the proportions it may have.
+pub const CARD_W: u64 = 480
+pub const CARD_H: u64 = 300
+priv const NARROWEST: f32 = 0.45
+priv const BROADEST: f32 = 3.2
+
+/// The part of a picture its card shows: all of it, or the top of a very tall one and the middle of
+/// a very wide one.
+pub fn card_part(c: PxRect) -> PxRect {
+    let (w, h) = (c.w.to_f32(), c.h.to_f32())
+    if w < h * NARROWEST { return PxRect { h: std.num.max((w / NARROWEST).to_u64(), 1), ..c } }
+    if w <= h * BROADEST { return c }
+    let part = std.num.max((h * BROADEST).to_u64(), 1)
+    PxRect { x: c.x + (c.w - part) / 2, w: part, ..c }
+}
+
+/// How much a card shrinks a picture of `w` by `h` pixels.
+pub fn card_scale(w: u64, h: u64) -> f32 { fit_scale(w.to_f32(), h.to_f32(), CARD_W.to_f32(), CARD_H.to_f32(), 1.0) }
+
+/// Most pixels a side that are averaged into one.
+priv const BLEND: u64 = 8
+
+/// The part of `r` under `at`, shrunk to `w` by `h` pixels.
+pub fn Raster.shrunk(r: Raster, at: PxRect, w: u64, h: u64) -> Raster {
+    let c = clip_px(at, r.w, r.h)
+    if c.is_empty() || w == 0 || h == 0 { return Raster.empty() }
+    let out: Vec<u8> = Vec.with_capacity(w * h * PX)
+    for y in 0..h {
+        let (y0, y1) = (y * c.h / h, std.num.max((y + 1) * c.h / h, y * c.h / h + 1))
+        let dy = (y1 - y0 + BLEND - 1) / BLEND
+        for x in 0..w {
+            let (x0, x1) = (x * c.w / w, std.num.max((x + 1) * c.w / w, x * c.w / w + 1))
+            let dx = (x1 - x0 + BLEND - 1) / BLEND
+            let sum: [u64; 3] = [0, 0, 0]
+            let n: u64 = 0
+            let j = y0
+            while j < y1 {
+                let i = ((c.y + j) * r.w + c.x + x0) * PX
+                let end = ((c.y + j) * r.w + c.x + x1) * PX
+                while i < end {
+                    sum[0] += r.rgba[i].to_u64()
+                    sum[1] += r.rgba[i + 1].to_u64()
+                    sum[2] += r.rgba[i + 2].to_u64()
+                    n += 1
+                    i += dx * PX
+                }
+                j += dy
+            }
+            for one in sum { out.push(((one + n / 2) / n).to_u8()) }
+            out.push(255u8)
+        }
+    }
+    Raster { w, h, rgba: move out }
 }
 
 /// How much of a pixel lies inside a rectangle with corners of radius `round`.

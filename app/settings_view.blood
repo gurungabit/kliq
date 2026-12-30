@@ -107,7 +107,7 @@ pub fn draw_settings(p: Panel, s: kliq_core.Settings, u: Updates, look: Look, mu
         }
         v.spacer("space 2", .Fill, .Fixed { pt: 4.0 })
         card(mut v, look, "general") { mut v =>
-            line(mut v, look, "keep", "Keep recent captures") { mut v =>
+            line(mut v, look, "keep", "Keep captures") { mut v =>
                 segments(mut v, look, ["Off", "Day", "Week", "Month"], s.keep.index(), { i => .PickKeep { k: kliq_core.KEEPS[i] } })
             }
             divider(mut v, look, 2)
@@ -161,7 +161,7 @@ priv fn divider<M>(mut v: ui.View<M>, look: Look, i: u64) {
 /// One setting: its name on the left, its control on the right.
 @inline
 priv fn line(mut v: ui.View<PanelMsg>, look: Look, key: str, title: str, control: |mut ui.View<PanelMsg>| -> ()) {
-    v.row(key, ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 10.0 }) { mut v =>
+    v.row(key, ui.Box { h: .Fixed { pt: 34.0 }, align: .Center, gap: 10.0 }) { mut v =>
         v.text("title", title, text_style(mut v, 13.0, look.text()))
         v.space()
         control(mut v)

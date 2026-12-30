@@ -216,6 +216,110 @@ priv fn save_hiding(dir: str, name: str, size: ui.Size) needs { ui.WindowHost, s
     save(dir, "${name}-notice", mut s, .Notice, ui.Size { w: notice_width(hidden_text(n, false)), h: NOTICE_H })
 }
 
+/// A made-up window of `w` by `h` pixels: a page, a dark terminal, a chart or a coloured poster.
+priv fn sample_shot(n: u64, w: u64, h: u64) -> kliq_core.Raster {
+    if n % 4 == 0 { return sample_page(w, h) }
+    if n % 4 == 1 {
+        let r = kliq_core.Raster.filled(w, h, 0x1e1f29ff)
+        r.fill_rect(box(0, 0, w, 50), 0x2b2d3aff)
+        for i in 0..(h - 60) / 44 { r.fill_rect(box(40, 80 + i * 44, 120 + (i * 211) % (w / 2), 14), [0x8be9fdffu32, 0xf8f8f2ff, 0x50fa7bff][i % 3]) }
+        return r
+    }
+    if n % 4 == 2 {
+        let r = kliq_core.Raster.filled(w, h, 0xffffffff)
+        for i in 0..8u64 {
+            let tall = h / 8 + (i * 137 + n * 31) % (h / 2)
+            r.fill_rect(box(w / 10 + i * w / 10, h * 9 / 10 - tall, w / 14, tall), if i == 5 { 0xff9f0aff } else { 0x0a84ffff })
+        }
+        return r
+    }
+    let r = kliq_core.Raster.filled(w, h, [0xffb088ffu32, 0x9ad4c4ff, 0xc3b1f5ff][n / 4 % 3])
+    r.fill_rect(box(w / 6, h / 5, w * 2 / 3, h / 9), 0x1d1d1fff)
+    r.fill_rect(box(w / 6, h / 5 + h / 6, w / 2, h / 16), 0xffffffff)
+    r.fill_rect(box(w / 6, h * 3 / 5, w / 4, h / 5), 0xffffffff)
+    r
+}
+
+/// The size, the day and the time of each made-up capture, newest first.
+priv const PAST: [(u64, u64, u64, u64); 19] = [
+    (1800, 1100, 0, 0), (1500, 1000, 0, 0), (620, 1240, 0, 0), (1920, 1080, 0, 1), (1700, 800, 0, 0), (1000, 900, 0, 0), (1500, 420, 0, 0)
+    (1600, 1000, 1, 0), (1200, 1200, 1, 0), (900, 700, 1, 2), (1900, 1100, 1, 0), (800, 1000, 1, 0), (1440, 900, 1, 0)
+    (1700, 1000, 2, 0), (1920, 1200, 2, 1), (1300, 900, 2, 0), (1500, 500, 2, 0), (1000, 1400, 2, 0), (1600, 900, 2, 0)
+]
+
+pub fn sample_history() -> History {
+    let h = History { display: .Some(DEMO), today: "Today" }
+    let days = ["Today", "Yesterday", "Sat, 27 Dec"]
+    let words = ["Quarterly report for the team", "error: connection refused at port 8080", "Revenue by month", "Summer festival, tickets from 12 Euro"]
+    for i in 0..PAST.len() {
+        let (w, tall, day, kind) = PAST[i]
+        let at = kliq_core.card_part(box(0, 0, w, tall))
+        let id = if kind == 0 { 1000 - i } else { FILM_ID + i }
+        let minutes = 1100 - i * 47
+        let two = if minutes % 60 < 10 { "0" } else { "" }
+        h.items.push(kliq_core.Item {
+            id, ms: 100_000 - i, day: days[day].clone(), clock: "${minutes / 60}:${two}${minutes % 60}"
+            kind: [kliq_core.Kind.Shot, .Film, .Gif][kind], w: at.w, h: at.h, words: words[i % 4].clone(), long_ms: if kind == 1 { 42_000 + i * 9000 } else { 0 }
+        })
+        let k = kliq_core.card_scale(at.w, at.h)
+        let whole = if kind == 0 { sample_shot(i, w, tall) } else { sample_moment(kliq_native.ClipInfo { ms: 60_000, w: w.to_u32(), h: tall.to_u32(), sound: 0 }, Wish { slot: 1, ms: 20_000 + i * 1000, w: w.to_u32(), h: tall.to_u32() }) }
+        h.pictures.push(Shown { id, picture: whole.shrunk(at, (at.w.to_f32() * k).to_u64(), (at.h.to_f32() * k).to_u64()) })
+    }
+    h.sort_out()
+    h
+}
+
+priv fn history_screen(dir: str, mut s: App, name: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let size = s.history.size()
+    save(dir, name, mut s, .History, size)
+}
+
+priv fn save_history(dir: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let s = sample_app()
+    s.history = sample_history()
+    s.history.step(.Right, false)
+    history_screen(dir, mut s, "history")
+    // On the recording, and then scrolled on so that the first pictures are cut off.
+    let l = s.history.layout()
+    s.history.pointer = .Some(at(s.history.on_view(l.cells[1].at).x + 40.0, 50.0))
+    history_screen(dir, mut s, "history-hover")
+    s.history.offset = 300.0
+    s.history.pointer = .Some(at(s.history.on_view(l.cells[3].at).x + 40.0, 50.0))
+    history_screen(dir, mut s, "history-hover-film")
+    s.history.pointer = .None
+    s.history.offset = 0.0
+    s.history.gone.push([])
+    s.history.gone[0].push(Recent { note: kliq_core.Note { taken_ms: 1, scale: 1.0, crop: box(0, 0, 9, 9) } })
+    s.history.pinned = true
+    history_screen(dir, mut s, "history-deleted")
+    s.history.gone.clear()
+    s.history.pinned = false
+    s.history.turn(true)
+    history_screen(dir, mut s, "history-grid")
+    s.history.step(.Down, true)
+    s.history.step(.Right, true)
+    history_screen(dir, mut s, "history-selection")
+    s.history.offset = 150.0
+    history_screen(dir, mut s, "history-scrolled")
+    s.history.searching = true
+    s.history.unread = 12
+    s.history.offset = 0.0
+    s.history.field.set("euro")
+    s.history.sort_out()
+    history_screen(dir, mut s, "history-search")
+    s.history.field.set("nowhere")
+    s.history.sort_out()
+    history_screen(dir, mut s, "history-search-nothing")
+    s.history.field.set("")
+    s.history.searching = false
+    s.history.items.clear()
+    s.history.sort_out()
+    s.history.turn(false)
+    history_screen(dir, mut s, "history-empty")
+    s.settings.keep = .Off
+    history_screen(dir, mut s, "history-off")
+}
+
 /// Gives every picture in `s` a texture in `win`, which stands in for whichever window is drawn.
 priv fn upload_all(mut s: App, mut win: ui.Window) needs { ui.WindowHost } {
     for i in 0..s.overlay.panes.len() {
@@ -231,6 +335,10 @@ priv fn upload_all(mut s: App, mut win: ui.Window) needs { ui.WindowHost } {
     for i in 0..s.shelf.len() {
         let id = win.upload_image(s.shelf[i].small.rgba, s.shelf[i].small.w, s.shelf[i].small.h)
         s.shelf[i].texture = id
+    }
+    for i in 0..s.history.pictures.len() {
+        let id = win.upload_image(s.history.pictures[i].picture.rgba, s.history.pictures[i].picture.w, s.history.pictures[i].picture.h)
+        s.history.pictures[i].texture = id
     }
     if !s.trim.is_empty() {
         // Each drawing has a window of its own, so its textures are new too.
@@ -562,6 +670,7 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
     s.saved = .Some(Saved { path: "a.gif", seconds: 14, bytes: 12_000_000, ended: "", display: DEMO, until_ns: 0 })
     save(dir, "trim-saved-gif", mut s, .Card, s.card_size())
     save_trims(dir)
+    save_history(dir)
     s.shelf = [Card.new(1, sample_page(1800, 1040), DEMO)]
     save(dir, "shelf", mut s, .Shelf, shelf_size(s.shelf))
     s.shelf.push(Card.new(2, tall_page(), DEMO))

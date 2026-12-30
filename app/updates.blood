@@ -102,7 +102,7 @@ pub fn Updates.menu_text(u: Updates) -> str {
 /// Nothing is open that a restart would take away or interrupt.
 pub fn App.is_idle(s: App) -> bool {
     !s.overlay.is_open() && s.editors.is_empty() && s.leaving.is_empty() && s.arrivals.is_empty() && s.pins.is_empty() && s.shelf.is_empty() && s.reads.is_empty()
-        && s.scrolling.is_empty() && s.recording.is_empty() && s.trim.is_empty() && s.countdown is .None && s.waiting is .None
+        && s.scrolling.is_empty() && s.recording.is_empty() && s.trim.is_empty() && s.countdown is .None && s.waiting is .None && !s.history_open()
 }
 
 /// The display with the card about a newer version; `None` while it would be in the way.

@@ -324,7 +324,7 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
                 // Again without that, to know the card really was there.
                 kliq_native.Capture.leave_out("no such window")
                 let seen = card_showing(s)
-                kliq_native.Capture.leave_out(SHELF_TITLE)
+                kliq_native.Capture.leave_out(LEFT_OUT)
                 c.say("card left out of captures", !hidden && seen, "in the picture: ${hidden}, on the screen: ${seen}")
             }
             if !s.shelf.is_empty() { s.jobs.push(.CardOutput { id: s.shelf[0].id, m: .Save }) }

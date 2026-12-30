@@ -172,6 +172,8 @@ pub extern service Sys {
     fn pictures_dir(mut out: [u8]) -> u64 = "kliq_pictures_dir"
     fn file_stamp(mut out: [u8]) -> u64 = "kliq_file_stamp"
     fn time_text(ms: u64, mut out: [u8]) -> u64 = "kliq_time_text"
+    fn day_text(ms: u64, mut out: [u8]) -> u64 = "kliq_day_text"
+    fn clock_text(ms: u64, mut out: [u8]) -> u64 = "kliq_clock_text"
     fn login_item() -> u32 = "kliq_login_item"
     fn login_item_set(on: u32) -> u32 = "kliq_login_item_set"
 
@@ -205,6 +207,7 @@ pub extern service Sys {
     fn scroll(dx: i32, dy: i32) -> u32 = "kliq_scroll"
 
     fn window_overlay(title: [u8]) -> u32 = "kliq_window_overlay"
+    fn window_panel(title: [u8]) -> u32 = "kliq_window_panel"
     fn window_keyboard(title: [u8]) -> u32 = "kliq_window_keyboard"
     fn app_activate() = "kliq_app_activate"
     fn drag_file(path: [u8]) -> u32 = "kliq_drag_file"

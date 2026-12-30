@@ -13,8 +13,12 @@ priv fn marked(n: u32) -> kliq_core.Document {
     d
 }
 
+/// Without marks, so nothing has to be drawn.
+priv fn plain(n: u64) -> kliq_core.Document { kliq_core.Document.new(kliq_core.test_card(120 + n, 80)) }
+
+@target(os: "macos")
 test "a capture comes back after a restart with its pixels, crop and marks" {
-    provide { std.sys.Host } {
+    provide { ui.WindowHost, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("kliq")?
         defer t.close_quiet()
         let s = app_in(t.path())
@@ -30,7 +34,8 @@ test "a capture comes back after a restart with its pixels, crop and marks" {
 
         let again = app_in(t.path())
         load_recent(mut again)
-        assert again.recent.len() == 1 && again.recent[0].note == s.recent[0].note && again.recent[0].small == s.recent[0].small
+        assert again.recent.len() == 1 && again.recent[0].note == s.recent[0].note
+        assert read_card(again, kept) is .Some(card) && card.w > 60 && card.h > 40
         assert reopen(mut again, 0)
         let e = again.editors[0]
         assert e.kept == kept && e.scale == 2.0 && e.doc.image == kliq_core.test_card(120, 80)
@@ -38,29 +43,74 @@ test "a capture comes back after a restart with its pixels, crop and marks" {
     }
 }
 
-test "only the newest twenty stay, and Off keeps none" {
-    provide { std.sys.Host } {
+/// A capture of which only the note is known.
+priv fn noted(ms: u64, bytes: u64) -> Recent { Recent { note: kliq_core.Note { taken_ms: ms, scale: 1.0, crop: kliq_core.PxRect { x: 0, y: 0, w: 9, h: 9 } }, bytes } }
+
+test "the oldest captures go when there are too many or they take too much room, and Off keeps none" {
+    provide { ui.WindowHost, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("kliq")?
         defer t.close_quiet()
         let s = app_in(t.path())
-        let first = keep_capture(mut s, marked(1), 1.0)
-        for n in 2..23u32 { let _ = keep_capture(mut s, marked(n), 1.0) }
-        assert s.recent.len() == 20 && std.sys.Fs.list(s.recent_dir)?.len() == 60
-        assert s.recent[0].note.taken_ms > s.recent[1].note.taken_ms && s.recent[19].note.taken_ms > first
-        assert !drop_old(mut s)
+        let first = keep_capture(mut s, plain(1), 1.0)
+        let second = keep_capture(mut s, plain(2), 1.0)
+        assert second > first && s.recent.len() == 2 && s.recent[0].bytes > 0 && std.sys.Fs.list(s.recent_dir)?.len() == 6
+        for i in 0..kliq_core.RECENT_MOST { s.recent.insert(0, noted(second + 1 + i, 10))? }
+        assert drop_old(mut s) && s.recent.len() == kliq_core.RECENT_MOST && !drop_old(mut s)
+        // The files of the two are gone too.
+        assert std.sys.Fs.list(s.recent_dir)?.is_empty()
+        for i in 0..3u64 { s.recent[i].bytes = 900_000_000 }
+        assert drop_old(mut s) && s.recent.len() == 2
+        // One capture stays however large it is.
+        s.recent[0].bytes = 5_000_000_000
+        assert drop_old(mut s) && s.recent.len() == 1 && !drop_old(mut s)
         s.settings.keep = .Off
-        assert drop_old(mut s) && s.recent.is_empty() && std.sys.Fs.list(s.recent_dir)?.is_empty()
-        assert keep_capture(mut s, marked(1), 1.0) == 0 && std.sys.Fs.list(s.recent_dir)?.is_empty()
+        assert drop_old(mut s) && s.recent.is_empty() && keep_capture(mut s, plain(1), 1.0) == 0
+        assert std.sys.Fs.list(s.recent_dir)?.is_empty()
+    }
+}
+
+test "captures of an older Kliq stay, get a card when it is needed, and leave nothing behind" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("kliq")?
+        defer t.close_quiet()
+        let s = app_in(t.path())
+        let ms = keep_capture(mut s, plain(1), 1.0)
+        std.sys.Fs.remove("${s.recent_dir}/${ms}.card.qoi")?
+        std.sys.write_text("${s.recent_dir}/${ms}.small.qoi", "the picture of the menu")?
+        std.sys.write_text("${s.recent_dir}/${ms}.json", "{\"taken_ms\":${ms},\"scale\":1.0,\"crop\":{\"x\":0,\"y\":0,\"w\":121,\"h\":80},\"marks\":[]}")?
+        let again = app_in(t.path())
+        load_recent(mut again)
+        assert again.recent.len() == 1 && !again.recent[0].note.read && read_card(again, ms) is .None
+        assert make_card(mut again, 0) is .Some(card) && card.w == 121 && card.h == 80
+        assert read_card(again, ms) is .Some(_) && std.sys.Fs.list(s.recent_dir)?.len() == 3
+        delete_recent(mut again)
+        assert std.sys.Fs.list(s.recent_dir)?.is_empty()
+    }
+}
+
+test "the words of a capture stay with it until its marks change" {
+    provide { ui.WindowHost, std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("kliq")?
+        defer t.close_quiet()
+        let s = app_in(t.path())
+        let ms = keep_capture(mut s, plain(1), 1.0)
+        note_words(mut s, ms, "Total\n  12 Euro ")
+        let again = app_in(t.path())
+        load_recent(mut again)
+        assert again.recent[0].note.read && again.recent[0].note.text == "Total 12 Euro"
+        let changed = plain(1)
+        changed.crop_to(kliq_core.PxRect { x: 0, y: 0, w: 40, h: 40 })
+        assert note_changes(mut again, ms, changed) && !again.recent[0].note.read && again.recent[0].note.text.is_empty()
     }
 }
 
 test "damaged and old captures are removed at start, and other files are left alone" {
-    provide { std.sys.Host } {
+    provide { ui.WindowHost, std.sys.Host } {
         let t = std.r#test.TempDir.with_prefix("kliq")?
         defer t.close_quiet()
         let s = app_in(t.path())
-        let good = keep_capture(mut s, marked(1), 1.0)
-        let broken = keep_capture(mut s, marked(2), 1.0)
+        let good = keep_capture(mut s, plain(1), 1.0)
+        let broken = keep_capture(mut s, plain(2), 1.0)
         std.sys.write_text("${s.recent_dir}/${broken}.json", "{ not json")?
         std.sys.write_text("${s.recent_dir}/12345.qoi", "x")?
         std.sys.write_text("${s.recent_dir}/notes.txt", "mine")?
@@ -73,5 +123,24 @@ test "damaged and old captures are removed at start, and other files are left al
         assert !reopen(mut again, 0) && again.recent.is_empty() && again.editors.is_empty()
         delete_recent(mut again)
         assert std.sys.Fs.list(s.recent_dir)?.len() == 1
+    }
+}
+
+@target(os: "macos")
+test "a background is kept with the capture, and its card shows it" {
+    provide { std.sys.Host, ui.WindowHost } {
+        let t = std.r#test.TempDir.with_prefix("kliq")?
+        defer t.close_quiet()
+        let s = app_in(t.path())
+        let doc = marked(1)
+        let kept = keep_capture(mut s, doc, 2.0)
+        let plain = read_card(s, kept) ?? kliq_core.Raster.empty()
+        doc.put_on(.Some(kliq_core.Backdrop { fill: 5 }))
+        assert note_changes(mut s, kept, doc)
+        let card = read_card(s, kept) ?? kliq_core.Raster.empty()
+        assert card.at(1, 1) != plain.at(1, 1) && card.w <= kliq_core.CARD_W && card.h <= kliq_core.CARD_H
+        let again = app_in(t.path())
+        load_recent(mut again)
+        assert reopen(mut again, 0) && again.editors[0].doc.backdrop == doc.backdrop
     }
 }

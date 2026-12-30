@@ -215,7 +215,7 @@ priv layer FakeDesktop: kliq_native.Desktop {
     fn show_tray(items: [kliq_native.MenuItem]) -> bool { true }
     fn copy_png(png: [u8]) -> bool { true }
     fn copy_text(text: str) -> bool { true }
-    fn copy_file(text: str) -> bool { true }
+    fn copy_file(path: str) -> bool { true }
     fn ask_save(name: str, dir: str) -> Option<str> { .None }
     fn ask_folder(dir: str) -> Option<str> { .None }
     fn reveal(path: str) {}
@@ -224,9 +224,12 @@ priv layer FakeDesktop: kliq_native.Desktop {
     fn pictures_dir() -> str { "" }
     fn file_stamp() -> str { "" }
     fn time_text(ms: u64) -> str { "" }
+    fn day_text(ms: u64) -> str { "Today" }
+    fn clock_text(ms: u64) -> str { "10:00" }
     fn opens_at_login() -> bool { false }
     fn set_opens_at_login(on: bool) -> bool { true }
     fn raise_overlay(title: str) -> bool { true }
+    fn raise_panel(title: str) -> bool { true }
     fn has_keyboard(title: str) -> bool { true }
     fn activate() {}
     fn drag_file(path: str) -> bool { true }

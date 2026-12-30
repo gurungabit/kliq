@@ -544,6 +544,32 @@ size_t kliq_time_text(uint64_t ms, uint8_t *out, size_t cap) {
     return n;
 }
 
+size_t kliq_day_text(uint64_t ms, uint8_t *out, size_t cap) {
+    GDateTime *t = g_date_time_new_from_unix_local((gint64)(ms / 1000)), *now = g_date_time_new_now_local();
+    GDateTime *before = now ? g_date_time_add_days(now, -1) : NULL;
+    size_t n = 0;
+    if (t && before) {
+        bool today = g_date_time_get_year(t) == g_date_time_get_year(now) && g_date_time_get_day_of_year(t) == g_date_time_get_day_of_year(now);
+        bool yesterday = g_date_time_get_year(t) == g_date_time_get_year(before) && g_date_time_get_day_of_year(t) == g_date_time_get_day_of_year(before);
+        char *s = g_date_time_format(t, today ? "Today" : yesterday ? "Yesterday" : "%a, %b %-e");
+        n = kliq_linux_copy_text(s, out, cap);
+        g_free(s);
+    }
+    if (t) g_date_time_unref(t);
+    if (now) g_date_time_unref(now);
+    if (before) g_date_time_unref(before);
+    return n;
+}
+
+size_t kliq_clock_text(uint64_t ms, uint8_t *out, size_t cap) {
+    GDateTime *t = g_date_time_new_from_unix_local((gint64)(ms / 1000));
+    char *s = t ? g_date_time_format(t, "%R") : NULL;
+    size_t n = s ? kliq_linux_copy_text(s, out, cap) : 0;
+    g_free(s);
+    if (t) g_date_time_unref(t);
+    return n;
+}
+
 // Login item
 
 static char *autostart_file(void) { return g_build_filename(g_get_user_config_dir(), "autostart", "app.kliq.Kliq.desktop", NULL); }
@@ -627,19 +653,22 @@ static void *keyboard_thread(void *arg) {
 // The window manager covers panels and docks only for a full-screen window, and gives the keyboard
 // to the one it is asked to activate. A tiling one would also move the user's windows to make room;
 // it leaves them alone for a dialog, which it must know before the overlay appears.
-uint32_t kliq_window_overlay(const uint8_t *title, size_t len) {
+static uint32_t raise_window(const uint8_t *title, size_t len, bool whole) {
     if (!g_x) return 0;
     xcb_window_t w = titled(g_screen->root, (const char *)title, len, 3);
     if (w == XCB_NONE) return 0;
     xcb_atom_t dialog = kliq_linux_atom("_NET_WM_WINDOW_TYPE_DIALOG");
     xcb_change_property(g_x, XCB_PROP_MODE_REPLACE, w, kliq_linux_atom("_NET_WM_WINDOW_TYPE"), XCB_ATOM_ATOM, 32, 1, &dialog);
-    tell_manager(w, "_NET_WM_STATE", 1, kliq_linux_atom("_NET_WM_STATE_FULLSCREEN"), kliq_linux_atom("_NET_WM_STATE_ABOVE"), 1);
+    tell_manager(w, "_NET_WM_STATE", 1, kliq_linux_atom("_NET_WM_STATE_ABOVE"), whole ? kliq_linux_atom("_NET_WM_STATE_FULLSCREEN") : 0, 1);
     tell_manager(w, "_NET_ACTIVE_WINDOW", 2, XCB_CURRENT_TIME, 0, 0);
     xcb_flush(g_x);
     pthread_t t;
     if (g_wayland && pthread_create(&t, NULL, keyboard_thread, (void *)(uintptr_t)w) == 0) pthread_detach(t);
     return 1;
 }
+
+uint32_t kliq_window_overlay(const uint8_t *title, size_t len) { return raise_window(title, len, true); }
+uint32_t kliq_window_panel(const uint8_t *title, size_t len) { return raise_window(title, len, false); }
 
 uint32_t kliq_window_keyboard(const uint8_t *title, size_t len) {
     if (!g_x) return 0;

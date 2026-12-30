@@ -86,7 +86,7 @@ priv layer QuietDesktop: kliq_native.Desktop {
     fn show_tray(items: [kliq_native.MenuItem]) -> bool { true }
     fn copy_png(png: [u8]) -> bool { false }
     fn copy_text(text: str) -> bool { false }
-    fn copy_file(text: str) -> bool { false }
+    fn copy_file(path: str) -> bool { false }
     fn ask_save(name: str, dir: str) -> Option<str> { .None }
     fn ask_folder(dir: str) -> Option<str> { .None }
     fn reveal(path: str) {}
@@ -95,9 +95,12 @@ priv layer QuietDesktop: kliq_native.Desktop {
     fn pictures_dir() -> str { "/rec" }
     fn file_stamp() -> str { "2026-01-09 at 10.00.00" }
     fn time_text(ms: u64) -> str { "Today 10:00" }
+    fn day_text(ms: u64) -> str { "Today" }
+    fn clock_text(ms: u64) -> str { "10:00" }
     fn opens_at_login() -> bool { false }
     fn set_opens_at_login(on: bool) -> bool { false }
     fn raise_overlay(title: str) -> bool { true }
+    fn raise_panel(title: str) -> bool { true }
     fn has_keyboard(title: str) -> bool { true }
     fn activate() {}
     fn drag_file(path: str) -> bool { false }

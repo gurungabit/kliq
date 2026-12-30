@@ -20,6 +20,8 @@ pub enum Win {
     Strip
     Countdown
     Trim
+    /// The captures and recordings so far.
+    History
 }
 
 pub enum Msg {
@@ -49,6 +51,9 @@ pub enum Msg {
     Tidy
     Update { m: UpdateMsg }
     UpdateTick
+    History { m: HistoryMsg }
+    /// Time to read another capture for the search.
+    ReadTick
 }
 
 /// Something only the operating system can do; `jobs.blood` runs them after each turn.
@@ -69,7 +74,11 @@ pub enum Job {
     /// Copies or saves new captures without opening an editor.
     Deliver
     Reopen { index: u64 }
-    DeleteRecent
+    History { what: HistoryJob }
+    /// Reads the text of one capture for the search.
+    ReadCapture
+    /// Writes down what was read.
+    KeepTexts
     /// Drops recent captures whose time is over.
     Tidy
     WatchScroll
@@ -130,6 +139,14 @@ pub struct App {
     /// Closed editors whose marks still have to be written down.
     pub leaving: Vec<Editor> = []
     pub arrivals: Vec<Arrival> = []
+    /// Readings that somebody else's went before. Their results are fetched and dropped.
+    pub unwanted: Vec<u32> = []
+    /// When to look for a capture to read, 0 for never, and whether the system can't read at all.
+    pub read_ns: u64 = 0
+    pub cant_read: bool = false
+    /// The text of captures that still has to be written down.
+    pub heard: Vec<(u64, str)> = []
+    pub history: History = History {}
     /// Pictures whose text is wanted. The first is being read and the rest wait, because the system
     /// keeps only one result.
     pub reads: Vec<Read> = []
@@ -171,8 +188,8 @@ priv const CARD_TITLE: str = "Kliq status"
 
 pub fn overlay_title(pane: u64) -> str { "Kliq overlay ${pane}" }
 
-/// The window loop handles at most 16 windows; eight are Kliq's own small ones.
-pub fn App.has_room(s: App) -> bool { s.displays.len() + s.editors.len() + s.pins.len() + s.trim.len() + 8 < 16 }
+/// The window loop handles at most 16 windows; nine are Kliq's own small ones.
+pub fn App.has_room(s: App) -> bool { s.displays.len() + s.editors.len() + s.pins.len() + s.trim.len() + 9 < 16 }
 
 /// Kliq is in the Dock only while it has an ordinary window; pins and the overlay don't count.
 pub fn App.in_dock(s: App) -> bool { s.panel.open || !s.editors.is_empty() || (!s.trim.is_empty() && s.trim[0].shown) }
@@ -268,6 +285,8 @@ pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
         sh.on_close(.Panel { m: .Close })
     }
     trim_window(s, mut sh)
+    history_window(s, mut sh)
+    if s.read_ns > 0 { sh.at("read", s.read_ns, .ReadTick) }
     if !s.scrolling.is_empty() {
         let d = s.scrolling[0].display
         hud(mut sh, .Banner, "Kliq scrolling capture", d, beside(points_of(s.scrolling[0].at, d), d, BANNER), BANNER, false)
@@ -301,7 +320,7 @@ pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
     }
     if s.notice is .Some(n) {
         let size = ui.Size { w: notice_width(n.text), h: NOTICE_H }
-        hud(mut sh, .Notice, "Kliq notice", n.display, kliq_core.Pos.new((n.display.w - size.w) / 2.0, n.display.h - 130.0), size, true)
+        hud(mut sh, .Notice, "Kliq notice", n.display, kliq_core.Pos.new((n.display.w - size.w) / 2.0, s.notice_y(n.display)), size, true)
         sh.at("notice", n.until_ns, .NoticeOver)
     }
     if s.checking { sh.every("check", std.time.millis(20), .Wake) }
@@ -316,6 +335,13 @@ priv fn hud(mut sh: ui.app.Shell<Win, Msg>, w: Win, title: str, d: kliq_native.D
         kind: .OverlayHud { size, origin: .Some(window_origin(d, at.moved(d.x, d.y), size, is_mac())), ignores_mouse }
         motion: .Instant
     })
+}
+
+/// Messages appear low on the screen, or above the history while that is there.
+fn App.notice_y(s: App, d: kliq_native.Display) -> f32 {
+    let low = d.h - 130.0
+    if !s.history_shown() || s.history.display is .Some(on) && on.id != d.id { return low }
+    kliq_core.max_f(s.history.place().y + HISTORY_EDGE - NOTICE_H - 10.0, 30.0)
 }
 
 /// The outline around the scrolled or recorded area.
@@ -355,6 +381,7 @@ pub fn draw(w: Win, s: App, mut v: ui.View<Msg>) {
         .Countdown => if s.countdown is .Some(c) { v.scope("timer", { move m => .Count { m } }) { mut v => draw_countdown(c, mut v) } }
         .Trim => if !s.trim.is_empty() { v.scope("trim", { move m => .Trim { m } }) { mut v => draw_trim(s.trim[0], s.look, mut v) } }
         .Notice => if s.notice is .Some(n) { draw_notice(n.text, mut v) }
+        .History => v.scope("history", { move m => .History { m: move m } }) { mut v => draw_history(s.history, s.settings.keep, s.settings.hotkey(.Area).label(is_mac()), mut v) }
     }
 }
 
@@ -406,6 +433,11 @@ pub fn update(mut s: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
         .Tidy => s.jobs.push(.Tidy)
         .Update { m: choice } => s.jobs.push(.Update { what: .Chose { m: choice } })
         .UpdateTick => s.jobs.push(.Update { what: .Tick })
+        .History { m: change } => update_history(mut s, move change, mut cmds)
+        .ReadTick => {
+            s.read_ns = 0
+            s.jobs.push(.ReadCapture)
+        }
     }
 }
 
