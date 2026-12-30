@@ -2,7 +2,7 @@ namespace kliq_core
 
 test "a picture on a background is larger by its margin, and its own pixels stay exact" {
     let card = test_card(300, 200)
-    for fill in 0..FILLS.len() {
+    for fill in 0..GROUNDS.len() {
         let b = Backdrop { fill: fill.to_u32() }
         let out = b.under(card)
         let m = b.margin(300, 200)

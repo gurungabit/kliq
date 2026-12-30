@@ -169,6 +169,7 @@ pub fn reopen(mut s: App, index: u64) -> bool needs { std.sys.Fs } {
     if note.backdrop is .Some(b) { e.doc.backdrop = .Some(b.checked()) }
     e.scale = note.scale
     e.kept = ms
+    e.draw_like(s.settings.drawing)
     s.editors.push(move e)
     true
 }

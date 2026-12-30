@@ -137,3 +137,50 @@ test "covers are kept with a capture, and notes from before there were any still
     let note = Note { taken_ms: 1, scale: 2.0, crop: d.crop, marks: d.marks.clone() }
     assert Note.parse(std.json.encode(note)) == .Some(note)
 }
+
+test "a note from before fills and strengths looks as it did" {
+    let old = "{\"taken_ms\":5,\"scale\":2.0,\"crop\":{\"x\":0,\"y\":0,\"w\":9,\"h\":9},\"marks\":[{\"shape\":{\"Box\":{\"at\":{\"x\":1.0,\"y\":1.0,\"w\":5.0,\"h\":5.0}}},\"color\":255,\"width\":8.0}]}"
+    // Written like that by the version before, or this test proves nothing.
+    let now = std.json.encode(Note { taken_ms: 5, scale: 2.0, crop: PxRect { x: 0, y: 0, w: 9, h: 9 }, marks: [Mark { shape: .Box { at: Area { x: 1.0, y: 1.0, w: 5.0, h: 5.0 } }, color: 255, width: 8.0 }] })
+    assert now.starts_with(old[0..old.len() - 3]) && now != old
+    assert Note.parse(old) is .Some(n) && n.marks[0].fill == .None && n.marks[0].strength == 0 && n.marks[0].width == 8.0
+    let full = Note { taken_ms: 5, scale: 2.0, crop: PxRect { x: 0, y: 0, w: 9, h: 9 }, marks: [Mark { shape: .Text { at: Pos.new(1.0, 2.0), text: "two\nlines", size: 9.0 }, fill: .Solid, strength: 2 }] }
+    assert Note.parse(std.json.encode(full)) is .Some(back) && back == full
+}
+
+test "moving a mark keeps its look" {
+    let m = Mark { shape: .Box { at: Area { x: 5.0, y: 5.0, w: 40.0, h: 30.0 } }, color: 7, width: 2.0, fill: .Tint, strength: 1 }
+    let to = m.moved(1.0, 0.0)
+    assert to.fill == .Tint && to.strength == 1 && to.color == 7 && to.width == 2.0
+}
+
+test "the weakest pixelate is as coarse as it always was, and each strength is coarser" {
+    let colors: Vec<u64> = []
+    for strength in 0..3u32 {
+        let d = Document.new(Raster.filled(240, 240, 0x000000ff))
+        for i in 0..240u64 { for j in 0..240u64 { d.image.set(i, j, (i * 1000003 + j * 7919).to_u32() << 8 | 0xff) } }
+        d.add(Mark { shape: .Pixelate { at: PxRect { x: 0, y: 0, w: 240, h: 240 } }, strength })
+        let b = d.base()
+        // How often the colour changes along a row.
+        let n: u64 = 1
+        for x in 1..240u64 { if b.at(x, 9) != b.at(x - 1, 9) { n += 1 } }
+        colors.push(n)
+    }
+    assert colors == [4u64, 3, 2]
+}
+
+test "removing a step moves up only those that count on from it" {
+    let d = doc()
+    for n in [1u32, 2, 3, 1, 2] { d.add(Mark { shape: .Step { at: Pos.new(9.0, 9.0), n, size: 9.0 } }) }
+    assert d.next_step() == 3
+    d.remove(0)
+    let numbers: Vec<u32> = []
+    for m in d.marks { if m.shape is .Step { n, .. } { numbers.push(n) } }
+    assert numbers == [1u32, 2, 1, 2]
+}
+
+priv fn wide(t: str) -> f32 { Mark { shape: .Text { at: Pos.new(0.0, 0.0), text: t.clone(), size: 10.0 } }.bounds().w }
+
+test "the place of a text counts letters of every length" {
+    assert wide("é") == wide("e") && wide("漢字") > wide("ab") && wide("👍") == wide("漢") && wide("ill") < wide("WWW")
+}

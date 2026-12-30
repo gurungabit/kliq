@@ -349,11 +349,81 @@ priv fn save_backdrops(dir: str, size: ui.Size) needs { ui.WindowHost, std.sys.F
     let tall = tall_editor(size, 0.0)
     tall.update(.Backdrop { m: .Pick { fill: 1 } })
     save(dir, "editor-backdrop-tall", mut with_editor(move tall), editor, size)
-    for i in 0..kliq_core.FILLS.len() {
+    for i in 0..kliq_core.GROUNDS.len() {
         let doc = kliq_core.Document.new(sample_page(900, 520))
         doc.put_on(.Some(kliq_core.Backdrop { fill: i.to_u32() }))
         write_screen(dir, "backdrop-${i}", (try flatten(doc)).ok())
     }
+}
+
+/// A picture with a light, a dark and a busy part, for judging how marks read.
+priv fn three_grounds() -> kliq_core.Raster {
+    let r = sample_page(1800, 1040)
+    r.fill_rect(box(600, 0, 600, 1040), 0x1e1e24ff)
+    for i in 0..20u64 { r.fill_rect(box(640, 40 + i * 50, 200 + (i * 137) % 300, 14), 0x6a9955ff) }
+    for y in 0..52u64 { for x in 0..30u64 { r.fill_rect(box(1200 + x * 20, y * 20, 20, 20), [0x7a8f5cffu32, 0xb9a77dff, 0x4d6a8fff, 0xd8d2c4ff, 0x2f3b33ff][(x * 7 + y * 13 + x * y) % 5]) } }
+    r
+}
+
+/// Every style of text and shape on every ground.
+priv fn styled_editor(size: ui.Size) -> Editor {
+    let e = Editor.new(1, three_grounds(), DEMO)
+    for i in 0..3u64 {
+        let x = 40.0 + i.to_f32() * 600.0
+        let colors: [u32; 4] = [0xff3b30, 0xffd60a, 0x0a84ff, 0xffffff]
+        for j in 0..4u64 {
+            let y = 40.0 + j.to_f32() * 130.0
+            add(mut e, .Text { at: at(x, y), text: "Plain text", size: 44.0 }, colors[j], 0.0)
+            e.doc.add(kliq_core.Mark { shape: .Text { at: at(x + 290.0, y), text: if j == 0 { "On a label\nof two lines" } else { "On a label" }, size: 44.0 }, color: colors[j], width: 0.0, fill: .Solid })
+        }
+        for f in 0..3u64 {
+            let (fill, _) = kliq_core.FILLS[f]
+            let left = x + f.to_f32() * 180.0
+            e.doc.add(kliq_core.Mark { shape: .Box { at: kliq_core.Area { x: left, y: 600.0, w: 150.0, h: 110.0 } }, color: colors[f], width: 8.0, fill })
+            e.doc.add(kliq_core.Mark { shape: .Oval { at: kliq_core.Area { x: left, y: 740.0, w: 150.0, h: 110.0 } }, color: colors[f], width: 8.0, fill })
+        }
+    }
+    e.update(.Room { size: stage_of(size) })
+    e
+}
+
+/// The palette for every kind of mark, and text and colours while they are chosen.
+priv fn save_styles(dir: str, size: ui.Size) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let editor: Win = .Editor { id: 1 }
+    save(dir, "styles-all", mut with_editor(styled_editor(size)), editor, size)
+    for (t, name) in [(Tool.Box, "box"), (Tool.Text, "text"), (Tool.Step, "step"), (Tool.Pixelate, "pixelate"), (Tool.Crop, "none")] {
+        for (small, of) in [(false, size), (true, EDITOR_MIN)] {
+            let e = sample_editor(of)
+            e.picked = .Some(0x5e5ce6)
+            e.update(.Tool { t })
+            e.update(.Styles)
+            save(dir, if small { "styles-${name}-small" } else { "styles-${name}" }, mut with_editor(move e), editor, of)
+        }
+    }
+    let picked = sample_editor(size)
+    picked.selected = .Some(4)
+    picked.update(.Fill { f: .Tint })
+    picked.update(.Color { c: 0xaf52de })
+    picked.update(.Styles)
+    save(dir, "styles-selected", mut with_editor(move picked), editor, size)
+    for done in [false, true] {
+        let e = sample_editor(size)
+        e.update(.Tool { t: .Text })
+        e.update(.Label { on: true })
+        let p = e.placing().at(at(640.0, 790.0))
+        e.update(.Press { p: at(p.x + 20.0, p.y), pan: false })
+        e.update(.Label { on: true })
+        e.update(.Break)
+        e.update(.Pasted { text: "before you\nship it" })
+        e.update(.Row { down: false })
+        if done { e.update(.Typed) } else { e.update(.Styles) }
+        save(dir, if done { "text-lines-done" } else { "text-lines" }, mut with_editor(move e), editor, size)
+    }
+    let e = sample_editor(size)
+    e.update(.Pick)
+    let p = e.placing().at(at(1290.0, 408.0))
+    e.update(.Point { p: at(p.x, p.y) })
+    save(dir, "styles-pick", mut with_editor(move e), editor, size)
 }
 
 fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
@@ -403,6 +473,7 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
     save(dir, "editor-spotlight-drag", mut with_editor(move lighting), editor, size)
     save_hiding(dir, "editor-hide", size)
     save_hiding(dir, "editor-hide-small", EDITOR_MIN)
+    save_styles(dir, size)
     save(dir, "editor-tall", mut with_editor(tall_editor(size, 0.0)), editor, size)
     save(dir, "editor-tall-end", mut with_editor(tall_editor(size, 99999.0)), editor, size)
 

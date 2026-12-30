@@ -1,0 +1,412 @@
+/// How marks look: what can be changed about each kind, the palette that changes it, and picking a
+/// colour from the picture.
+namespace kliq
+
+/// What the palette offers for a tool or a mark.
+@derive(Copy, Eq, Show)
+pub struct Uses {
+    pub color: bool = false
+    /// The width of a line, the size of text and steps, or the strength of an effect.
+    pub weight: bool = false
+    pub fill: bool = false
+    pub label: bool = false
+    pub strength: bool = false
+    pub number: bool = false
+}
+
+pub fn Uses.any(u: Uses) -> bool { u.color || u.weight || u.strength }
+
+pub fn Tool.uses(t: Tool) -> Uses {
+    match t {
+        .Arrow | .Line | .Pen => Uses { color: true, weight: true }
+        .Box | .Oval => Uses { color: true, weight: true, fill: true }
+        .Text => Uses { color: true, weight: true, label: true }
+        .Step => Uses { color: true, weight: true, number: true }
+        .Pixelate | .Blur => Uses { strength: true }
+        .Select | .Highlight | .Spotlight | .Crop => Uses {}
+    }
+}
+
+/// The tool that draws such a mark; `Select` for a cover, which no tool draws.
+priv fn tool_of(m: kliq_core.Mark) -> Tool {
+    match m.shape {
+        .Arrow { .. } => .Arrow
+        .Line { .. } => .Line
+        .Box { .. } => .Box
+        .Oval { .. } => .Oval
+        .Pen { .. } => .Pen
+        .Text { .. } => .Text
+        .Step { .. } => .Step
+        .Highlight { .. } => .Highlight
+        .Spotlight { .. } => .Spotlight
+        .Pixelate { .. } => .Pixelate
+        .Blur { .. } => .Blur
+        .Cover { .. } => .Select
+    }
+}
+
+/// One change of how something looks.
+@derive(Copy, Eq, Show)
+pub enum Restyle {
+    Color { c: u32 }
+    Weight { w: u64 }
+    Fill { f: kliq_core.Fill }
+    Label { on: bool }
+    /// Of the next step, or of the selected one and those that count on from it.
+    Number { n: u32 }
+}
+
+/// What the palette shows as chosen.
+@derive(Copy, Eq, Show)
+pub struct Chosen {
+    pub uses: Uses
+    pub color: u32
+    pub weight: u64
+    pub fill: kliq_core.Fill
+    pub label: bool
+    pub number: u32
+}
+
+/// Stroke widths and text sizes for thin, medium and thick, in points.
+const WIDTHS: [f32; 3] = [2.0, 4.0, 7.0]
+const TEXT_SIZES: [f32; 3] = [14.0, 22.0, 36.0]
+/// Across a numbered step.
+const STEP_SIZES: [f32; 3] = [22.0, 30.0, 44.0]
+
+/// Which of three sizes `v` is nearest to.
+priv fn nearest(sizes: [f32; 3], v: f32) -> u64 {
+    let best: u64 = 0
+    for i in 1..3u64 { if std.f32.abs(sizes[i] - v) < std.f32.abs(sizes[best] - v) { best = i } }
+    best
+}
+
+/// The look of the text being typed, else of the selected mark, else of the next one.
+pub fn Editor.chosen(e: Editor) -> Chosen {
+    let next = Chosen { uses: e.tool.uses(), color: e.color, weight: e.weight, fill: e.fill, label: e.label, number: e.next_step() }
+    if e.entry.open { return Chosen { uses: Tool.Text.uses(), color: e.entry.color, weight: nearest(TEXT_SIZES, e.entry.size / e.scale), label: e.entry.label, ..next } }
+    if e.selected is .Some(i) && i < e.doc.marks.len() {
+        let look = e.look_of(e.doc.marks[i])
+        return if e.tool is .Step { Chosen { number: next.number, ..look } } else { look }
+    }
+    if next.uses.strength { Chosen { weight: e.strength, ..next } } else { next }
+}
+
+priv fn Editor.look_of(e: Editor, m: kliq_core.Mark) -> Chosen {
+    let uses = tool_of(m).uses()
+    let weight = match m.shape {
+        .Text { size, .. } => nearest(TEXT_SIZES, size / e.scale)
+        .Step { size, .. } => nearest(STEP_SIZES, size / e.scale)
+        _ => if uses.strength { m.strength.to_u64() } else { nearest(WIDTHS, m.width / e.scale) }
+    }
+    Chosen { uses, color: m.color, weight, fill: m.fill, label: !(m.fill is .None), number: if m.shape is .Step { n, .. } { n } else { 1 } }
+}
+
+/// Changes one thing about the next marks, and about the text being typed or the selected mark.
+pub fn Editor.restyle(mut e: Editor, by: Restyle) {
+    let uses = e.chosen().uses
+    match by {
+        .Color { c } => e.color = c
+        .Weight { w } => if uses.strength { e.strength = w } else { e.weight = w }
+        .Fill { f } => e.fill = f
+        .Label { on } => e.label = on
+        .Number { .. } => {}
+    }
+    if e.entry.open {
+        match by {
+            .Color { c } => e.entry.color = c
+            .Weight { w } => e.entry.size = TEXT_SIZES[w] * e.scale
+            .Label { on } => e.entry.label = on
+            _ => {}
+        }
+        // The click took the keyboard from the field.
+        e.refocus = true
+        return
+    }
+    // The step just placed is still selected, but whoever places steps means the next one.
+    if by is .Number { n } && (e.selected is .None || e.tool is .Step) {
+        e.number = .Some(std.num.clamp(n, 1, kliq_core.MOST_STEPS))
+        return
+    }
+    let .Some(i) = e.selected else { return }
+    if by is .Number { n } {
+        e.doc.renumber(i, n)
+        return
+    }
+    let m = e.doc.marks[i].clone()
+    match by {
+        .Color { c } => if uses.color { m.color = c }
+        .Weight { w } => {
+            if uses.strength {
+                m.strength = w.to_u32()
+                e.stale = true
+            } else if uses.weight {
+                match m.shape {
+                    .Text { at, text, .. } => m.shape = .Text { at, text: text.clone(), size: TEXT_SIZES[w] * e.scale }
+                    .Step { at, n, .. } => m.shape = .Step { at, n, size: STEP_SIZES[w] * e.scale }
+                    _ => m.width = WIDTHS[w] * e.scale
+                }
+            }
+        }
+        .Fill { f } => if uses.fill { m.fill = f }
+        .Label { on } => if uses.label { m.fill = if on { .Solid } else { .None } }
+        .Number { .. } => {}
+    }
+    e.doc.replace(i, move m)
+}
+
+/// The number the next step gets.
+pub fn Editor.next_step(e: Editor) -> u32 { e.number ?? e.doc.next_step() }
+
+/// What the next capture starts with. Selecting and cropping are not worth remembering.
+pub fn Editor.drawing(e: Editor, was: kliq_core.Drawing) -> kliq_core.Drawing {
+    let tool = if e.tool is .Select || e.tool is .Crop { was.tool.clone() } else { e.tool.letter() }
+    kliq_core.Drawing { tool, color: e.color, width: e.weight, fill: e.fill, label: e.label, strength: e.strength, picked: e.picked }
+}
+
+pub fn Editor.draw_like(mut e: Editor, d: kliq_core.Drawing) {
+    for t in TOOLS { if t.letter() == d.tool && !(t is .Select) && !(t is .Crop) { e.tool = t } }
+    e.color = d.color
+    e.weight = d.width
+    e.fill = d.fill
+    e.label = d.label
+    e.strength = d.strength
+    e.picked = d.picked
+}
+
+/// Starts or stops picking a colour from the picture.
+pub fn Editor.pick(mut e: Editor, on: bool) {
+    e.picking = on
+    e.styling = false
+    e.over = .None
+    // With its effects, so the magnifier shows nothing that is hidden.
+    e.sample = if on { e.doc.base() } else { kliq_core.Raster.empty() }
+}
+
+/// The pixel under stage point `p`, inside the crop.
+fn Editor.pixel_at(e: Editor, p: kliq_core.Pos) -> Option<(u64, u64)> {
+    let at = e.to_image(p)
+    if e.sample.is_empty() || !kliq_core.Area.of_px(e.doc.crop).contains(at) { return .None }
+    .Some((std.num.min(at.x.to_u64(), e.sample.w - 1), std.num.min(at.y.to_u64(), e.sample.h - 1)))
+}
+
+/// Takes the colour under `p`; a click beside the picture takes none.
+pub fn Editor.pick_at(mut e: Editor, p: kliq_core.Pos) {
+    let color: Option<u32> = if e.pixel_at(p) is .Some((x, y)) { .Some(e.sample.at(x, y) >> 8) } else { .None }
+    e.pick(false)
+    if color is .Some(c) {
+        let known = for k in COLORS { if k == c { break true } } else { false }
+        if !known { e.picked = .Some(c) }
+        e.restyle(.Color { c })
+        e.styling = true
+    }
+    if e.entry.open { e.refocus = true }
+}
+
+pub const COLORS: [u32; 8] = [0xff3b30, 0xff9f0a, 0xffd60a, 0x34c759, 0x0a84ff, 0xaf52de, 0x1c1c1e, 0xffffff]
+priv const COLOR_NAMES: [str; 8] = ["Red", "Orange", "Yellow", "Green", "Blue", "Purple", "Black", "White"]
+
+/// The side of one choice in the palette.
+priv const CELL_W: f32 = 28.0
+/// A thin line between two groups, with the space around it.
+priv const PART_W: f32 = 9.0
+priv const NUMBER_W: f32 = 34.0
+
+/// How wide the palette is for what it offers.
+pub fn styles_width(s: Chosen, picked: bool) -> f32 {
+    let u = s.uses
+    let w = DOCK_PAD * 2.0
+    if u.color { w += (COLORS.len() + 1).to_f32() * CELL_W + if picked { CELL_W } else { 0.0 } }
+    if u.weight || u.strength { w += 3.0 * CELL_W + if u.color { PART_W } else { 0.0 } }
+    if u.fill { w += 3.0 * CELL_W + PART_W }
+    if u.label { w += 2.0 * CELL_W + PART_W }
+    if u.number { w += 2.0 * CELL_W + NUMBER_W + PART_W }
+    w
+}
+
+/// A dot in the current colour that opens the palette; dim when there is nothing to choose.
+priv fn style_button(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
+    let s = e.chosen()
+    let can = s.uses.any()
+    let style = v.style(ui.Style { radius: 8.0, bg: .Some(if e.styling && can { look.fill() } else { ui.Color.clear() }), hover_bg: if can { .Some(look.fill()) } else { .None } })
+    v.stack("style", ui.Box { w: .Fixed { pt: ICON }, h: .Fixed { pt: ICON }, style }) { mut v =>
+        if s.uses.color || !can {
+            let ink = if can { ui.Color.from_rgb(s.color, 1.0) } else { ui.Color.from_rgb(s.color, 0.25) }
+            let dot = v.style(ui.Style { corners: .Circle, bg: .Some(ink), border_w: 1.0, border: .Some(if can { look.track() } else { look.hairline() }) })
+            patch(mut v, "dot", kliq_core.Area { x: 7.0, y: 7.0, w: 18.0, h: 18.0 }, dot)
+        } else {
+            strength_mark(mut v, look, s.weight, ICON)
+        }
+    }
+    v.describe_label(if s.uses.strength { "Strength" } else { "Color and width" })
+    if can { v.on_click(.Styles) }
+}
+
+/// The choices, above the button that opens them.
+priv fn styles(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
+    let s = e.chosen()
+    let u = s.uses
+    if !u.any() { return }
+    let w = styles_width(s, e.picked is .Some(_))
+    let right = dock_x(e) + DOCK_W
+    palette(mut v, look, "styles", kliq_core.max_f(right - w, 0.0), dock_y(e) - DOCK_H - 8.0, w, DOCK_H, 0.0) { mut v =>
+        if u.color {
+            for i in 0..COLORS.len() { swatch(mut v, look, COLOR_NAMES[i], COLORS[i], s.color == COLORS[i]) }
+            if e.picked is .Some(c) { swatch(mut v, look, "Picked color", c, s.color == c) }
+            cell(mut v, look, "pick", "Pick from the picture", false, .Pick) { mut v => icon_at(mut v, "eyedropper", look.text(), { mut c, st => paint_dropper(mut c, st) }) }
+        }
+        if u.weight || u.strength {
+            if u.color { part(mut v, look, "part") }
+            let names: [str; 3] = if u.strength { ["Fine", "Coarse", "Coarsest"] } else if u.label || u.number { ["Small", "Medium", "Large"] } else { ["Thin", "Medium", "Thick"] }
+            for i in 0..3u64 {
+                cell(mut v, look, "weight ${i}", names[i], s.weight == i, .Weight { w: i }) { mut v =>
+                    if u.strength { strength_mark(mut v, look, i, CELL_W) } else if u.label { letter_mark(mut v, look, i) } else { weight_mark(mut v, look, i) }
+                }
+            }
+        }
+        if u.fill {
+            part(mut v, look, "part 2")
+            let names: [str; 3] = ["Outline", "See-through", "Filled"]
+            for i in 0..3u64 {
+                let (f, _) = kliq_core.FILLS[i]
+                cell(mut v, look, "fill ${i}", names[i], s.fill == f, .Fill { f }) { mut v => fill_mark(mut v, look, f) }
+            }
+        }
+        if u.label {
+            part(mut v, look, "part 2")
+            cell(mut v, look, "plain", "Plain text", !s.label, .Label { on: false }) { mut v => badge_mark(mut v, look, false) }
+            cell(mut v, look, "label", "Text on a label", s.label, .Label { on: true }) { mut v => badge_mark(mut v, look, true) }
+        }
+        if u.number {
+            part(mut v, look, "part 2")
+            number(mut v, look, s.number, e.selected is .Some(_))
+        }
+    }
+}
+
+priv fn part(mut v: ui.View<EditMsg>, look: Look, key: str) {
+    let line = v.style(ui.Style { bg: .Some(look.hairline()) })
+    v.stack(key, ui.Box { w: .Fixed { pt: PART_W }, h: .Fixed { pt: 18.0 } }) { mut v => patch(mut v, "line", kliq_core.Area { x: 4.0, y: 0.0, w: 1.0, h: 18.0 }, line) }
+}
+
+/// One choice.
+@inline
+priv fn cell(mut v: ui.View<EditMsg>, look: Look, key: str, name: str, on: bool, move m: EditMsg, body: |mut ui.View<EditMsg>| -> ()) {
+    let style = v.style(ui.Style { radius: 7.0, bg: .Some(if on { look.fill() } else { ui.Color.clear() }), hover_bg: .Some(look.fill()) })
+    v.stack(key, ui.Box { w: .Fixed { pt: CELL_W }, h: .Fixed { pt: CELL_W }, style }) { mut v => body(mut v) }
+    v.describe_label(name)
+    v.describe_radio(on)
+    v.on_click(move m)
+}
+
+priv fn swatch(mut v: ui.View<EditMsg>, look: Look, name: str, color: u32, on: bool) {
+    let ring = v.style(ui.Style { corners: .Circle, border_w: 2.0, border: .Some(if on { look.accent() } else { ui.Color.clear() }) })
+    let dot = v.style(ui.Style { corners: .Circle, bg: .Some(ui.Color.from_rgb(color, 1.0)), border_w: 1.0, border: .Some(look.track()) })
+    v.stack(name, ui.Box { w: .Fixed { pt: CELL_W }, h: .Fixed { pt: CELL_W } }) { mut v =>
+        patch(mut v, "ring", kliq_core.Area { x: 1.0, y: 1.0, w: 26.0, h: 26.0 }, ring)
+        patch(mut v, "dot", kliq_core.Area { x: 5.0, y: 5.0, w: 18.0, h: 18.0 }, dot)
+    }
+    v.describe_label(name)
+    v.describe_radio(on)
+    v.on_click(.Color { c: color })
+}
+
+/// An icon in the middle of a cell, which is a little smaller than an icon's own square.
+@inline
+priv fn icon_at(mut v: ui.View<EditMsg>, symbol: str, ink: ui.Color, paint: |mut ui.canvas.Ctx, ui.canvas.StrokeStyle| -> ()) {
+    if is_mac() {
+        v.system_symbol("symbol", symbol, CELL_W, 13.0, 0u8, .Color { color: ink })
+        return
+    }
+    v.canvas_static("icon", ui.Size { w: CELL_W, h: CELL_W }) { mut c => paint(mut c, ui.canvas.StrokeStyle { width: 1.5, ink }) }
+}
+
+/// A dropper that points down to the left, on a square of 28 points.
+priv fn paint_dropper(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    path(mut c, st, [(14.5, 10.5), (7.5, 17.5), (7.0, 21.0), (10.5, 20.5), (17.5, 13.5)])
+    path(mut c, st, [(13.0, 9.0), (19.0, 15.0)])
+    let thick = ui.canvas.StrokeStyle { width: 4.0, ink: st.ink }
+    path(mut c, thick, [(16.5, 11.5), (20.0, 8.0)])
+}
+
+/// A dot as thick as the line.
+priv fn weight_mark(mut v: ui.View<EditMsg>, look: Look, i: u64) {
+    let side = 5.0 + i.to_f32() * 4.0
+    let dot = v.style(ui.Style { corners: .Circle, bg: .Some(look.text()) })
+    patch(mut v, "dot", kliq_core.Area { x: (CELL_W - side) / 2.0, y: (CELL_W - side) / 2.0, w: side, h: side }, dot)
+}
+
+/// An A in three sizes.
+priv fn letter_mark(mut v: ui.View<EditMsg>, look: Look, i: u64) {
+    let size = 10.0 + i.to_f32() * 3.5
+    middle_letter(mut v, "A", size, look.text())
+}
+
+priv fn middle_letter(mut v: ui.View<EditMsg>, text: str, size: f32, ink: ui.Color) {
+    v.stack("letter", ui.Box { h: .Fill }) { mut v =>
+        let _ = v.paint_text(text, ui.PaintText { at: ui.Rect.new(0.0, (CELL_W - size * LINE) / 2.0, CELL_W, size * LINE), color: ink, font: ui.Font { size_pt: size, face: ui.FACE_SEMIBOLD, align: .Center } })
+    }
+}
+
+/// Text without and with a label under it.
+priv fn badge_mark(mut v: ui.View<EditMsg>, look: Look, on: bool) {
+    if on {
+        let back = v.style(ui.Style { bg: .Some(look.text()), radius: 4.5 })
+        patch(mut v, "back", kliq_core.Area { x: 5.0, y: 6.0, w: 18.0, h: 16.0 }, back)
+    }
+    middle_letter(mut v, "A", 12.0, if on { look.card() } else { look.text() })
+}
+
+/// A square that is empty, see-through or full.
+priv fn fill_mark(mut v: ui.View<EditMsg>, look: Look, f: kliq_core.Fill) {
+    let bg = match f {
+        .None => ui.Color.clear()
+        .Tint => look.text().with_alpha(0.3)
+        .Solid => look.text()
+    }
+    let style = v.style(ui.Style { bg: .Some(bg), radius: 3.5, border_w: 1.5, border: .Some(look.text()) })
+    patch(mut v, "square", kliq_core.Area { x: 7.0, y: 7.0, w: 14.0, h: 14.0 }, style)
+}
+
+/// Blocks that grow with the strength, in a square of `side` points.
+priv fn strength_mark(mut v: ui.View<EditMsg>, look: Look, i: u64, side: f32) {
+    let n = 4 - i
+    let whole: f32 = 14.0
+    let block = whole / n.to_f32()
+    v.stack("blocks", ui.Box { h: .Fill }) { mut v =>
+        for y in 0..n {
+            for x in 0..n {
+                let ink = look.text().with_alpha(if (x + y) % 2 == 0 { 0.9 } else { 0.25 })
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new((side - whole) / 2.0 + x.to_f32() * block, (side - whole) / 2.0 + y.to_f32() * block, block, block), fill: ink })
+            }
+        }
+    }
+}
+
+/// The number of the step between a minus and a plus; a click on it goes back to 1.
+priv fn number(mut v: ui.View<EditMsg>, look: Look, n: u32, selected: bool) {
+    cell(mut v, look, "less", "One less", false, .Number { n: std.num.max(n, 2) - 1 }) { mut v => sign_mark(mut v, if n > 1 { look.text() } else { look.faint() }, false) }
+    let style = v.style(ui.Style {
+        font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM, align: .Center, tabular_digits: true }
+        color: .Some(look.text())
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(look.fill())
+        radius: 7.0
+    })
+    v.button_box("number", "${n}", .Fixed { pt: NUMBER_W }, .Fixed { pt: CELL_W }, style, .Number { n: 1 })
+    v.describe_label(if selected { "This step's number, ${n}. Click to make it 1." } else { "The next step's number, ${n}. Click to start again at 1." })
+    cell(mut v, look, "more", "One more", false, .Number { n: n + 1 }) { mut v => sign_mark(mut v, look.text(), true) }
+}
+
+priv fn sign_mark(mut v: ui.View<EditMsg>, ink: ui.Color, plus: bool) {
+    let mid = CELL_W / 2.0
+    v.stack("sign", ui.Box { h: .Fill }) { mut v =>
+        let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(mid - 5.0, mid - 0.75, 10.0, 1.5), fill: ink, radius: 0.75 })
+        if plus { let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(mid - 0.75, mid - 5.0, 1.5, 10.0), fill: ink, radius: 0.75 }) }
+    }
+}
+
+/// The magnifier beside the pointer while a colour is picked.
+priv fn dropper(e: Editor, mut v: ui.View<EditMsg>) {
+    let .Some(p) = e.over else { return }
+    if e.pixel_at(p) is .Some((x, y)) { loupe(e.room, e.sample, x, y, p.x, p.y, "", mut v) }
+}

@@ -264,7 +264,7 @@ priv fn crop_marks(a: kliq_core.Area) -> Vec<kliq_core.Area> {
 /// Reset and Done, in the place of the tools.
 pub fn crop_bar(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
     let (w, h): (f32, f32) = (164.0, 44.0)
-    palette(mut v, look, "crop bar", (e.room.w - w) / 2.0, dock_y(e), w, h) { mut v =>
+    palette(mut v, look, "crop bar", (e.room.w - w) / 2.0, dock_y(e), w, h, 2.0) { mut v =>
         let whole = e.cropping is .Some(c) && c.at == e.doc.image.bounds()
         let quiet = v.style(ui.Style {
             font: ui.Font { size_pt: 13.0, align: .Center }

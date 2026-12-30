@@ -42,7 +42,7 @@ priv fn Editor.room_around(e: Editor, m: kliq_core.Mark) -> (f32, f32) {
 /// What a press at stage point `p` takes hold of: a handle of the selected mark or that mark, and
 /// with the Select tool any other. With the other tools a press on another mark draws on it.
 pub fn Editor.under(e: Editor, p: kliq_core.Pos) -> Under {
-    if e.entry.open || e.tool is .Crop { return .Nothing }
+    if e.entry.open || e.picking || e.tool is .Crop { return .Nothing }
     let at = e.to_image(p)
     let slop = MARK_REACH / e.zoom
     if e.selected is .Some(index) {

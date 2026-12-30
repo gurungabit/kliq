@@ -24,12 +24,25 @@ pub enum Shape {
     Cover { at: PxRect }
 }
 
-/// One annotation. `color` is 0xRRGGBB and `width` is in image pixels.
+/// The inside of a box or circle. Text with any other than `None` stands on a label.
+@derive(Copy, Eq, Show, std.Json)
+pub enum Fill { None, Tint, Solid }
+
+/// One annotation. `color` is 0xRRGGBB and `width` is in image pixels. Fields that are missing in
+/// an older note keep the defaults, so those have to mean what it always looked like.
 @derive(Eq, std.Json)
 pub struct Mark {
     pub shape: Shape
     pub color: u32 = 0xff3b30
     pub width: f32 = 6.0
+    pub fill: Fill = .None
+    /// How coarse pixelate and blur are, from 0 to 2.
+    pub strength: u32 = 0
+}
+
+/// The same look around another shape.
+pub fn Mark.with_shape(m: Mark, move shape: Shape) -> Mark {
+    Mark { shape: move shape, color: m.color, width: m.width, fill: m.fill, strength: m.strength }
 }
 
 /// Everything undo brings back.
@@ -64,11 +77,36 @@ pub fn Document.reopened(move image: Raster, crop: PxRect, move marks: Vec<Mark>
     d
 }
 
-/// The number the next step gets.
+/// The largest number a step can have: three digits fit on its disc.
+pub const MOST_STEPS: u32 = 999
+
+/// The number the next step gets: it goes on from the last one placed.
 pub fn Document.next_step(d: Document) -> u32 {
-    let most: u32 = 0
-    for m in d.marks { if m.shape is .Step { n, .. } { most = std.num.max(most, n) } }
-    most + 1
+    let last: u32 = 0
+    for m in d.marks { if m.shape is .Step { n, .. } { last = n } }
+    std.num.min(last + 1, MOST_STEPS)
+}
+
+/// Gives the step at `index` the number `n`, and those that count on from it the ones after.
+pub fn Document.renumber(mut d: Document, index: u64, n: u32) {
+    if index >= d.marks.len() { return }
+    let .Step { n: old, .. } = d.marks[index].shape else { return }
+    let first = std.num.clamp(n, 1, MOST_STEPS)
+    if first == old { return }
+    remember(mut d)
+    count_on(mut d, index, old, first)
+}
+
+/// The steps from `index` on that count up from `old` count up from `first` instead. A step that
+/// doesn't fit the row starts one of its own.
+priv fn count_on(mut d: Document, index: u64, old: u32, first: u32) {
+    let seen: u32 = 0
+    for i in index..d.marks.len() {
+        let .Step { at, n, size } = d.marks[i].shape else { continue }
+        if n != old + seen { return }
+        d.marks[i].shape = .Step { at, n: std.num.min(first + seen, MOST_STEPS), size }
+        seen += 1
+    }
 }
 
 priv fn edits_of(d: Document) -> Edits { Edits { crop: d.crop, marks: d.marks.clone(), backdrop: d.backdrop } }
@@ -132,10 +170,7 @@ pub fn Document.remove(mut d: Document, index: u64) {
     remember(mut d)
     let gone = (try d.marks.remove(index)).ok()
     let .Some(m) = move gone else { return }
-    let .Step { n: removed, .. } = m.shape else { return }
-    for i in 0..d.marks.len() {
-        if d.marks[i].shape is .Step { at, n, size } && n > removed { d.marks[i].shape = .Step { at, n: n - 1, size } }
-    }
+    if m.shape is .Step { n, .. } { count_on(mut d, index, n + 1, n) }
 }
 
 pub fn Document.replace(mut d: Document, index: u64, move m: Mark) {
@@ -217,8 +252,8 @@ pub fn Document.base(d: Document) -> Raster {
     put_covers(mut out, d.marks)
     for m in d.marks {
         match m.shape {
-            .Pixelate { at } => out.pixelate(at, effect_size(at))
-            .Blur { at } => out.blur(at, effect_size(at))
+            .Pixelate { at } => out.pixelate(at, effect_size(at, m.strength))
+            .Blur { at } => out.blur(at, effect_size(at, m.strength))
             .Highlight { at } => out.tint(at, m.color)
             _ => {}
         }
@@ -266,27 +301,37 @@ pub fn Mark.bounds(m: Mark) -> Area {
         .Box { at } | .Oval { at } => at.grown(edge)
         .Pen { points } => Area.around(points).grown(edge)
         // Text is measured by the font; this is close enough to pick and outline it.
-        .Text { at, text, size } => Area { x: at.x, y: at.y, w: text_width(text) * size, h: size * 1.25 }
+        .Text { at, text, size } => {
+            let wide: f32 = 0.0
+            let lines: u64 = 0
+            for line in text.split("\n") {
+                wide = max_f(wide, line_width(line))
+                lines += 1
+            }
+            let a = Area { x: at.x, y: at.y, w: wide * size, h: lines.to_f32() * size * 1.25 }
+            if m.fill is .None { return a }
+            let pad = label_pad(size)
+            Area { x: a.x - pad.x, y: a.y - pad.y, w: a.w + pad.x * 2.0, h: a.h + pad.y * 2.0 }
+        }
         .Highlight { at } | .Pixelate { at } | .Blur { at } | .Spotlight { at } | .Cover { at } => Area.of_px(at)
         .Step { at, size, .. } => Area { x: at.x, y: at.y, w: 0.0, h: 0.0 }.grown(size / 2.0)
     }
 }
 
-/// About how wide text is, as a share of its size, by how wide each letter usually is.
-priv fn text_width(text: str) -> f32 {
+/// What a label adds beside and above text of `size`.
+pub fn label_pad(size: f32) -> Pos { Pos.new(size * 0.42, size * 0.16) }
+
+/// About how wide a line is, as a share of the text size.
+priv fn line_width(line: str) -> f32 {
     let w: f32 = 0.0
-    for i in 0..text.len() {
-        let c = text.byte(i)
-        // The later bytes of a letter outside ASCII take no room of their own.
+    for i in 0..line.len() {
+        let c = line.byte(i).to_u32()
+        // The first byte of a letter counts and the rest don't.
         if (c & 0xc0) == 0x80 { continue }
-        w += if c >= 0xe0 { 1.0 } else if has(" .,:;!|'Iijl()[]", c) { 0.28 } else if has("frt-/\"*", c) { 0.39 } else if has("mwMW@%", c) { 0.87 } else if c >= 'A' && c <= 'Z' { 0.68 } else { 0.58 }
+        let letter = line[i..i + (if c < 0x80 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 })]
+        w += if c >= 0xe0 { 1.0f32 } else if " .,:;!|'Iijl()[]".contains(letter) { 0.28 } else if "frt-/\"*".contains(letter) { 0.39 } else if "mwMW@%".contains(letter) { 0.87 } else if c >= 'A' && c <= 'Z' { 0.68 } else { 0.58 }
     }
     w
-}
-
-priv fn has(letters: str, c: u8) -> bool {
-    for i in 0..letters.len() { if letters.byte(i) == c { return true } }
-    false
 }
 
 pub fn Mark.touches(m: Mark, p: Pos, slop: f32) -> bool {
@@ -294,8 +339,8 @@ pub fn Mark.touches(m: Mark, p: Pos, slop: f32) -> bool {
     match m.shape {
         .Arrow { from, to, bend } => to_path(p, curve_points(from, to, bend)) <= reach
         .Line { from, to } => to_segment(p, from, to) <= reach
-        .Box { at } => at.grown(reach).contains(p) && !at.grown(0.0 - reach).contains(p)
-        .Oval { at } => in_oval(at.grown(reach), p) && !in_oval(at.grown(0.0 - reach), p)
+        .Box { at } => at.grown(reach).contains(p) && (!(m.fill is .None) || !at.grown(0.0 - reach).contains(p))
+        .Oval { at } => in_oval(at.grown(reach), p) && (!(m.fill is .None) || !in_oval(at.grown(0.0 - reach), p))
         // Only by its edge, since what it lights up may have marks of its own.
         .Spotlight { at } => {
             let a = Area.of_px(at)
@@ -351,11 +396,14 @@ pub fn Mark.moved(m: Mark, dx: f32, dy: f32) -> Mark {
         .Step { at, n, size } => .Step { at: at.moved(dx, dy), n, size }
         .Cover { at } => .Cover { at: at.moved(dx, dy) }
     }
-    Mark { shape: move shape, color: m.color, width: m.width }
+    m.with_shape(move shape)
 }
 
-/// Coarse enough that text under the effect can't be read back.
-priv fn effect_size(at: PxRect) -> u64 { std.num.clamp(std.num.min(at.w, at.h) / 4, 16, 64) }
+/// Coarse enough that text under the effect can't be read back, even at the lowest strength.
+priv fn effect_size(at: PxRect, strength: u32) -> u64 {
+    let least = std.num.clamp(std.num.min(at.w, at.h) / 4, 16, 64)
+    if strength == 0 { least } else if strength == 1 { least * 3 / 2 } else { least * 5 / 2 }
+}
 
 /// The two outer corners of an arrow head at `to`, `size` long.
 pub fn arrow_head(from: Pos, to: Pos, size: f32) -> (Pos, Pos) {

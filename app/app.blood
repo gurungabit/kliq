@@ -58,6 +58,8 @@ pub enum Job {
     Take { picked: Picked }
     Output { id: u32, what: Output }
     CopyPin { id: u32 }
+    /// Puts the clipboard's text into the text field of an editor.
+    PasteText { id: u32 }
     /// The drag handle was clicked instead of dragged.
     ExplainDrag
     /// Adds the capture in this editor to the recent ones.
@@ -413,15 +415,25 @@ priv fn update_editor(mut s: App, id: u32, move m: EditMsg, mut cmds: ui.Cmds<Ms
         if m is .Do { what } { s.jobs.push(.Output { id, what }) }
         if m is .Pull { p } && s.editors[i].pulls(p) { s.jobs.push(.Output { id, what: .Drag }) }
         if m is .LetGo && s.editors[i].grip is .Some(_) { s.jobs.push(.ExplainDrag) }
-        let was_typing = s.editors[i].entry.open
+        if m is .Paste { s.jobs.push(.PasteText { id }) }
         if m is .Backdrop { m: .Panel } { s.editors[i].offer = s.settings.backdrop }
         let looks = m is .Backdrop { .. }
         s.editors[i].update(move m)
+        if s.editors[i].refocus {
+            s.editors[i].refocus = false
+            cmds.focus(entry_id())
+        }
+        let changed = false
         if looks && s.editors[i].doc.backdrop is .Some(b) && b != s.settings.backdrop {
             s.settings.backdrop = b
-            s.jobs.push(.SaveSettings)
+            changed = true
         }
-        if s.editors[i].entry.open && !was_typing { cmds.focus(entry_id()) }
+        let now = s.editors[i].drawing(s.settings.drawing)
+        if now != s.settings.drawing {
+            s.settings.drawing = move now
+            changed = true
+        }
+        if changed { s.jobs.push(.SaveSettings) }
         if s.editors[i].closing { s.leave(i) }
         return
     }

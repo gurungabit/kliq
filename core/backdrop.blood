@@ -3,7 +3,7 @@
 namespace kliq_core
 
 /// One background to choose. The colours run from the top left corner to the bottom right one.
-pub struct Fill {
+pub struct Ground {
     pub name: str
     pub from: u32
     pub middle: u32
@@ -11,25 +11,25 @@ pub struct Fill {
 }
 
 /// Notes keep the place in this list, so new ones go to the end.
-pub const FILLS: [Fill; 11] = [
-    Fill { name: "Lagoon", from: 0xa6e3f2, middle: 0x6db5ee, to: 0x5b7fe6 }
-    Fill { name: "Iris", from: 0xd5c6ff, middle: 0xa48cf4, to: 0x6d5bd8 }
-    Fill { name: "Peach", from: 0xffe3cf, middle: 0xffc0ae, to: 0xf594b1 }
-    Fill { name: "Meadow", from: 0xdcf2b4, middle: 0x8fd8a8, to: 0x43aa95 }
-    Fill { name: "Sunset", from: 0xffcf85, middle: 0xfb8f7b, to: 0xc45c96 }
-    Fill { name: "Dusk", from: 0x3d3b77, middle: 0x7d4f96, to: 0xdc7a8e }
-    Fill { name: "Ocean", from: 0x11304f, middle: 0x1f5f8a, to: 0x45a9ab }
-    Fill { name: "Mist", from: 0xf0f3f8, middle: 0xd9e1ec, to: 0xb7c5d8 }
-    Fill { name: "Graphite", from: 0x55585f, middle: 0x34363c, to: 0x1c1d20 }
-    Fill { name: "Light", from: 0xf2f2f5, middle: 0xf2f2f5, to: 0xf2f2f5 }
-    Fill { name: "Dark", from: 0x1c1c1e, middle: 0x1c1c1e, to: 0x1c1c1e }
+pub const GROUNDS: [Ground; 11] = [
+    Ground { name: "Lagoon", from: 0xa6e3f2, middle: 0x6db5ee, to: 0x5b7fe6 }
+    Ground { name: "Iris", from: 0xd5c6ff, middle: 0xa48cf4, to: 0x6d5bd8 }
+    Ground { name: "Peach", from: 0xffe3cf, middle: 0xffc0ae, to: 0xf594b1 }
+    Ground { name: "Meadow", from: 0xdcf2b4, middle: 0x8fd8a8, to: 0x43aa95 }
+    Ground { name: "Sunset", from: 0xffcf85, middle: 0xfb8f7b, to: 0xc45c96 }
+    Ground { name: "Dusk", from: 0x3d3b77, middle: 0x7d4f96, to: 0xdc7a8e }
+    Ground { name: "Ocean", from: 0x11304f, middle: 0x1f5f8a, to: 0x45a9ab }
+    Ground { name: "Mist", from: 0xf0f3f8, middle: 0xd9e1ec, to: 0xb7c5d8 }
+    Ground { name: "Graphite", from: 0x55585f, middle: 0x34363c, to: 0x1c1d20 }
+    Ground { name: "Light", from: 0xf2f2f5, middle: 0xf2f2f5, to: 0xf2f2f5 }
+    Ground { name: "Dark", from: 0x1c1c1e, middle: 0x1c1c1e, to: 0x1c1c1e }
 ]
 
 /// A chosen background. The three amounts go from 0 to 100 and follow the size of the picture, so
 /// the same choice looks alike on a small capture and on a large one.
 @derive(Copy, Eq, Show, std.Json)
 pub struct Backdrop {
-    /// Its place in `FILLS`.
+    /// Its place in `GROUNDS`.
     pub fill: u32 = 0
     /// The room around the picture.
     pub room: u32 = 40
@@ -41,7 +41,7 @@ pub struct Backdrop {
 /// The same with everything out of range brought back in; notes and settings are only text files.
 pub fn Backdrop.checked(b: Backdrop) -> Backdrop {
     Backdrop {
-        fill: if b.fill.to_u64() < FILLS.len() { b.fill } else { 0 }
+        fill: if b.fill.to_u64() < GROUNDS.len() { b.fill } else { 0 }
         room: std.num.min(b.room, 100)
         round: std.num.min(b.round, 100)
         shadow: std.num.min(b.shadow, 100)
@@ -117,7 +117,7 @@ priv fn axis_of(long: u64, out: u64, edge: f32, sigma: f32, drop: f32, most: f32
 
 /// The background of a picture of `w` by `h`, spread over `out_w` by `out_h` pixels.
 priv fn wash_of(b: Backdrop, w: u64, h: u64, out_w: u64, out_h: u64) -> Wash {
-    let f = FILLS[b.checked().fill.to_u64()]
+    let f = GROUNDS[b.checked().fill.to_u64()]
     let shades: Vec<[f32; 3]> = Vec.with_capacity(SHADES * 2 + 1)
     for i in 0..SHADES * 2 + 1 {
         let (from, to) = if i < SHADES { (f.from, f.middle) } else { (f.middle, f.to) }

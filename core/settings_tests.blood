@@ -52,3 +52,12 @@ test "a damaged last area is forgotten" {
         assert Settings.from_json("{\"last_area\":\"${bad}\"}", true).last is .None
     }
 }
+
+test "the look of new marks survives a restart, and a damaged one keeps its defaults" {
+    let s = Settings.defaults(true)
+    assert Settings.from_json("{}", true).drawing == Drawing {} && Drawing {} == Drawing { tool: "a", color: 0xff3b30, width: 1 }
+    s.drawing = Drawing { tool: "o", color: 0x0a84ff, width: 2, fill: .Tint, label: true, strength: 1, picked: .Some(0x0000ff) }
+    assert Settings.from_json(s.to_json(), true) == s
+    let odd = "{\"draw.color\":\"#12345é\",\"draw.width\":\"7\",\"draw.fill\":\"plaid\",\"draw.strength\":\"-1\",\"draw.picked\":\"red\"}"
+    assert Settings.from_json(odd, true).drawing == Drawing {}
+}

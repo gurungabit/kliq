@@ -274,3 +274,22 @@ test "a bent arrow is in the exported picture where it is on the screen" {
         assert out.at(200, 30) == 0x0000ffff && out.at(50, 150) == 0x0000ffff && out.at(341, 138) == 0x0000ffff && out.at(200, 150) == 0xffffffff
     }
 }
+
+test "with the Text tool a click on the selected text changes it, and a drag moves it" {
+    let e = Editor.new(1, kliq_core.test_card(400, 300), SCREEN)
+    e.update(.Room { size: ui.Size { w: 800.0, h: 600.0 } })
+    e.update(.Tool { t: .Text })
+    let p = pos(200.0, 150.0)
+    e.update(.Press { p, pan: false })
+    e.update(.Release { p })
+    e.entry.set("Hello there")
+    e.update(.Typed)
+    let on = p.moved(12.0, 0.0)
+    let was = e.doc.marks[0].bounds()
+    tug(mut e, on, on.moved(30.0, 20.0), Hold {})
+    assert !e.entry.open && e.doc.marks.len() == 1 && e.doc.marks[0].bounds().x > was.x
+    let on = on.moved(30.0, 20.0)
+    e.update(.Press { p: on, pan: false })
+    e.update(.Release { p: on })
+    assert e.is_rewriting(0)
+}

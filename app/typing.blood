@@ -1,0 +1,272 @@
+/// Text being typed in the editor. The toolkit's field holds one line, so the line with the caret is
+/// that field, and the lines above and below it are plain text.
+namespace kliq
+
+/// Text being typed, before it becomes a mark.
+pub struct Entry {
+    pub open: bool = false
+    pub at: kliq_core.Pos = kliq_core.Pos.new(0.0, 0.0)
+    pub above: Vec<str> = []
+    pub field: ui.TextField = ui.TextField {}
+    pub below: Vec<str> = []
+    pub size: f32 = 0.0
+    pub color: u32 = 0
+    pub label: bool = false
+    /// The mark whose text is being changed; `None` makes a new one.
+    pub mark: Option<u64> = .None
+    /// Where the left edge of the text stays on the stage while the pointer selects in it.
+    pub held: Option<f32> = .None
+}
+
+/// All lines.
+pub fn Entry.text(n: Entry) -> str {
+    let out: str = ""
+    for l in n.above { out.push("${l}\n") }
+    out.push(n.field.value)
+    for l in n.below { out.push("\n${l}") }
+    out
+}
+
+pub fn Entry.is_empty(n: Entry) -> bool { n.above.is_empty() && n.below.is_empty() && n.field.value.is_empty() }
+
+/// What it looks like as a mark.
+pub fn Entry.as_mark(n: Entry) -> kliq_core.Mark {
+    kliq_core.Mark { shape: .Text { at: n.at, text: n.text(), size: n.size }, color: n.color, width: 0.0, fill: if n.label { .Solid } else { .None } }
+}
+
+/// Puts `line` in the field with the caret at byte `caret`.
+priv fn Entry.put(mut n: Entry, line: str, caret: u64) {
+    n.field.set(line)
+    n.field.select(caret, caret)
+}
+
+/// The lines of `text`, whichever system it comes from.
+priv fn lines_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in text.split("\n") { out.push(ui.field_single_line(if l.ends_with("\r") { l[0..l.len() - 1] } else { l })) }
+    out
+}
+
+/// Fills it with `text`, the caret at the end.
+pub fn Entry.set(mut n: Entry, text: str) {
+    n.above = lines_of(text)
+    n.below = []
+    let last = (try n.above.pop()).ok() ?? ""
+    n.put(last, last.len())
+}
+
+/// Puts `text` in place of what is selected.
+pub fn Entry.insert(mut n: Entry, text: str) {
+    let lines = lines_of(text)
+    let before = n.field.value[0..n.field.selection.start()].clone()
+    let after = n.field.value[n.field.selection.end()..].clone()
+    let last = (try lines.pop()).ok() ?? ""
+    for l in lines {
+        n.above.push("${before}${l}")
+        before = ""
+    }
+    let start = "${before}${last}"
+    n.put("${start}${after}", start.len())
+}
+
+/// Whether this and not the field does what a key asks for. The field alone would keep its caret
+/// to itself, stop at the ends of its line, and turn the line breaks of a paste into spaces.
+pub fn Entry.takes(n: Entry, key: ui.EditKey) -> bool {
+    match key {
+        .Move { .. } | .Paste => true
+        .Delete { right, .. } => n.at_end(right) && n.has_line(right)
+        _ => false
+    }
+}
+
+/// Whether there is a line below, or above, the caret's line.
+priv fn Entry.has_line(n: Entry, below: bool) -> bool { if below { !n.below.is_empty() } else { !n.above.is_empty() } }
+
+/// Whether the caret is at the right, or left, end of its line with nothing selected.
+priv fn Entry.at_end(n: Entry, right: bool) -> bool {
+    let at = n.field.selection
+    at.anchor == at.caret && at.caret == (if right { n.field.value.len() } else { 0u64 })
+}
+
+/// Moves the caret, or joins two lines.
+pub fn Entry.edit(mut n: Entry, key: ui.EditKey) {
+    if !n.takes(key) { return }
+    match key {
+        .Move { unit, right, extend } => {
+            if !extend && !(unit is .Line) && n.at_end(right) && n.has_line(right) {
+                n.go(right)
+                let to = if right { 0u64 } else { n.field.value.len() }
+                n.field.select(to, to)
+                return
+            }
+            let at = n.field.selection
+            let to = if !extend && unit is .Grapheme && at.anchor != at.caret {
+                if right { at.end() } else { at.start() }
+            } else { ui.edit_step(n.field.value, 0, n.field.value.len(), at.caret, right, unit) }
+            n.field.select(if extend { at.anchor } else { to }, to)
+        }
+        .Delete { right, .. } => {
+            n.go(right)
+            let other = if right { (try n.above.pop()).ok() ?? "" } else { (try n.below.remove(0)).ok() ?? "" }
+            if right { n.put("${other}${n.field.value}", other.len()) } else { n.put("${n.field.value}${other}", n.field.value.len()) }
+        }
+        _ => {}
+    }
+}
+
+/// Makes the line below or above the caret's line.
+priv fn Entry.go(mut n: Entry, down: bool) {
+    let caret = n.field.selection.caret
+    let line = n.field.value.clone()
+    let to = if down { (try n.below.remove(0)).ok() ?? "" } else { (try n.above.pop()).ok() ?? "" }
+    if down { n.above.push(move line) } else { n.below.insert(0, move line) ?? () }
+    n.put(to, std.num.min(caret, to.len()))
+}
+
+/// A press of the arrow up or down; in the first and the last line it goes to the line's end.
+pub fn Entry.row(mut n: Entry, down: bool) {
+    if n.has_line(down) { n.go(down) } else { n.edit(.Move { unit: .Line, right: down, extend: false }) }
+}
+
+/// A press at byte `at` of the caret's line: twice selects the word, three times the line.
+pub fn Entry.press(mut n: Entry, at: u64, clicks: u32, left: f32) {
+    let len = n.field.value.len()
+    let (from, to) = match (clicks + 2) % 3 {
+        1 => ui.edit_run(n.field.value, 0, len, at)
+        2 => (0u64, len)
+        _ => (at, at)
+    }
+    n.field.select(from, to)
+    n.held = .Some(left)
+}
+
+/// Moves the caret to the end of the line at height `y` of the picture; false when it is beside the text.
+pub fn Entry.point(mut n: Entry, p: kliq_core.Pos) -> bool {
+    if !n.as_mark().bounds().grown(n.size * 0.2).contains(p) { return false }
+    let row = (kliq_core.max_f(p.y - n.at.y, 0.0) / (n.size * LINE)).to_u64()
+    while n.above.len() > row { n.go(false) }
+    while n.above.len() < row && !n.below.is_empty() { n.go(true) }
+    let end = n.field.value.len()
+    n.field.select(end, end)
+    true
+}
+
+/// Starts a new text whose first line has its middle at `p`.
+pub fn Editor.start_text(mut e: Editor, p: kliq_core.Pos) {
+    let size = e.text_size()
+    e.entry = Entry { open: true, at: kliq_core.Pos.new(p.x, p.y - size * LINE / 2.0), size, color: e.color, label: e.label }
+    e.selected = .None
+    e.refocus = true
+}
+
+/// Opens the text under `p` for changes; false when there is none.
+pub fn Editor.rewrite_text(mut e: Editor, p: kliq_core.Pos) -> bool {
+    let .Some(i) = e.doc.mark_at(p, 6.0 / e.zoom) else { return false }
+    let m = e.doc.marks[i].clone()
+    let .Text { at, text, size } = m.shape else { return false }
+    e.entry = Entry { open: true, at, size, color: m.color, label: !(m.fill is .None), mark: .Some(i) }
+    e.entry.set(text)
+    e.selected = .None
+    e.gesture = .None
+    e.draft = .None
+    e.refocus = true
+    true
+}
+
+/// Whether mark `i` is hidden because its text is in the field.
+pub fn Editor.is_rewriting(e: Editor, i: u64) -> bool { e.entry.open && e.entry.mark == .Some(i) }
+
+/// Turns what was typed into a mark; nothing typed leaves nothing behind.
+pub fn Editor.finish_text(mut e: Editor) {
+    if !e.entry.open { return }
+    let m = e.entry.as_mark()
+    let mark = e.entry.mark
+    e.entry = Entry {}
+    let blank = m.shape is .Text { text, .. } && text.trim().is_empty()
+    match mark {
+        .Some(i) => if blank { e.doc.remove(i) } else {
+            e.doc.replace(i, move m)
+            e.selected = .Some(i)
+        }
+        .None => if !blank {
+            e.doc.add(move m)
+            e.selected = .Some(e.doc.marks.len() - 1)
+        }
+    }
+}
+
+/// The text while it is typed, looking as it will on the picture.
+pub fn draw_entry(e: Editor, mut v: ui.View<EditMsg>) {
+    let n = e.entry
+    let line = n.field.value
+    let p = e.placing().at(n.at)
+    let size = n.size * e.zoom
+    let high = size * LINE
+    let row = n.above.len().to_f32() * high
+    let ink = text_ink(n.color, n.label)
+    let font = text_font(size)
+    let wide: f32 = size * 0.5
+    for l in n.text().split("\n") { wide = kliq_core.max_f(wide, v.measure_text(l, font)) }
+    // How far each place for the caret is from the start of the line.
+    let stops: Vec<(u64, f32)> = [(0u64, 0.0)]
+    let at: u64 = 0
+    let caret: f32 = 0.0
+    while at < line.len() {
+        at = ui.edit_step(line, 0, line.len(), at, true, .Grapheme)
+        let far = v.measure_text(line[0..at], font)
+        if at == n.field.selection.caret { caret = far }
+        stops.push((at, far))
+    }
+    // The caret stays on the stage: a line that is too long moves the text to the left.
+    let y = kliq_core.clamp_f(p.y + row, 0.0, kliq_core.max_f(e.room.h - high, 0.0))
+    let x = n.held ?? kliq_core.min_f(kliq_core.clamp_f(p.x, 0.0, kliq_core.max_f(e.room.w - 60.0, 0.0)), e.room.w - 12.0 - caret)
+    if n.label { draw_label(mut v, "entry label", kliq_core.Area { x, y: y - row, w: wide, h: high * (n.above.len() + 1 + n.below.len()).to_f32() }, size, n.color) }
+    v.stack("entry lines", ui.Box { h: .Fill }) { mut v =>
+        if !n.label && !line.is_empty() { paint_rim(mut v, line, x, y, size, n.color) }
+        for i in 0..n.above.len() { paint_line(mut v, n.above[i], x, y - row + i.to_f32() * high, size, n.color, n.label) }
+        for i in 0..n.below.len() { paint_line(mut v, n.below[i], x, y + (i + 1).to_f32() * high, size, n.color, n.label) }
+    }
+    let style = v.style(ui.Style { font, color: .Some(ink), caret_ink: .Some(ink), bg: .Some(ui.Color.clear()), pad: ui.Insets.xy(0.0, 0.0) })
+    // Room for what an input method composes, which the app doesn't see.
+    let room = stops[stops.len() - 1].1 + size * 8.0
+    v.stack("entry", ui.Box { pad: ui.Insets { left: x, top: y } }) { mut v =>
+        v.text_field("field", if n.above.is_empty() && n.below.is_empty() { "Text" } else { " " }, n.field, ui.FieldSpec { w: .Fixed { pt: room }, h: .Fixed { pt: high }, style }, { move change => .Type { change: move change } })
+        v.on_input_masked(ui.InputMask.of(.Key).with(.Down).with(.Move).with(.Up).with(.Cancel)) { move ev => entry_input(e, stops, kliq_core.Pos.new(x, y), move ev) }
+    }
+}
+
+/// What a key or the pointer does in the caret's line, whose corner is at `corner` on the stage.
+priv fn entry_input(e: Editor, stops: Vec<(u64, f32)>, corner: kliq_core.Pos, move ev: ui.InputEvent) -> ui.Reply<EditMsg> {
+    let n = e.entry
+    let x = ev.x - ev.rect.x
+    let p = kliq_core.Pos.new(corner.x + x, corner.y + ev.y - ev.rect.y)
+    match ev.kind {
+        .Key { key, .. } => {
+            let bare = !ev.mods.cmd && !ev.mods.opt && !ev.mods.ctrl
+            if bare && (key is .Up || key is .Down) {
+                let down = key is .Down
+                return .Send(if ev.mods.shift { .Edit { key: .Move { unit: .Line, right: down, extend: true } } } else { .Row { down } })
+            }
+            let edit = ui.edit_key(key, ev.mods)
+            if edit is .Paste { return .Send(.Paste) }
+            if n.takes(edit) { .Send(.Edit { key: edit }) } else { .Pass }
+        }
+        .Down { button, clicks } => {
+            if !(button is .Left) { return .Pass }
+            if e.picking { return .Send(.Press { p, pan: false }) }
+            // Well beside the text is a click beside it.
+            if x > stops[stops.len() - 1].1 + n.size && !n.field.value.is_empty() { return .Send(.Typed) }
+            if ev.mods.shift { .Send(.CaretTo { at: stop_near(stops, x) }) } else { .Send(.CaretAt { at: stop_near(stops, x), clicks, left: corner.x }) }
+        }
+        .Move => if e.picking { .Send(.Point { p }) } else if n.held is .Some(_) { .Send(.CaretTo { at: stop_near(stops, x) }) } else { .Pass }
+        .Up { .. } | .Cancel => .Send(.CaretEnd)
+        _ => .Pass
+    }
+}
+
+/// The place for the caret closest to `x`.
+priv fn stop_near(stops: Vec<(u64, f32)>, x: f32) -> u64 {
+    let best = stops[0]
+    for s in stops { if std.f32.abs(s.1 - x) < std.f32.abs(best.1 - x) { best = s } }
+    best.0
+}

@@ -151,6 +151,68 @@ priv fn Spot.parse(text: str) -> Option<Spot> {
     if at.is_empty() { .None } else { .Some(Spot { display: n[0].to_u32(), at }) }
 }
 
+/// How the next mark looks, kept from one capture to the next.
+@derive(Eq)
+pub struct Drawing {
+    /// The key of the tool.
+    pub tool: str = "a"
+    pub color: u32 = 0xff3b30
+    /// Thin, medium or thick; the size of text and steps too.
+    pub width: u64 = 1
+    /// Boxes and circles.
+    pub fill: Fill = .None
+    /// Text stands on a label.
+    pub label: bool = false
+    /// Pixelate and blur, by the same three.
+    pub strength: u64 = 0
+    /// The colour taken from a picture last.
+    pub picked: Option<u32> = .None
+}
+
+const FILLS: [(Fill, str); 3] = [(.None, "none"), (.Tint, "tint"), (.Solid, "solid")]
+
+priv fn color_text(c: u32) -> str { hex(c << 8 | 0xff) }
+
+/// Reads `#RRGGBB`.
+priv fn color_of(text: str) -> Option<u32> {
+    if text.len() != 7 || !text.starts_with("#") { return .None }
+    let out: u32 = 0
+    for i in 1..7u64 {
+        let c = text.byte(i).to_u32()
+        let digit = if c >= '0' && c <= '9' { c - '0' } else if c >= 'A' && c <= 'F' { c - 'A' + 10 } else if c >= 'a' && c <= 'f' { c - 'a' + 10 } else { return .None }
+        out = out << 4 | digit
+    }
+    .Some(out)
+}
+
+/// One of the three widths or strengths.
+priv fn third(text: str, fallback: u64) -> u64 {
+    let n = std.num.parse_u64(text) ?? fallback
+    if n < 3 { n } else { fallback }
+}
+
+priv fn Drawing.write(d: Drawing, mut m: std.Map<str, str>) {
+    m.insert("draw.tool", d.tool.clone())
+    m.insert("draw.color", color_text(d.color))
+    m.insert("draw.width", "${d.width}")
+    for (f, name) in FILLS { if f == d.fill { m.insert("draw.fill", name.clone()) } }
+    m.insert("draw.label", if d.label { "yes" } else { "no" })
+    m.insert("draw.strength", "${d.strength}")
+    if d.picked is .Some(c) { m.insert("draw.picked", color_text(c)) }
+}
+
+priv fn Drawing.read(m: std.Map<str, str>) -> Drawing {
+    let d = Drawing {}
+    if m.lookup_str("draw.tool") is .Some(t) { d.tool = t }
+    if m.lookup_str("draw.color") is .Some(t) { d.color = color_of(t) ?? d.color }
+    if m.lookup_str("draw.width") is .Some(t) { d.width = third(t, d.width) }
+    if m.lookup_str("draw.fill") is .Some(t) { for (f, name) in FILLS { if name == t { d.fill = f } } }
+    if m.lookup_str("draw.label") is .Some(t) { d.label = t == "yes" }
+    if m.lookup_str("draw.strength") is .Some(t) { d.strength = third(t, d.strength) }
+    if m.lookup_str("draw.picked") is .Some(t) { d.picked = color_of(t) }
+    d
+}
+
 @derive(Eq)
 pub struct Settings {
     /// One per entry of `ACTIONS`, in that order.
@@ -173,6 +235,7 @@ pub struct Settings {
     pub backdrop: Backdrop = Backdrop {}
     /// The area captured last, for “Repeat last area”.
     pub last: Option<Spot> = .None
+    pub drawing: Drawing = Drawing {}
 }
 
 /// Shift with the main modifier and a digit, and Alt instead of Shift with R for recording. macOS keeps 3, 4 and 5
@@ -212,6 +275,7 @@ pub fn Settings.to_json(s: Settings) -> str {
     m.insert("skip_version", s.skip.clone())
     m.insert("backdrop", s.backdrop.to_text())
     if s.last is .Some(spot) { m.insert("last_area", spot.to_text()) }
+    s.drawing.write(mut m)
     std.json.encode(m)
 }
 
@@ -244,5 +308,6 @@ pub fn Settings.from_json(text: str, mac: bool) -> Settings {
     if m.lookup_str("skip_version") is .Some(t) { s.skip = t }
     if m.lookup_str("backdrop") is .Some(t) { s.backdrop = Backdrop.parse(t) ?? s.backdrop }
     if m.lookup_str("last_area") is .Some(t) { s.last = Spot.parse(t) }
+    s.drawing = Drawing.read(m)
     s
 }

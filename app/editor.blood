@@ -62,23 +62,8 @@ pub fn Tool.letter(t: Tool) -> str {
     }
 }
 
-pub const COLORS: [u32; 6] = [0xff3b30, 0xff9f0a, 0x34c759, 0x0a84ff, 0x1c1c1e, 0xffffff]
-
 /// Marker ink: light enough that multiplying keeps text readable.
 priv const MARKER: u32 = 0xffe14d
-
-/// Stroke widths and text sizes for thin, medium and thick, in points.
-priv const WIDTHS: [f32; 3] = [2.0, 4.0, 7.0]
-priv const TEXT_SIZES: [f32; 3] = [14.0, 22.0, 36.0]
-/// Across a numbered step.
-priv const STEP_SIZES: [f32; 3] = [22.0, 30.0, 44.0]
-
-/// Text being typed, before it becomes a mark.
-pub struct Entry {
-    pub open: bool = false
-    pub at: kliq_core.Pos = kliq_core.Pos.new(0.0, 0.0)
-    pub field: ui.TextField = ui.TextField {}
-}
 
 /// What the pointer is doing between press and release.
 @derive(Copy, Eq)
@@ -125,6 +110,17 @@ pub struct Editor {
     pub tool: Tool = .Arrow
     pub color: u32 = 0xff3b30
     pub weight: u64 = 1
+    pub fill: kliq_core.Fill = .None
+    pub label: bool = false
+    pub strength: u64 = 0
+    /// The number of the next step, when it doesn't go on from the last one.
+    pub number: Option<u32> = .None
+    /// The colour taken from the picture last.
+    pub picked: Option<u32> = .None
+    /// A click takes a colour from `sample`, and the pointer is at `over` on the stage.
+    pub picking: bool = false
+    pub over: Option<kliq_core.Pos> = .None
+    pub sample: kliq_core.Raster = kliq_core.Raster.empty()
     pub selected: Option<u64> = .None
     pub gesture: Gesture = .None
     /// What the pointer is over while no button is down.
@@ -143,6 +139,8 @@ pub struct Editor {
     pub trial: Option<kliq_core.Backdrop> = .None
     pub backing: Backing = Backing {}
     pub entry: Entry = Entry {}
+    /// The text field has to get the keyboard.
+    pub refocus: bool = false
     /// The colours and widths are showing.
     pub styling: bool = false
     /// Where the drag handle was pressed, until the pointer has moved far enough to drag the picture out.
@@ -166,6 +164,11 @@ pub enum EditMsg {
     Tool { t: Tool }
     Color { c: u32 }
     Weight { w: u64 }
+    Fill { f: kliq_core.Fill }
+    Label { on: bool }
+    Number { n: u32 }
+    /// Takes a colour from the picture with the next click.
+    Pick
     Styles
     Press { p: kliq_core.Pos, pan: bool, hold: Hold = Hold {} }
     Point { p: kliq_core.Pos, hold: Hold = Hold {} }
@@ -177,6 +180,8 @@ pub enum EditMsg {
     Duplicate
     /// Over the next mark that meets the selected one, or under it.
     Restack { up: bool }
+    /// The second press of a double click.
+    Again { p: kliq_core.Pos, hold: Hold = Hold {} }
     Wheel { p: kliq_core.Pos, dx: f32, dy: f32, zoom: bool }
     ZoomBy { by: f32 }
     Fit
@@ -187,6 +192,18 @@ pub enum EditMsg {
     Escape
     Type { change: ui.FieldChange }
     Typed
+    /// Shift and Enter: the rest of the line goes to a new one.
+    Break
+    /// A key moves the caret, or takes away the break between two lines.
+    Edit { key: ui.EditKey }
+    /// The arrow up or down.
+    Row { down: bool }
+    /// The pointer places the caret in its line, selects up to a place, and lets go.
+    CaretAt { at: u64, clicks: u32, left: f32 }
+    CaretTo { at: u64 }
+    CaretEnd
+    Paste
+    Pasted { text: str }
     Room { size: ui.Size }
     Crop { m: CropMsg }
     Backdrop { m: BackdropMsg }
@@ -307,10 +324,10 @@ priv fn Editor.shape_between(e: Editor, a: kliq_core.Pos, b: kliq_core.Pos) -> O
         .Spotlight => .Spotlight { at: px }
         .Pixelate => .Pixelate { at: px }
         .Blur => .Blur { at: px }
-        .Step => .Step { at: b, n: e.doc.next_step(), size: e.step_size() }
+        .Step => .Step { at: b, n: e.next_step(), size: e.step_size() }
         _ => return .None
     }
-    .Some(kliq_core.Mark { shape: move shape, color: if e.tool is .Highlight { MARKER } else { e.color }, width: e.width() })
+    .Some(kliq_core.Mark { shape: move shape, color: if e.tool is .Highlight { MARKER } else { e.color }, width: e.width(), fill: if e.tool is .Box || e.tool is .Oval { e.fill } else { .None }, strength: if e.tool is .Pixelate || e.tool is .Blur { e.strength.to_u32() } else { 0 } })
 }
 
 priv fn Editor.width(e: Editor) -> f32 { WIDTHS[e.weight] * e.scale }
@@ -323,10 +340,18 @@ priv fn Editor.step_size(e: Editor) -> f32 { STEP_SIZES[e.weight] * e.scale }
 priv const PEN_STEP: f32 = 2.0
 
 priv fn Editor.press(mut e: Editor, stage: kliq_core.Pos, pan: bool, hold: Hold) {
+    if e.picking && !pan {
+        e.pick_at(stage)
+        return
+    }
     e.styling = false
     e.hover = .Nothing
     e.backing_open = false
     if e.entry.open {
+        if !pan && e.entry.point(e.to_image(stage)) {
+            e.refocus = true
+            return
+        }
         e.finish_text()
         if e.tool is .Text { return }
     }
@@ -339,10 +364,7 @@ priv fn Editor.press(mut e: Editor, stage: kliq_core.Pos, pan: bool, hold: Hold)
     e.selected = .None
     match e.tool {
         .Select => {}
-        .Text => {
-            e.entry = Entry { open: true, at: kliq_core.Pos.new(p.x, p.y - e.text_size() * LINE / 2.0) }
-            e.selected = .None
-        }
+        .Text => if !e.rewrite_text(p) { e.start_text(p) }
         .Pen => {
             e.draft = .Some(kliq_core.Mark { shape: .Pen { points: [p] }, color: e.color, width: e.width() })
             e.gesture = .Draw { from: p }
@@ -357,6 +379,7 @@ priv fn Editor.press(mut e: Editor, stage: kliq_core.Pos, pan: bool, hold: Hold)
 }
 
 priv fn Editor.point(mut e: Editor, stage: kliq_core.Pos, hold: Hold) {
+    if e.picking { e.over = .Some(stage) }
     let p = e.to_image(stage)
     match e.gesture {
         .None => {}
@@ -400,7 +423,12 @@ priv fn Editor.release(mut e: Editor, stage: kliq_core.Pos, hold: Hold) {
     e.draft = .None
     match g {
         .None | .Pan { .. } => {}
-        .Move { index, copy, .. } => e.put_down(index, copy, move draft)
+        .Move { index, copy, .. } => {
+            // With the Text tool a click on a text changes it, and a drag moves it.
+            let click = draft is .None && e.tool is .Text
+            e.put_down(index, copy, move draft)
+            if click { let _ = e.rewrite_text(p) }
+        }
         .Reshape { index, .. } => e.put_down(index, false, move draft)
         .Draw { from } => {
             if !(e.tool is .Pen || e.tool is .Step) && from.dist(p) * e.zoom < MIN_DRAG { return }
@@ -410,23 +438,13 @@ priv fn Editor.release(mut e: Editor, stage: kliq_core.Pos, hold: Hold) {
                     if a.w < 1.0 || a.h < 1.0 { return }
                     e.stale = true
                 }
+                if m.shape is .Step { .. } { e.number = .None }
                 e.doc.add(move m)
                 // The next line drawn by hand often starts on the last one, so that one lets go.
                 if !(e.tool is .Pen) { e.selected = .Some(e.doc.marks.len() - 1) }
             }
         }
     }
-}
-
-/// Turns what was typed into a mark; nothing typed leaves nothing behind.
-pub fn Editor.finish_text(mut e: Editor) {
-    if !e.entry.open { return }
-    let text = e.entry.field.value.clone()
-    let at = e.entry.at
-    e.entry = Entry {}
-    if text.trim().is_empty() { return }
-    let size = e.text_size()
-    e.doc.add(kliq_core.Mark { shape: .Text { at, text: move text, size }, color: e.color, width: 0.0 })
 }
 
 /// Covers the private details among `words`, read from the part of the picture that starts at `x`,
@@ -443,9 +461,9 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
     if !(m is .Nudge { .. } || m is .Hover { .. } || m is .Room { .. }) { e.nudging = false }
     match move m {
         .Tool { t } => {
+            e.pick(false)
             e.styling = false
             e.backing_open = false
-            e.selected = .None
             e.hover = .Nothing
             if t is .Crop {
                 e.finish_text()
@@ -454,16 +472,18 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
                 e.settle()
                 e.tool = t
             }
+            e.selected = .None
         }
-        .Color { c } => {
-            e.color = c
-            e.restyle()
+        .Color { c } => e.restyle(.Color { c })
+        .Weight { w } => e.restyle(.Weight { w })
+        .Fill { f } => e.restyle(.Fill { f })
+        .Label { on } => e.restyle(.Label { on })
+        .Number { n } => e.restyle(.Number { n })
+        .Pick => e.pick(true)
+        .Styles => {
+            e.styling = !e.styling
+            if e.entry.open { e.refocus = true }
         }
-        .Weight { w } => {
-            e.weight = w
-            e.restyle()
-        }
-        .Styles => e.styling = !e.styling
         .Press { p, pan, hold } => e.press(p, pan, hold)
         .Point { p, hold } => e.point(p, hold)
         .Release { p, hold } => e.release(p, hold)
@@ -471,6 +491,7 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
         .Nudge { dx, dy } => e.nudge(dx, dy)
         .Duplicate => e.duplicate()
         .Restack { up } => e.restack(up)
+        .Again { p, hold } => if !(e.tool is .Select) || e.entry.open || !e.rewrite_text(e.to_image(p)) { e.press(p, false, hold) }
         .Wheel { p, dx, dy, zoom } => {
             if zoom {
                 e.zoom_at(p, std.f32.exp(0.0 - dy * 0.01))
@@ -496,6 +517,10 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
             }
         }
         .Escape => {
+            if e.picking {
+                e.pick(false)
+                return
+            }
             if e.backing_open {
                 e.backing_open = false
                 return
@@ -508,6 +533,14 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
         }
         .Type { change } => { let _ = e.entry.field.apply_change(change) }
         .Typed => e.finish_text()
+        .Break => e.entry.insert("\n")
+        .Edit { key } => e.entry.edit(key)
+        .Row { down } => e.entry.row(down)
+        .CaretAt { at, clicks, left } => e.entry.press(at, clicks, left)
+        .CaretTo { at } => e.entry.field.select(e.entry.field.selection.anchor, at)
+        .CaretEnd => e.entry.held = .None
+        .Paste => {}
+        .Pasted { text } => if e.entry.open && !text.is_empty() { e.entry.insert(text) }
         .Room { size } => {
             e.room = size
             if e.fitted { e.fit() } else { e.keep_in_view() }
@@ -540,17 +573,4 @@ priv fn Editor.travel(mut e: Editor, back: bool) {
     e.stale = true
     if e.cropping is .Some(c) { e.cropping = .Some(Cropping { at: e.doc.crop, was: e.doc.crop, tool: c.tool }) }
     if e.doc.crop != crop || (e.fitted && e.page() != page) { e.fit() } else { e.keep_in_view() }
-}
-
-/// Gives the selected mark the current colour and width.
-priv fn Editor.restyle(mut e: Editor) {
-    let .Some(i) = e.selected else { return }
-    let m = e.doc.marks[i].clone()
-    if m.is_effect() { return }
-    let changed = match m.shape {
-        .Text { at, text, .. } => kliq_core.Mark { shape: .Text { at, text: text.clone(), size: e.text_size() }, color: e.color, width: 0.0 }
-        .Step { at, n, .. } => kliq_core.Mark { shape: .Step { at, n, size: e.step_size() }, color: e.color, width: e.width() }
-        _ => kliq_core.Mark { shape: m.shape.clone(), color: e.color, width: e.width() }
-    }
-    e.doc.replace(i, move changed)
 }
