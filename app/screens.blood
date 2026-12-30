@@ -599,9 +599,21 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
         save(dir, "${name}-start", mut s, pane, screen)
         s.overlay.move_to(0, at(900.0, 100.0))
         save(dir, "${name}-hover", mut s, pane, screen)
+        if purpose is .Shot {
+            s.overlay.windows.push(kliq_native.DesktopWindow { id: 8, x: 0.0, y: 0.0, w: DEMO.w, h: DEMO.h })
+            s.overlay.move_to(0, at(400.0, 330.0))
+            save(dir, "overlay-full", mut s, pane, screen)
+        }
         s.overlay.press(0, at(200.0, 80.0))
         s.overlay.move_to(0, at(700.0, 420.0))
         save(dir, "${name}-drag", mut s, pane, screen)
+        if purpose is .Shot {
+            let night = s.overlay.panes[0].shot
+            for i in 0..night.rgba.len() { if i % 4 != 3 { night.rgba[i] = 255 - night.rgba[i] } }
+            s.overlay.panes[0].shot = move night
+            s.overlay.drag = .None
+            save(dir, "overlay-dark", mut s, pane, screen)
+        }
     }
 
     let s = sample_app()

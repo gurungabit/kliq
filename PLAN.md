@@ -2,7 +2,7 @@
 
 A fast screenshot and screen recording app like Shottr, for macOS, Windows and Linux. Written in Blood 0.0.26. Free, as a direct download.
 
-## Status (30 December 2026, version 0.2.2)
+## Status (30 December 2026, version 0.2.3)
 
 | Platform | State |
 |---|---|
@@ -150,6 +150,7 @@ Decisions:
 **Icons**
 - One drawing, `assets/icon.m`. macOS takes `Kliq.icns` from the bundle; Windows takes `app/Kliq.ico`, which `app/package.blood` puts into the program for Explorer, the taskbar and the tray; on Linux `install.sh` installs the picture, and `StartupWMClass=kliq` ties the windows to the menu entry, because X11 names them after the program. Checked on macOS, on Windows and, with GTK's own lookup, in a Linux container.
 - On Windows the window's own buttons lie over the top right 138 points, so the title bar ends before them.
+- Nothing on the overlay stays as it was until the user drags: the screen is dimmed to 58% of its brightness (the renderer mixes in linear light, so that takes 0.7 of black; the 0.38 before took off only a fifth), and the window a click would take is tinted blue instead of left bright. A window that fills the screen used to look as if no capture had started, with its thin white outline just past the edge. The outline is now 2 points in the accent colour, and inside the area where the screen ends. A drag clears its own pixels completely. The toolkit has no way to change the pointer to a crosshair.
 - On Windows the overlay and pins are panels that come to the front (`PanelFocus.Activating`). The toolkit's usual panel never gets the keyboard there, not even after a click, so Escape did nothing until the user noticed. Kliq also asks for the front before it shows the overlay, because Windows refuses that to a program the user hasn't just touched. The self-check now asks each system whether the overlay has the keyboard. That step has passed on Windows, X11 and Hyprland. **To do:** run it on macOS.
 
 **Trimming**

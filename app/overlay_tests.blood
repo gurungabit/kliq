@@ -76,3 +76,13 @@ test "the ruler keeps a finished measurement until the next press and picks sing
     o.nudge(-1.0, 0.0)
     assert o.pointer == .Some((0, at(30.0, 20.0)))
 }
+
+test "the display with the pointer says what to do, also before the pointer moves" {
+    let o = overlay(.Shot)
+    o.panes[1].display.flags = kliq_native.DISPLAY_POINTER
+    assert !o.has_hint(0) && o.has_hint(1)
+    o.move_to(0, at(10.0, 10.0))
+    assert o.has_hint(0) && !o.has_hint(1)
+    o.press(0, at(10.0, 10.0))
+    assert !o.has_hint(0)
+}

@@ -103,3 +103,35 @@ test "details the reader left out are still covered" {
         }
     }
 }
+
+/// What the overlay shows on a grey display of 400 by 300 pixels that one window fills.
+priv fn drawn_overlay(drag: bool) -> kliq_core.Raster needs { ui.WindowHost } fails { OffscreenError } {
+    let shot = kliq_core.Raster.filled(400, 300, 0x808080ff)
+    offscreen<Msg>(400, 300, false) { mut win, mut scene =>
+        let display = kliq_native.Display { id: 1, w: 400.0, h: 300.0, scale: 1.0, px_w: 400, px_h: 300 }
+        let texture = win.upload_image(shot.rgba, shot.w, shot.h)
+        let o = Overlay {
+            purpose: .Shot
+            panes: [Pane { display, shot: shot.crop(shot.bounds()), texture }]
+            windows: [kliq_native.DesktopWindow { id: 1, x: 0.0, y: 0.0, w: 400.0, h: 300.0 }]
+        }
+        if drag { o.press(0, at(100.0, 80.0)) }
+        o.move_to(0, at(300.0, 200.0))
+        let kind = scene.step_host_with((), mut win, { _s, mut v => draw_overlay(o, 0, mut v) })
+        let _ = win.present_offscreen(mut scene, kind, false)
+    }?
+}
+
+@target(os: "macos")
+test "the overlay marks a window that fills the screen, and leaves the pixels of a drag alone" {
+    provide { ui.WindowHost } {
+        let aimed = drawn_overlay(false)?
+        // Tinted in the middle, and outlined at the very edge.
+        assert aimed.at(200, 100) != 0x808080ff
+        assert aimed.at(0, 100) != aimed.at(200, 100) && aimed.at(399, 100) == aimed.at(0, 100)
+        let dragged = drawn_overlay(true)?
+        assert dragged.at(100, 80) == 0x808080ff && dragged.at(299, 199) == 0x808080ff
+        assert dragged.at(99, 100) == aimed.at(0, 100)
+        assert dragged.at(20, 20) != 0x808080ff
+    }
+}

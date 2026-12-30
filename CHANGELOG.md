@@ -2,6 +2,10 @@
 
 Each version's section becomes the text of its release, and Kliq shows its lines to people who are offered the update. Keep each line short and about what changed for them.
 
+## 0.2.3
+
+- Starting a capture is easier to see: the whole screen darkens, the window under the pointer turns blue, and what you pick has a blue outline.
+
 ## 0.2.2
 
 - macOS: no more black box around the capture history.

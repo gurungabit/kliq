@@ -86,7 +86,7 @@ priv fn Overlay.takes_areas(o: Overlay) -> bool { !(o.purpose is .Window) }
 
 priv fn Overlay.takes_windows(o: Overlay) -> bool { o.purpose is .Shot || o.purpose is .Window || o.purpose is .Record }
 
-/// The area to leave bright on `pane`: the drag, or the window a click would take.
+/// The area to mark on `pane`: the drag, or the window a click would take.
 pub fn Overlay.bright(o: Overlay, pane: u64) -> Option<kliq_core.Area> {
     if o.dragged(pane) is .Some(a) { return .Some(a) }
     if !o.takes_windows() { return .None }
@@ -156,7 +156,21 @@ priv fn Purpose.hint(p: Purpose) -> str {
     }
 }
 
-priv const DIM: f32 = 0.38
+/// The renderer mixes colours in linear light, where 0.7 of black takes white down to 58% as it is seen.
+priv const DIM: f32 = 0.7
+/// Over the window a click would take: darker and blue. A window often fills the screen, and leaving
+/// it as it is would look as if nothing had happened.
+priv const TINT: ui.Color = ui.Color.srgb(0, 64, 160, 0.5)
+priv const EDGE: f32 = 2.0
+
+/// Whether `pane` tells the user what to do: the one with the pointer, also before it first moves.
+pub fn Overlay.has_hint(o: Overlay, pane: u64) -> bool {
+    if o.drag is .Some(_) || o.dragged(pane) is .Some(_) { return false }
+    match o.pointer {
+        .Some((at, _)) => at == pane
+        .None => (o.panes[pane].display.flags & kliq_native.DISPLAY_POINTER) != 0
+    }
+}
 
 /// Moves the pointer by whole pixels, for the ruler.
 pub fn Overlay.nudge(mut o: Overlay, dx: f32, dy: f32) {
@@ -183,15 +197,20 @@ pub fn draw_overlay(o: Overlay, pane: u64, mut v: ui.View<Msg>) {
         let whole = kliq_core.Area { x: 0.0, y: 0.0, w: d.w, h: d.h }
         let bright = o.bright(pane)
         let hole = bright ?? kliq_core.Area { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
-        // Four bands around the bright area, so its pixels are never drawn over.
+        // Four bands around the area, so the pixels of a drag are never drawn over.
         let shade = v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, DIM)) })
         if bright is .Some(_) {
             patch(mut v, "above", kliq_core.Area { h: hole.y, ..whole }, shade)
             patch(mut v, "below", kliq_core.Area { y: hole.bottom(), h: d.h - hole.bottom(), ..whole }, shade)
             patch(mut v, "left", kliq_core.Area { x: 0.0, y: hole.y, w: hole.x, h: hole.h }, shade)
             patch(mut v, "right", kliq_core.Area { x: hole.right(), y: hole.y, w: d.w - hole.right(), h: hole.h }, shade)
-            let edge = v.style(ui.Style { border_w: 1.0, border: .Some(ui.Color.srgb(255, 255, 255, 0.9)) })
-            patch(mut v, "edge", hole.grown(1.0), edge)
+            if o.dragged(pane) is .None {
+                let tint = v.style(ui.Style { bg: .Some(TINT) })
+                patch(mut v, "tint", hole, tint)
+            }
+            // Around the area, but inside it where the screen ends, or a window as large as the screen has no outline.
+            let edge = v.style(ui.Style { border_w: EDGE, border: .Some(OVER.accent()) })
+            patch(mut v, "edge", hole.grown(EDGE).clipped(whole), edge)
         } else if !(o.purpose is .Measure) {
             patch(mut v, "all", whole, shade)
         }
@@ -200,7 +219,7 @@ pub fn draw_overlay(o: Overlay, pane: u64, mut v: ui.View<Msg>) {
             size_tag(mut v, a, d, "${px.w} × ${px.h}")
         } else if o.purpose is .Measure && o.pointer is .Some((at, p)) && at == pane {
             ruler(o, pane, p, mut v)
-        } else if o.drag is .None && o.pointer is .Some((at, _)) && at == pane {
+        } else if o.has_hint(pane) {
             hint_tag(mut v, d, o.purpose.hint())
         }
     }
