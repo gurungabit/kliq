@@ -35,6 +35,13 @@ pub fn Part.put(mut p: Part, e: Edge, ms: i64) {
     }
 }
 
+/// Moves the part to start as near to `ms` as the recording allows. It stays as long as it is.
+pub fn Part.slide(mut p: Part, ms: i64) {
+    let length = p.to - p.from
+    p.from = std.num.min(std.num.max(ms, 0).to_u64(), p.long - length)
+    p.to = p.from + length
+}
+
 /// The first or the last picture that stays.
 pub fn Part.picture(p: Part, e: Edge) -> u64 { if e is .Start { p.from } else { std.num.max(p.to, 1) - 1 } }
 

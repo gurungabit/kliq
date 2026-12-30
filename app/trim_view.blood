@@ -151,7 +151,7 @@ priv fn draw_film(t: Trim, look: Look, mut v: ui.View<TrimMsg>) {
             if t.part.can_shrink() { trim_frame(t, look, mut v, start, end, over) }
             if t.look is .Some(ms) { playhead(mut v, t.x_of(ms), over) }
         }
-        v.describe_label("Film strip. Drag its ends, or move them with the arrow keys.")
+        v.describe_label("Film strip. Drag its ends, or move them with the arrow keys. Drag between them to move the part.")
         v.on_input_masked(ui.InputMask.empty().with(.Down).with(.Move).with(.Up).with(.Cancel)) { move ev =>
             match ev.kind {
                 .Down { button, .. } => if button is .Left { .Send(.Press { x: ev.x }) } else { .Take }
@@ -165,6 +165,8 @@ priv fn draw_film(t: Trim, look: Look, mut v: ui.View<TrimMsg>) {
         .None => .None
         .Edge { .. } => .Some((t.part.at(t.edge), if t.edge is .Start { start - HANDLE / 2.0 } else { end + HANDLE / 2.0 }))
         .Film => .Some((t.moment(), t.x_of(t.moment())))
+        // Both of its times run under the film strip.
+        .Part { .. } => .None
     }
     if shown is .Some((ms, x)) { tip(mut v, x, a.y - 56.0, t.room.w, kliq_core.moment_text(ms), "") }
 }

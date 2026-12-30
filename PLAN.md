@@ -138,7 +138,7 @@ Decisions:
 - Nothing cut off may be in the new file, not even behind an edit list. So on macOS the pictures from the start to the first key frame are encoded again and the rest copied, and the sound is always encoded again from exactly its samples. Windows and Linux encode everything again. On Linux Kliq reads the index of the MP4 itself and hands GStreamer's commands only the pieces they need; the part is encoded at constant quality, which makes it about 1.6 times larger than the same stretch of the recording. An edge within 20 ms of a picture there takes the nearest one.
 - Save never touches the original and never overwrites: `… trimmed.mp4`, then `… trimmed 2.mp4`; a GIF is `….gif`. An unfinished file is called `.Kliq ….mp4.part`, also for a GIF, so that the clean-up before a recording finds what a crash left; it runs only while nothing is being saved.
 - The shortest part is half a second. Save is dimmed until something is cut; a GIF can be made of the whole recording.
-- There is no playback. Clicking the film strip shows a moment.
+- There is no playback. Clicking the film strip shows a moment. Dragging inside the part moves it as a whole, because the user expected that; its white line can be dragged by itself.
 - GIFs: 15 pictures a second and 960 pixels at most, without options. `native/gif.c` writes only what changed, compares with what the viewer has on screen so that nothing smears, and keeps flat colours exact. Times are whole hundredths of a second, so 15 becomes 14.3. No size is promised, because it depends on how much moves; parts of 30 seconds or more get a hint.
 - Clicks on Cancel in the first half second count for nothing: the second half of a double click on Save would land there.
 

@@ -290,7 +290,39 @@ test "a click in the film strip shows that moment and cuts nothing" {
         // Even the middle of the shortest part can be clicked.
         s.trim[0].part = kliq_core.Part { from: 30_000, to: 30_500, long: 60_000 }
         act(mut s, .Press { x: s.trim[0].x_of(30_250) })
-        assert s.trim[0].grip is .Film
+        assert s.trim[0].grip is .Part { .. }
+        act(mut s, .LetGo)
+        assert s.trim[0].part.from == 30_000 && s.trim[0].moment() >= 30_200 && s.trim[0].moment() <= 30_300
+    }
+}
+
+test "the part moves as a whole, and the line in it by itself" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = opened()
+        s.trim[0].part = kliq_core.Part { from: 10_000, to: 20_000, long: 60_000 }
+        let step = s.trim[0].x_of(15_000) - s.trim[0].x_of(10_000)
+        let middle = s.trim[0].x_of(15_000)
+        let _ = Studio.wants()
+        // A small shake is still a click.
+        pull(mut s, middle, 1.0)
+        assert s.trim[0].part.from == 10_000 && s.trim[0].look is .Some(_)
+        // The line can be dragged on from there, and the part stays.
+        pull(mut s, middle, step)
+        assert s.trim[0].part.from == 10_000 && s.trim[0].moment() >= 19_980 && s.trim[0].moment() <= 20_020
+        let _ = Studio.wants()
+        pull(mut s, middle, step)
+        let part = s.trim[0].part
+        assert part.from >= 14_980 && part.from <= 15_020 && part.to - part.from == 10_000
+        let wants = Studio.wants()
+        assert s.trim[0].look is .None && wants[wants.len() - 1].ms == part.from
+        // Neither end of the recording can be passed.
+        pull(mut s, s.trim[0].x_of(20_000), 5000.0)
+        assert s.trim[0].part == kliq_core.Part { from: 50_000, to: 60_000, long: 60_000 }
+        pull(mut s, s.trim[0].x_of(55_000), -5000.0)
+        assert s.trim[0].part == kliq_core.Part { from: 0, to: 10_000, long: 60_000 }
+        // Beside the part, a drag looks through the recording.
+        pull(mut s, s.trim[0].x_of(40_000), step)
+        assert s.trim[0].part.from == 0 && s.trim[0].moment() >= 44_980 && s.trim[0].moment() <= 45_020
     }
 }
 

@@ -19,6 +19,8 @@ pub enum TrimGrip {
     /// A handle, held `off` points from its edge.
     Edge { off: f32 }
     Film
+    /// The whole part, pressed at `x` when it started at `from`. Until it has moved it may be a click.
+    Part { x: f32, from: u64, moved: bool }
 }
 
 /// A picture asked for: its slot, its moment, and the size it may have in pixels.
@@ -136,6 +138,8 @@ priv const TOP_GAP: f32 = 4.0
 
 /// How far beside a handle the pointer still takes it.
 priv const HANDLE_REACH: f32 = 14.0
+/// The same for the line that marks the moment.
+priv const LINE_REACH: f32 = 7.0
 
 /// A GIF of a longer part can get very large. How large depends on what moves: a minute takes from
 /// 4 MB for a still page to 120 MB for a video, so there is no estimate.
@@ -200,6 +204,8 @@ priv fn Trim.press(mut t: Trim, x: f32) {
         t.edge = if to_start <= to_end { .Start } else { .End }
         t.grip = .Edge { off: x - (if t.edge is .Start { start } else { end }) }
         t.look = .None
+    } else if x > start && x < end && !t.part.is_whole() && !(t.look is .Some(ms) && std.f32.abs(t.x_of(ms) - x) <= LINE_REACH) {
+        t.grip = .Part { x, from: t.part.from, moved: false }
     } else if x >= a.x && x <= a.right() {
         t.grip = .Film
         t.point(x)
@@ -210,8 +216,20 @@ priv fn Trim.point(mut t: Trim, x: f32) {
     match t.grip {
         .None => {}
         .Edge { off } => t.part.put(t.edge, t.ms_at(x - off))
-        .Film => t.look = .Some(std.num.clamp(t.ms_at(x), 0, std.num.max(t.part.long.to_i64(), 1) - 1).to_u64())
+        .Film => t.show_at(x)
+        .Part { x: pressed, from, moved } => {
+            if !moved && std.f32.abs(x - pressed) < MIN_DRAG { return }
+            t.grip = .Part { x: pressed, from, moved: true }
+            t.look = .None
+            t.edge = .Start
+            t.part.slide(from.to_i64() + t.ms_at(x) - t.ms_at(pressed))
+        }
     }
+}
+
+/// Shows the moment at `x`.
+priv fn Trim.show_at(mut t: Trim, x: f32) {
+    t.look = .Some(std.num.clamp(t.ms_at(x), 0, std.num.max(t.part.long.to_i64(), 1) - 1).to_u64())
 }
 
 /// Changes the state; the pictures it now needs are asked for by `TrimJob.Ask`.
@@ -230,7 +248,10 @@ pub fn Trim.update(mut t: Trim, m: TrimMsg) {
             t.press(x)
         }
         .Point { x } => t.point(x)
-        .LetGo => t.grip = .None
+        .LetGo => {
+            if t.grip is .Part { x, moved: false, .. } { t.show_at(x) }
+            t.grip = .None
+        }
         .Step { ms } => if t.phase is .Ready && t.grip is .None {
             t.problem = ""
             t.look = .None
