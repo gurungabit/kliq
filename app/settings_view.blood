@@ -35,7 +35,7 @@ pub enum PanelMsg {
 }
 
 /// Tall enough for what it shows: without the permission, only that and the shortcuts.
-pub fn settings_size(p: Panel) -> ui.Size { ui.Size { w: 460.0, h: if p.allowed { 713.0 } else { 585.0 } } }
+pub fn settings_size(p: Panel) -> ui.Size { ui.Size { w: 500.0, h: if p.allowed { 713.0 } else { 585.0 } } }
 
 pub fn recorder_id() -> ui.Id { ui.key("settings").child("page") }
 
@@ -89,7 +89,7 @@ pub fn draw_settings(p: Panel, s: kliq_core.Settings, look: Look, mut v: ui.View
         v.spacer("space", .Fill, .Fixed { pt: 4.0 })
         card(mut v, look, "saving") { mut v =>
             line(mut v, look, "after", "After capture") { mut v =>
-                segments(mut v, look, ["Preview", "Edit", "Copy", "Save", "Both"], s.after.index(), { i => .PickAfter { a: kliq_core.AFTERS[i] } })
+                segments(mut v, look, ["Preview", "Edit", "Copy", "Save", "Copy + Save"], s.after.index(), { i => .PickAfter { a: kliq_core.AFTERS[i] } })
             }
             divider(mut v, look, 2)
             line(mut v, look, "folder", "Save to") { mut v =>
