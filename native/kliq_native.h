@@ -51,6 +51,8 @@ typedef struct KliqEvent {
 
 #define KLIQ_EVENT_CLIP 8u      // id: one of KLIQ_CLIP_OPENED to KLIQ_CLIP_CANCELLED
 
+#define KLIQ_EVENT_UPDATE 9u    // id: one of KLIQ_UPDATE_FETCHED to KLIQ_UPDATE_REFUSED
+
 #define KLIQ_MOD_CMD 1u
 #define KLIQ_MOD_SHIFT 2u
 #define KLIQ_MOD_ALT 4u
@@ -221,6 +223,25 @@ uint32_t kliq_clip_save(const KliqClipSave *what, const uint8_t *path, size_t le
 uint32_t kliq_clip_progress(void);  // of the running save, 0 to 1000
 void kliq_clip_cancel(void);
 void kliq_clip_close(void);  // also cancels a save, and returns once its unfinished file is gone
+
+// Newer versions of Kliq. One thing at a time; the work happens on another thread and
+// KLIQ_EVENT_UPDATE says when it is over.
+#define KLIQ_UPDATE_FETCHED 1u  // the file is complete
+#define KLIQ_UPDATE_LOST 2u     // it could not be fetched; nothing is left behind
+#define KLIQ_UPDATE_PLACED 3u   // the new version is where this one was
+#define KLIQ_UPDATE_REFUSED 4u  // this one is still in place
+// How the name of this system's file ends, such as "-windows.zip". Empty when this copy can't be
+// replaced: it runs from a disk image or Kliq's own source folder, or its folder is read-only.
+size_t kliq_update_ending(uint8_t *out, size_t cap);
+// Fetches `url` into the file `path` with the system's own HTTPS. Plain HTTP only works for
+// 127.0.0.1. Fails when the file is larger than `most`. Returns 0 when it can't begin.
+uint32_t kliq_fetch(const uint8_t *url, size_t url_len, const uint8_t *path, size_t path_len, uint64_t most);
+// Puts the version in a downloaded file, which the caller has checked, in the place of this one.
+// On macOS a copy signed with a certificate only gives way to one signed with the same.
+uint32_t kliq_update_place(const uint8_t *file, size_t len);
+// Has the version now in place start as soon as this program has ended.
+uint32_t kliq_update_restart(void);
+void kliq_open_page(const uint8_t *url, size_t len);  // in the browser
 
 // Text recognition runs in the background; KLIQ_EVENT_OCR says when the text is ready.
 // `exact` reads letter by letter without correcting towards words of a language, for numbers, keys

@@ -1,0 +1,79 @@
+namespace kliq_core
+
+/// One release as GitHub lists it.
+priv fn listed(tag: str, body: str, more: str) -> str {
+    let sum = "AB"
+    for _ in 0..5u64 { sum = "${sum}${sum}" }
+    "{\"tag_name\":\"${tag}\",\"html_url\":\"https://github.com/gurungabit/kliq/releases/tag/${tag}\",\"body\":\"${body}\",\"assets\":[{\"name\":\"SHA256SUMS.txt\"},{\"name\":\"Kliq-${tag[1..]}.dmg\",\"digest\":\"sha256:${sum}\",\"browser_download_url\":\"https://github.com/gurungabit/kliq/releases/download/${tag}/Kliq.dmg\"}]${more}}"
+}
+
+priv fn v(t: str) -> Version { Version.parse(t) ?? Version { major: 0, minor: 0, patch: 0 } }
+
+test "versions compare by number, and nothing else passes for one" {
+    assert v("0.10.0").is_after(v("0.9.9")) && v("1.0.0").is_after(v("0.99.0")) && v("0.1.2").is_after(v("0.1.1"))
+    assert !v("0.1.1").is_after(v("0.1.1")) && !v("0.1.1").is_after(v("0.2.0"))
+    for bad in ["", "1", "1.2", "1.2.3.4", "1.2.x", "../../x", "1..2", "1.2.-3", "1.2.3-beta", "1.2.9999999"] { assert Version.parse(bad) is .None }
+    assert Version.parse(VERSION) is .Some(_)
+}
+
+test "the newest release comes with all changes since this version" {
+    let list = "[${listed("v0.2.0", "## What's new\\n\\n- **Two:** `a`\\n\\n## Install\\n- Run it", "")},${listed("v0.9.0", "- No", ",\"prerelease\":true")},${listed("v0.10.0", "## What's new\\r\\n- Ten\\r\\n", "")},${listed("v0.1.0", "## What's new\\n- One", "")},${listed("v../../x", "", "")}]"
+    let found = newest_release(list, Installed { version: "0.1.0", ending: ".dmg" })?
+    let .Some(r) = found else { assert false; return }
+    assert r.version == "0.10.0" && r.page.ends_with("/tag/v0.10.0")
+    assert r.changes == ["Ten", "Two: a"]
+    assert r.file is .Some(f) && f.sha256.len() == 64 && f.sha256.starts_with("abab") && f.url.ends_with("/v0.10.0/Kliq.dmg")
+    assert newest_release(list, Installed { version: "0.10.0", ending: ".dmg" })? is .None
+    assert newest_release(list, Installed { version: "1.0.0", ending: ".dmg" })? is .None
+    assert newest_release("[]", Installed { version: "0.1.0", ending: ".dmg" })? is .None
+    for bad in ["", "{}", "{\"message\":\"rate limit\"}", "[{"] { assert (try newest_release(bad, Installed { version: "0.1.0", ending: ".dmg" })) is .Err(_) }
+}
+
+/// Whether a list with just this release has a file to download.
+priv fn file(list: str, ending: str, feed: str) -> bool {
+    let found = (try newest_release("[${list}]", Installed { version: "0.1.0", ending: ending.clone(), feed: feed.clone() })).ok()
+    found is .Some(some) && some is .Some(r) && r.file is .Some(_)
+}
+
+test "only a file of our own with a checksum is downloaded" {
+    let good = listed("v0.2.0", "", "")
+    assert file(good, ".dmg", FEED)
+    // No file for this system, and a copy that can't be replaced.
+    assert !file(good, "-windows.zip", FEED) && !file(good, "", FEED)
+    assert !file(good.replace("sha256:", "md5:"), ".dmg", FEED)
+    assert !file(good.replace("sha256:AB", "sha256:"), ".dmg", FEED)
+    assert !file(good.replace("github.com/gurungabit/kliq/releases/download", "example.com"), ".dmg", FEED)
+    // A stand-in on this computer only gives its own files.
+    let local = "http://127.0.0.1:9/feed"
+    assert !file(good, ".dmg", local)
+    assert file(good.replace("https://github.com/", "http://127.0.0.1:9/"), ".dmg", local)
+    assert !file(good.replace("https://github.com/", "http://127.0.0.1:99/"), ".dmg", local)
+    assert feed_of(.Some(local.clone())) == local
+    assert feed_of(.Some("https://example.com/feed")) == FEED && feed_of(.None) == FEED
+}
+
+test "a version is offered once, unless it was skipped" {
+    let s = Situation { mode: .Notify, can_install: true, just_started: true }
+    assert s.step() is .Offer
+    assert Situation { offered: true, ..s }.step() is .Nothing
+    assert Situation { skipped: true, ..s }.step() is .Nothing
+    assert Situation { mode: .Off, ..s }.step() is .Nothing
+}
+
+test "an automatic update is downloaded, then installed at the next start" {
+    let s = Situation { mode: .Auto, can_install: true, just_started: true }
+    assert s.step() is .Download
+    let there = Situation { downloaded: true, ..s }
+    assert there.step() is .Install
+    // In the middle of someone's work it is only offered, and so is one that didn't take.
+    assert Situation { just_started: false, ..there }.step() is .Offer
+    assert Situation { tried: true, ..there }.step() is .Offer
+    assert Situation { can_install: false, ..s }.step() is .Offer
+    assert Situation { skipped: true, ..there }.step() is .Nothing
+}
+
+test "what has to outlast a restart does" {
+    let n = UpdateNote { installing: "0.2.0", told: true, later: "0.3.0", later_ms: 1_798_000_000_000 }
+    assert UpdateNote.from_json(n.to_json()) == n
+    assert UpdateNote.from_json("nonsense") == UpdateNote {}
+}

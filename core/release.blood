@@ -1,0 +1,261 @@
+/// Newer versions of Kliq: what GitHub lists, and what to do about one.
+namespace kliq_core
+
+/// This version. `scripts/check-version.sh` holds it against the file `VERSION`.
+pub const VERSION: str = "0.1.1"
+
+/// Where the releases are listed, and where their files and pages are.
+pub const FEED: str = "https://api.github.com/repos/gurungabit/kliq/releases?per_page=20"
+priv const PROJECT: str = "https://github.com/gurungabit/kliq/releases/"
+
+/// The largest list and the largest download that are taken.
+pub const FEED_MOST: u64 = 4_000_000
+pub const DOWNLOAD_MOST: u64 = 200_000_000
+
+/// What Kliq does about newer versions.
+@derive(Copy, Eq, Show)
+pub enum UpdateMode {
+    /// Looks only when asked.
+    Off
+    Notify
+    /// Also downloads it, and installs it at the next start.
+    Auto
+}
+
+pub const UPDATE_MODES: [UpdateMode; 3] = [.Off, .Notify, .Auto]
+
+pub fn UpdateMode.index(m: UpdateMode) -> u64 {
+    match m {
+        .Off => 0
+        .Notify => 1
+        .Auto => 2
+    }
+}
+
+/// The name in the settings file.
+pub fn UpdateMode.key(m: UpdateMode) -> str {
+    match m {
+        .Off => "off"
+        .Notify => "notify"
+        .Auto => "auto"
+    }
+}
+
+/// The three numbers of a version such as `1.10.2`.
+@derive(Copy, Eq, Show)
+pub struct Version {
+    pub major: u64
+    pub minor: u64
+    pub patch: u64
+}
+
+pub fn Version.parse(text: str) -> Option<Version> {
+    let n: Vec<u64> = []
+    for part in text.split(".") {
+        // The text also becomes the name of a folder, so nothing but digits.
+        if part.is_empty() || part.len() > 6 { return .None }
+        for i in 0..part.len() { if part.byte(i) < '0' || part.byte(i) > '9' { return .None } }
+        n.push(std.num.parse_u64(part) ?? 0)
+    }
+    if n.len() == 3 { .Some(Version { major: n[0], minor: n[1], patch: n[2] }) } else { .None }
+}
+
+pub fn Version.is_after(a: Version, b: Version) -> bool {
+    if a.major != b.major { return a.major > b.major }
+    if a.minor != b.minor { return a.minor > b.minor }
+    a.patch > b.patch
+}
+
+/// A file of a release that Kliq can download and check.
+@derive(Eq, Show)
+pub struct Download {
+    pub url: str
+    /// In lowercase hex.
+    pub sha256: str
+}
+
+/// The newest release, when it is newer than this Kliq.
+@derive(Eq, Show)
+pub struct Release {
+    /// As in `1.10.2`, without a `v`.
+    pub version: str
+    /// Its page.
+    pub page: str
+    /// What changed since this Kliq, one line each, newest first.
+    pub changes: Vec<str> = []
+    /// `None` when there is no file for this computer that can be checked.
+    pub file: Option<Download> = .None
+}
+
+/// The lines under “What's new” in a release's text; the rest says how to install it.
+priv fn changes_of(body: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let on = false
+    for line in body.lines() {
+        let t = line.trim()
+        if t.starts_with("## ") {
+            on = std.text.ascii_lower_str(t) == "## what's new"
+        } else if on && t.starts_with("- ") {
+            let bare = t[2..].clone()
+            let text = std.text.trim(std.text.replace(std.text.replace(bare, "**", ""), "`", ""))
+            if !text.is_empty() { out.push(move text) }
+        }
+    }
+    out
+}
+
+/// Whether `url` belongs to `feed`: Kliq's own releases, or those of a stand-in on this computer.
+priv fn is_ours(url: str, feed: str) -> bool {
+    if feed == FEED { return url.starts_with(PROJECT) }
+    let local = "http://127.0.0.1:"
+    if !feed.starts_with(local) { return false }
+    let end = feed.find_from("/", local.len()) ?? feed.len()
+    url.starts_with("${feed[0..end]}/")
+}
+
+/// Kliq's list, or a stand-in on this computer for trying updates out. Nothing else.
+pub fn feed_of(asked: Option<str>) -> str {
+    if asked is .Some(url) && url.starts_with("http://127.0.0.1:") { url.clone() } else { FEED }
+}
+
+priv fn said(v: std.json.Value, key: str) -> str {
+    if v.get_view(key) is .Some(found) { found.as_str() ?? "" } else { "" }
+}
+
+priv fn is_set(v: std.json.Value, key: str) -> bool {
+    if v.get_view(key) is .Some(found) { found.as_bool() ?? false } else { false }
+}
+
+/// The file of `release` that can take the place of `mine`.
+priv fn file_of(release: std.json.Value, version: str, mine: Installed) -> Option<Download> {
+    if mine.ending.is_empty() { return .None }
+    let .Some(files) = release.get_view("assets") else { return .None }
+    let i: u64 = 0
+    while files.at_view(i) is .Some(f) {
+        i += 1
+        if std.text.ascii_lower_str(said(f, "name")) != "kliq-${version}${mine.ending}" { continue }
+        let digest = std.text.ascii_lower_str(said(f, "digest"))
+        let url = said(f, "browser_download_url")
+        // Without a checksum there is nothing to hold the download against.
+        if !digest.starts_with("sha256:") || digest.len() != 71 || !is_ours(url, mine.feed) { return .None }
+        return .Some(Download { url, sha256: digest[7..].clone() })
+    }
+    .None
+}
+
+/// The Kliq that looks for a newer one.
+pub struct Installed {
+    pub version: str = VERSION
+    /// How the name of its system's file ends; empty when it can't be replaced.
+    pub ending: str
+    /// Where it got the list.
+    pub feed: str = FEED
+}
+
+/// Reads GitHub's list. The newest release comes back when it is newer than `mine`. Fails when the text
+/// is no such list.
+pub fn newest_release(list: str, mine: Installed) -> Option<Release> fails { std.Malformed } {
+    let read = (try std.json.decode_value_bytes(list, 32)).ok()
+    let .Some(all) = move read else { fail std.Malformed { at: 0 } }
+    if !all.is_array() { fail std.Malformed { at: 0 } }
+    let .Some(current) = Version.parse(mine.version) else { fail std.Malformed { at: 0 } }
+    // Newest first, whatever order the list has.
+    let newer: Vec<(Version, u64)> = []
+    let i: u64 = 0
+    while all.at_view(i) is .Some(r) {
+        i += 1
+        if is_set(r, "draft") || is_set(r, "prerelease") { continue }
+        let tag = said(r, "tag_name")
+        if !tag.starts_with("v") { continue }
+        if Version.parse(tag[1..]) is .Some(v) && v.is_after(current) {
+            let to: u64 = 0
+            while to < newer.len() && newer[to].0.is_after(v) { to += 1 }
+            let _ = (try newer.insert(to, (v, i - 1))).ok()
+        }
+    }
+    if newer.is_empty() { return .None }
+    let changes: Vec<str> = []
+    for (_, at) in newer { if all.at_view(at) is .Some(r) { for line in changes_of(said(r, "body")) { changes.push(line.clone()) } } }
+    let .Some(r) = all.at_view(newer[0].1) else { return .None }
+    let tag = said(r, "tag_name")
+    let version = tag[1..].clone()
+    let page = said(r, "html_url")
+    .Some(Release {
+        file: file_of(r, version, mine)
+        page: if is_ours(page, mine.feed) { page } else { PROJECT }
+        changes: move changes
+        version
+    })
+}
+
+/// What has to outlast a restart.
+@derive(Eq, Show)
+pub struct UpdateNote {
+    /// The version an install was started for.
+    pub installing: str = ""
+    /// The user knows that it didn't take.
+    pub told: bool = false
+    /// “Later” was chosen for this version, until then; milliseconds since 1970.
+    pub later: str = ""
+    pub later_ms: u64 = 0
+}
+
+pub fn UpdateNote.to_json(n: UpdateNote) -> str {
+    let m: std.Map<str, str> = std.Map.new()
+    m.insert("installing", n.installing.clone())
+    m.insert("told", if n.told { "yes" } else { "no" })
+    m.insert("later", n.later.clone())
+    m.insert("later_ms", "${n.later_ms}")
+    std.json.encode(m)
+}
+
+pub fn UpdateNote.from_json(text: str) -> UpdateNote {
+    let empty: std.Map<str, str> = std.Map.new()
+    let m = std.json.decode<std.Map<str, str>>(text) ?? move empty
+    UpdateNote {
+        installing: m.lookup_str("installing") ?? ""
+        told: (m.lookup_str("told") ?? "") == "yes"
+        later: m.lookup_str("later") ?? ""
+        later_ms: std.num.parse_u64(m.lookup_str("later_ms") ?? "") ?? 0
+    }
+}
+
+/// How long “Later” is.
+pub const LATER_MS: u64 = 86_400_000
+
+@derive(Copy, Eq, Show)
+pub enum UpdateStep {
+    Nothing
+    /// Tell the user.
+    Offer
+    Download
+    /// It was downloaded last time: put it in now.
+    Install
+}
+
+/// All that decides what happens with a newer version nobody asked for.
+@derive(Copy)
+pub struct Situation {
+    pub mode: UpdateMode
+    /// The user doesn't want this version.
+    pub skipped: bool = false
+    /// It was offered since Kliq started, or put off and the time isn't over.
+    pub offered: bool = false
+    /// This copy can be replaced, and the file for it can be checked.
+    pub can_install: bool = false
+    pub downloaded: bool = false
+    /// Kliq started just now, so the user is not in the middle of something.
+    pub just_started: bool = false
+    /// An install of this version was started before and didn't take.
+    pub tried: bool = false
+}
+
+pub fn Situation.step(s: Situation) -> UpdateStep {
+    if s.mode is .Off || s.skipped { return .Nothing }
+    if s.mode is .Auto && s.can_install {
+        if !s.downloaded { return .Download }
+        // One that didn't take isn't tried again at every start.
+        if s.just_started && !s.tried { return .Install }
+    }
+    if s.offered { .Nothing } else { .Offer }
+}

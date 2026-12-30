@@ -7,6 +7,7 @@ priv const MENU_FOLDER: u32 = 21
 priv const MENU_QUIT: u32 = 22
 priv const MENU_DELETE_RECENT: u32 = 23
 priv const MENU_PAUSE: u32 = 24
+priv const MENU_UPDATE: u32 = 25
 /// The timer's choices count up from here.
 priv const MENU_TIMER: u32 = 30
 /// The recent captures count up from here.
@@ -26,6 +27,7 @@ pub fn queue_event(mut s: App, e: kliq_native.Event) {
             MENU_SETTINGS => s.jobs.push(.ShowSettings)
             MENU_FOLDER => s.jobs.push(.ShowFolder)
             MENU_QUIT => s.jobs.push(.Quit)
+            MENU_UPDATE => s.jobs.push(.Update { what: if s.updates.found is .Some(_) { .Offer } else { .Check { shown: false } } })
             MENU_DELETE_RECENT => s.jobs.push(.DeleteRecent)
             MENU_PAUSE => if !s.recording.is_empty() { s.jobs.push(.PauseRecording { on: !(s.recording[0].phase is .Paused) }) }
             _ if id >= MENU_CLIP => s.jobs.push(.Trim { what: .Old { index: (id - MENU_CLIP).to_u64() } })
@@ -37,6 +39,7 @@ pub fn queue_event(mut s: App, e: kliq_native.Event) {
         .OpenedAgain => s.jobs.push(.ShowSettings)
         .Recording { is } => s.jobs.push(.RecordingNow { is })
         .Clip { is } => s.jobs.push(.Trim { what: .News { is } })
+        .Update { is } => s.jobs.push(.Update { what: .News { is } })
     }
 }
 
@@ -60,6 +63,7 @@ pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs 
     kliq_native.Desktop
     kliq_native.Ocr
     kliq_native.Recorder
+    kliq_native.Updater
     std.sys.Fs
     std.sys.Clock
 } {
@@ -169,6 +173,7 @@ pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs 
             s.panel.at_login = kliq_native.Desktop.opens_at_login()
         }
         .OpenPermission => kliq_native.Capture.open_settings()
+        .Update { what } => update_job(mut s, what)
         .Quit => s.quitting = true
     }
 }
@@ -303,6 +308,7 @@ pub fn show_menu(mut s: App) needs { kliq_native.Desktop } {
     if !s.old_clips.is_empty() { items.push(kliq_native.MenuItem { label: "Trim a recording", items: old_clip_lines(s, MENU_CLIP) }) }
     items.push(kliq_native.MenuItem { id: MENU_FOLDER, label: "Open save folder" })
     items.push(kliq_native.MenuItem { id: MENU_SETTINGS, label: "Settings…" })
+    items.push(kliq_native.MenuItem { id: if s.updates.phase is .Idle { MENU_UPDATE } else { 0 }, label: s.updates.menu_text() })
     items.push(kliq_native.MenuItem {})
     items.push(kliq_native.MenuItem { id: MENU_QUIT, label: "Quit Kliq" })
     s.has_tray = kliq_native.Desktop.show_tray(items)
@@ -334,7 +340,7 @@ priv fn start(mut s: App, mut r: ui.app.Runner<Win, Msg>, a: kliq_core.Action) n
     }
     if !s.scrolling.is_empty() { return }
     // macOS leaves the cards out of a capture; elsewhere they have to be off the screen first.
-    if !is_mac() && !s.shelf.is_empty() && !cleared {
+    if !is_mac() && (!s.shelf.is_empty() || s.update_card() is .Some(_)) && !cleared {
         s.waiting = .Some((a, ui.WindowHost.now_ns() + CLEAR_NS))
         return
     }

@@ -30,12 +30,16 @@ pub enum PanelMsg {
     CloseOnCopy { on: bool }
     PickAfter { a: kliq_core.After }
     PickKeep { k: kliq_core.Keep }
+    PickUpdates { mode: kliq_core.UpdateMode }
+    CheckUpdates
+    /// Installs the newer version that was found.
+    Update
     OpenPermission
     Close
 }
 
 /// Tall enough for what it shows: without the permission, only that and the shortcuts.
-pub fn settings_size(p: Panel) -> ui.Size { ui.Size { w: 500.0, h: if p.allowed { 713.0 } else { 585.0 } } }
+pub fn settings_size(p: Panel) -> ui.Size { ui.Size { w: 500.0, h: if p.allowed { 727.0 } else { 553.0 } } }
 
 pub fn recorder_id() -> ui.Id { ui.key("settings").child("page") }
 
@@ -66,7 +70,7 @@ priv fn plain_key(ch: u32) -> u32 {
     0
 }
 
-pub fn draw_settings(p: Panel, s: kliq_core.Settings, look: Look, mut v: ui.View<PanelMsg>) {
+pub fn draw_settings(p: Panel, s: kliq_core.Settings, u: Updates, look: Look, mut v: ui.View<PanelMsg>) {
     let style = v.style(ui.Style { bg: .Some(look.page()), pad: ui.Insets { left: 20.0, right: 20.0 } })
     v.col("page", ui.Box { h: .Fill, style, gap: 8.0 }) { mut v =>
         // The title sits level with the window's buttons.
@@ -110,6 +114,17 @@ pub fn draw_settings(p: Panel, s: kliq_core.Settings, look: Look, mut v: ui.View
             line(mut v, look, "copying", "Close the editor after copying") { mut v => switch(mut v, look, "switch", "Close the editor after copying", s.close_on_copy, .CloseOnCopy { on: !s.close_on_copy }) }
             divider(mut v, look, 1)
             line(mut v, look, "login", "Open at login") { mut v => switch(mut v, look, "switch", "Open at login", p.at_login, .Login { on: !p.at_login }) }
+            divider(mut v, look, 3)
+            line(mut v, look, "updates", "Updates") { mut v =>
+                segments(mut v, look, ["Off", "Notify", "Automatic"], s.updates.index(), { i => .PickUpdates { mode: kliq_core.UPDATE_MODES[i] } })
+            }
+            divider(mut v, look, 4)
+            line(mut v, look, "version", "Kliq ${kliq_core.VERSION}") { mut v =>
+                v.text("state", u.state_text(), text_style(mut v, 13.0, look.muted()))
+                if u.phase is .Idle {
+                    if u.found is .Some(_) { soft_button(mut v, look, "update", u.button_text(), .Update) } else { soft_button(mut v, look, "check", "Check now", .CheckUpdates) }
+                }
+            }
         }
     }
     if p.recording is .Some(a) {
@@ -146,7 +161,7 @@ priv fn divider<M>(mut v: ui.View<M>, look: Look, i: u64) {
 /// One setting: its name on the left, its control on the right.
 @inline
 priv fn line(mut v: ui.View<PanelMsg>, look: Look, key: str, title: str, control: |mut ui.View<PanelMsg>| -> ()) {
-    v.row(key, ui.Box { h: .Fixed { pt: 40.0 }, align: .Center, gap: 10.0 }) { mut v =>
+    v.row(key, ui.Box { h: .Fixed { pt: 36.0 }, align: .Center, gap: 10.0 }) { mut v =>
         v.text("title", title, text_style(mut v, 13.0, look.text()))
         v.space()
         control(mut v)

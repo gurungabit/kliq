@@ -815,7 +815,7 @@ test "the card waits under the pointer, and its Trim button works" {
 
 @target(os: "macos")
 test "the window loop opens the window, uploads the pictures and gives everything back" {
-    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Live, QuietDesktop, OneDisplay, kliq_native.Sys, kliq_native.Ocr.Live, Disk(ROOMY), FakeStudio } {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Live, QuietDesktop, OneDisplay, kliq_native.Sys, kliq_native.Ocr.Live, Disk(ROOMY), FakeStudio, kliq_native.Updater.Demo } {
         let s = finished()
         let r = ui.app.Runner.open_headless<Win, Msg>()
         defer r.close()

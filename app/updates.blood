@@ -1,0 +1,463 @@
+/// Newer versions of Kliq: asking for them, saying so, and installing one. It asks soon after the
+/// start and then every hour, and Settings says what happens with an answer.
+namespace kliq
+
+priv const HOUR_NS: u64 = 3_600_000_000_000
+/// A check that failed, such as before there is a network, is made again after this.
+priv const RETRY_NS: u64 = 300_000_000_000
+/// How often to look whether the user is done.
+priv const IDLE_NS: u64 = 2_000_000_000
+priv const FIRST_NS: u64 = 3_000_000_000
+/// An update from last time only goes in this soon after the start, before the user is in the
+/// middle of something.
+priv const JUST_STARTED_NS: u64 = 30_000_000_000
+
+@derive(Copy, Eq, Show)
+pub enum UpdatePhase {
+    Idle
+    Checking
+    Downloading
+    /// Downloaded; it goes in when nothing is open that would be lost.
+    Waiting
+    Installing
+    /// The new version is in place and starts once nothing is open.
+    Restarting
+}
+
+/// What the user chose on the card, or in Settings.
+@derive(Copy, Eq)
+pub enum UpdateMsg {
+    Now
+    /// Not for a day.
+    Later
+    /// Never this version.
+    Skip
+    /// The page that says what is new.
+    Read
+}
+
+@derive(Copy)
+pub enum UpdateJob {
+    Tick
+    /// The user asks. `shown` is for Settings, which has the answer in it.
+    Check { shown: bool }
+    /// Shows the card again.
+    Offer
+    Chose { m: UpdateMsg }
+    ModeChanged
+    News { is: kliq_native.UpdateNews }
+}
+
+pub struct Updates {
+    pub phase: UpdatePhase = .Idle
+    /// The newest version, when it is newer than this one.
+    pub found: Option<kliq_core.Release> = .None
+    /// Whether this copy can be replaced, and the file for it can be checked.
+    pub can_install: bool = false
+    pub downloaded: bool = false
+    /// The display with the card.
+    pub card: Option<kliq_native.Display> = .None
+    /// Why the last step failed, for Settings.
+    pub problem: str = ""
+    pub feed: str = kliq_core.FEED
+    pub note: kliq_core.UpdateNote = kliq_core.UpdateNote {}
+    /// The version offered since Kliq started.
+    pub offered: str = ""
+    /// The user waits for an answer: to the check, and where; and to the download.
+    pub asked: bool = false
+    pub shown: bool = false
+    pub wanted: bool = false
+    pub started_ns: u64 = 0
+    /// When a check was last answered; 0 for never.
+    pub checked_ns: u64 = 0
+    /// When to look after all this again; 0 is never, as in tests.
+    pub next_ns: u64 = 0
+}
+
+pub fn Updates.button_text(u: Updates) -> str { if u.can_install { "Update" } else { "Download" } }
+
+/// The line in Settings.
+pub fn Updates.state_text(u: Updates) -> str {
+    let version = if u.found is .Some(r) { r.version.clone() } else { "" }
+    match u.phase {
+        .Checking => "Checking…"
+        .Downloading => "Downloading ${version}…"
+        .Waiting | .Restarting => "${version} is waiting for you to finish"
+        .Installing => "Installing ${version}…"
+        .Idle => if !u.problem.is_empty() { u.problem.clone() } else if !version.is_empty() { "${version} is available" } else if u.checked_ns > 0 { "Up to date" } else { "" }
+    }
+}
+
+pub fn Updates.menu_text(u: Updates) -> str {
+    let version = if u.found is .Some(r) { r.version.clone() } else { "" }
+    match u.phase {
+        .Checking => "Checking for updates…"
+        .Downloading => "Downloading Kliq ${version}…"
+        .Waiting | .Restarting => "Kliq ${version} is waiting for you to finish"
+        .Installing => "Installing Kliq ${version}…"
+        .Idle => if version.is_empty() { "Check for updates…" } else { "Update to Kliq ${version}…" }
+    }
+}
+
+/// Nothing is open that a restart would take away or interrupt.
+pub fn App.is_idle(s: App) -> bool {
+    !s.overlay.is_open() && s.editors.is_empty() && s.leaving.is_empty() && s.arrivals.is_empty() && s.pins.is_empty() && s.shelf.is_empty() && s.reads.is_empty()
+        && s.scrolling.is_empty() && s.recording.is_empty() && s.trim.is_empty() && s.countdown is .None && s.waiting is .None
+}
+
+/// The display with the card about a newer version; `None` while it would be in the way.
+pub fn App.update_card(s: App) -> Option<kliq_native.Display> {
+    if s.overlay.is_open() || !s.scrolling.is_empty() || !s.recording.is_empty() || s.saved is .Some(_) || s.countdown is .Some(_) || s.waiting is .Some(_) { return .None }
+    if s.updates.found is .None { .None } else { s.updates.card }
+}
+
+// The card
+
+priv const UPDATE_W: f32 = 420.0
+priv const UPDATE_LINE: f32 = 19.0
+/// The most changes on the card, and the most letters of one.
+priv const MOST_LINES: u64 = 3
+priv const MOST_LETTERS: u64 = 58
+
+/// The first changes, one line each; the last line says how many more there are.
+fn card_lines(changes: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..std.num.min(changes.len(), MOST_LINES) { out.push("•  ${cut_short(changes[i], MOST_LETTERS)}") }
+    if changes.len() > MOST_LINES { out.push("and ${changes.len() - MOST_LINES} more") }
+    out
+}
+
+/// The start of `text`, up to the end of a word.
+priv fn cut_short(text: str, most: u64) -> str {
+    if text.len() <= most { return text.clone() }
+    let to = text.floor_char_boundary(most)
+    let at = to
+    while at > 0 && text.byte(at) != ' ' { at -= 1 }
+    "${text[0..if at > most / 2 { at } else { to }]}…"
+}
+
+pub fn Updates.card_size(u: Updates) -> ui.Size {
+    let n = if u.found is .Some(r) { card_lines(r.changes).len() } else { 0 }
+    ui.Size { w: UPDATE_W, h: 94.0 + (if n > 0 { n.to_f32() * UPDATE_LINE + 6.0 } else { 0.0 }) }
+}
+
+pub fn draw_update_card(u: Updates, mut v: ui.View<UpdateMsg>) {
+    let .Some(r) = u.found else { return }
+    let style = v.style(ui.Style { bg: .Some(ui.Color.srgb(28, 28, 30, 0.96)), radius: 16.0, border_w: 0.5, border: .Some(ui.Color.srgb(255, 255, 255, 0.16)) })
+    v.col("update card", ui.Box { h: .Fill, style, pad: ui.Insets { left: 18.0, right: 14.0, top: 16.0, bottom: 14.0 } }) { mut v =>
+        v.text("title", "Kliq ${r.version} is available", strong_style(mut v, 13.0, OVER.text()))
+        let lines = card_lines(r.changes)
+        if !lines.is_empty() {
+            v.spacer("gap", .Fill, .Fixed { pt: 6.0 })
+            for i in 0..lines.len() {
+                v.row("change ${i}", ui.Box { h: .Fixed { pt: UPDATE_LINE }, align: .Center }) { mut v => v.text("text", lines[i], text_style(mut v, 12.0, OVER.muted())) }
+            }
+        }
+        v.space()
+        v.row("choices", ui.Box { h: .Fixed { pt: 28.0 }, align: .Center, gap: 8.0 }) { mut v =>
+            soft_button(mut v, OVER, "read", "What's new", .Read)
+            v.space()
+            soft_button(mut v, OVER, "skip", "Skip", .Skip)
+            soft_button(mut v, OVER, "later", "Later", .Later)
+            main_button(mut v, OVER, "now", u.button_text(), .Now)
+        }
+    }
+}
+
+// The work
+
+priv fn note_path() -> str needs { kliq_native.Desktop } { "${kliq_native.Desktop.config_dir()}/updates.json" }
+
+priv fn update_folder() -> str needs { kliq_native.Desktop } { "${kliq_native.Desktop.config_dir()}/Updates" }
+
+priv fn list_path() -> str needs { kliq_native.Desktop } { "${update_folder()}/releases.json" }
+
+/// Where a version's file goes once it was checked.
+priv fn file_path(version: str) -> str needs { kliq_native.Desktop, kliq_native.Updater } { "${update_folder()}/${version}/kliq${kliq_native.Updater.ending()}" }
+
+priv fn write_note(s: App) needs { kliq_native.Desktop, std.sys.Fs } {
+    // Best effort: without it Kliq only asks once too often.
+    let _ = (try std.sys.Fs.write_atomic(note_path(), s.updates.note.to_json())).ok()
+}
+
+/// Says how an install before this start went, and begins to look for newer versions.
+pub fn start_updates(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, std.sys.Env, std.sys.Fs } {
+    s.updates.feed = kliq_core.feed_of(std.sys.Env.var("KLIQ_UPDATE_FEED"))
+    s.updates.started_ns = ui.WindowHost.now_ns()
+    s.updates.next_ns = s.updates.started_ns + FIRST_NS
+    s.updates.note = kliq_core.UpdateNote.from_json(std.sys.Fs.read_text(note_path()) ?? "")
+    report_install(mut s)
+}
+
+priv fn report_install(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, std.sys.Fs } {
+    let tried = s.updates.note.installing.clone()
+    if tried.is_empty() { return }
+    if tried == kliq_core.VERSION {
+        s.updates.note = kliq_core.UpdateNote {}
+        write_note(s)
+        let _ = (try std.sys.Fs.remove_tree(update_folder())).ok()
+        tell(mut s, "Kliq was updated to ${tried}")
+    } else if !s.updates.note.told {
+        // It stays in the note, so that it isn't tried again by itself.
+        s.updates.note.told = true
+        write_note(s)
+        tell(mut s, "Kliq ${tried} could not be installed")
+    }
+}
+
+pub fn update_job(mut s: App, what: UpdateJob) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Updater, std.sys.Fs, std.sys.Clock } {
+    match what {
+        .Tick => tick(mut s)
+        .Check { shown } => if s.updates.phase is .Idle {
+            s.updates.asked = true
+            s.updates.shown = shown
+            check(mut s)
+        }
+        .Offer => offer(mut s)
+        .Chose { m } => choose(mut s, m)
+        .ModeChanged => if s.settings.updates is .Off { s.updates.card = .None } else if s.updates.phase is .Idle {
+            if s.updates.found is .Some(_) { follow(mut s, false) } else { check(mut s) }
+        }
+        .News { is } => match is {
+            .Fetched => if s.updates.phase is .Checking { read_list(mut s) } else if s.updates.phase is .Downloading { take_file(mut s) }
+            .Lost => if s.updates.phase is .Checking {
+                no_answer(mut s)
+            } else if s.updates.phase is .Downloading {
+                no_file(mut s, "The update could not be downloaded")
+            }
+            .Placed => if s.updates.phase is .Installing {
+                s.updates.phase = .Restarting
+                restart(mut s)
+            }
+            .Refused => if s.updates.phase is .Installing { no_install(mut s) }
+        }
+    }
+    show_menu(mut s)
+}
+
+priv fn tick(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Updater, std.sys.Fs } {
+    let now = ui.WindowHost.now_ns()
+    s.updates.next_ns = now + RETRY_NS
+    match s.updates.phase {
+        .Waiting => install(mut s)
+        .Restarting => restart(mut s)
+        .Idle => {
+            let due = s.updates.checked_ns == 0 || now >= s.updates.checked_ns + HOUR_NS
+            if due && !(s.settings.updates is .Off) { check(mut s) }
+        }
+        _ => {}
+    }
+}
+
+/// Asks GitHub for the list of releases.
+priv fn check(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Updater, std.sys.Fs } {
+    s.updates.problem = ""
+    s.updates.phase = .Checking
+    let ready = (try std.sys.Fs.make_dir_all(update_folder())) is .Ok(_)
+    if !ready || !kliq_native.Updater.fetch(s.updates.feed, list_path(), kliq_core.FEED_MOST) { no_answer(mut s) }
+}
+
+priv fn no_answer(mut s: App) needs { ui.WindowHost, kliq_native.Capture } {
+    s.updates.phase = .Idle
+    if !s.updates.asked { return }
+    s.updates.asked = false
+    s.updates.problem = "No answer. Try again later."
+    if !s.updates.shown { tell(mut s, "Could not check for updates") }
+}
+
+priv fn read_list(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Updater, std.sys.Fs, std.sys.Clock } {
+    let list = std.sys.Fs.read_text(list_path()) ?? ""
+    let _ = (try std.sys.Fs.remove(list_path())).ok()
+    let mine = kliq_core.Installed { ending: kliq_native.Updater.ending(), feed: s.updates.feed.clone() }
+    let read = (try kliq_core.newest_release(list, mine)).ok()
+    let .Some(found) = move read else {
+        no_answer(mut s)
+        return
+    }
+    let now = ui.WindowHost.now_ns()
+    s.updates.phase = .Idle
+    s.updates.checked_ns = now
+    s.updates.can_install = false
+    s.updates.downloaded = false
+    if found is .Some(r) {
+        s.updates.can_install = r.file is .Some(_)
+        s.updates.downloaded = s.updates.can_install && (try std.sys.Fs.lstat(file_path(r.version))) is .Ok(_)
+    } else {
+        s.updates.card = .None
+    }
+    s.updates.found = move found
+    if s.updates.asked {
+        s.updates.asked = false
+        if s.updates.shown { return }
+        if s.updates.found is .Some(_) { offer(mut s) } else { tell(mut s, "Kliq ${kliq_core.VERSION} is the newest version") }
+        return
+    }
+    follow(mut s, now < s.updates.started_ns + JUST_STARTED_NS)
+}
+
+/// Does what Settings says about the version that was found.
+priv fn follow(mut s: App, just_started: bool) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Updater, std.sys.Fs, std.sys.Clock } {
+    let version = if s.updates.found is .Some(r) { r.version.clone() } else { return }
+    let put_off = s.updates.note.later == version
+    let over = put_off && now_ms() >= s.updates.note.later_ms
+    let step = kliq_core.Situation {
+        mode: s.settings.updates
+        skipped: s.settings.skip == version
+        offered: if put_off { !over } else { s.updates.offered == version }
+        can_install: s.updates.can_install
+        downloaded: s.updates.downloaded
+        just_started
+        tried: s.updates.note.installing == version
+    }.step()
+    match step {
+        .Nothing => {}
+        .Offer => offer(mut s)
+        .Download => download(mut s)
+        .Install => {
+            s.updates.phase = .Waiting
+            install(mut s)
+        }
+    }
+}
+
+/// Shows the card on the display with the pointer.
+priv fn offer(mut s: App) needs { kliq_native.Capture, kliq_native.Desktop, std.sys.Fs } {
+    s.displays = kliq_native.Capture.displays()
+    if s.displays.is_empty() { return }
+    if s.updates.found is .Some(r) { s.updates.offered = r.version.clone() }
+    s.updates.card = .Some(s.pointer_display())
+    if s.updates.note.later.is_empty() { return }
+    // The day is over, so the next one starts with the next “Later”.
+    s.updates.note.later = ""
+    write_note(s)
+}
+
+priv fn choose(mut s: App, m: UpdateMsg) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Updater, std.sys.Fs, std.sys.Clock } {
+    let .Some(r) = s.updates.found else { return }
+    let version = r.version.clone()
+    let page = r.page.clone()
+    if m is .Read {
+        kliq_native.Updater.open_page(page)
+        return
+    }
+    s.updates.card = .None
+    match m {
+        .Now => {
+            if !s.updates.can_install {
+                kliq_native.Updater.open_page(page)
+                return
+            }
+            if !(s.updates.phase is .Idle) { return }
+            s.updates.wanted = true
+            if s.updates.downloaded { ready(mut s) } else { download(mut s) }
+        }
+        .Later => {
+            s.updates.note.later = version
+            s.updates.note.later_ms = now_ms() + kliq_core.LATER_MS
+            write_note(s)
+        }
+        .Skip => {
+            s.settings.skip = version
+            s.jobs.push(.SaveSettings)
+        }
+        .Read => {}
+    }
+}
+
+priv fn part_path() -> str needs { kliq_native.Desktop } { "${update_folder()}/download.part" }
+
+priv fn download(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Updater, std.sys.Fs } {
+    let url = if s.updates.found is .Some(r) && r.file is .Some(f) { f.url.clone() } else { return }
+    s.updates.problem = ""
+    s.updates.phase = .Downloading
+    // Earlier versions' downloads are of no more use.
+    let _ = (try std.sys.Fs.remove_tree(update_folder())).ok()
+    let there = (try std.sys.Fs.make_dir_all(update_folder())) is .Ok(_)
+    if !there || !kliq_native.Updater.fetch(url, part_path(), kliq_core.DOWNLOAD_MOST) { no_file(mut s, "The update could not be downloaded") }
+}
+
+priv fn no_file(mut s: App, why: str) needs { ui.WindowHost, kliq_native.Capture } {
+    s.updates.phase = .Idle
+    s.updates.problem = why.clone()
+    // Otherwise it is tried again at the next check.
+    if s.updates.wanted { tell(mut s, why) }
+    s.updates.wanted = false
+}
+
+/// Whether the file at `path` is the one GitHub lists for the version that was found.
+priv fn is_right(s: App, path: str) -> bool needs { std.sys.Fs } {
+    let .Some(r) = s.updates.found else { return false }
+    let .Some(f) = r.file else { return false }
+    let read = (try std.sys.Fs.read(path)).ok()
+    let .Some(bytes) = move read else { return false }
+    let h = std.crypto.Sha256.new()
+    h.update(bytes)
+    std.text.to_hex(std.slice.to_vec(h.finish())) == f.sha256
+}
+
+/// The download is complete: checks it and gives it its name.
+priv fn take_file(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Updater, std.sys.Fs, std.sys.Clock } {
+    let version = if s.updates.found is .Some(r) { r.version.clone() } else { return }
+    if !is_right(s, part_path()) {
+        let _ = (try std.sys.Fs.remove(part_path())).ok()
+        no_file(mut s, "The download was damaged")
+        return
+    }
+    let named = (try std.sys.Fs.make_dir_all("${update_folder()}/${version}")) is .Ok(_) && (try std.sys.Fs.rename(part_path(), file_path(version))) is .Ok(_)
+    if !named {
+        no_file(mut s, "The update could not be saved")
+        return
+    }
+    s.updates.phase = .Idle
+    s.updates.downloaded = true
+    // One that was only fetched now is offered, not installed, however quick that was.
+    if s.updates.wanted { ready(mut s) } else { follow(mut s, false) }
+}
+
+/// The user wants the downloaded version now.
+priv fn ready(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Updater, std.sys.Fs } {
+    s.updates.wanted = false
+    s.updates.phase = .Waiting
+    if !s.is_idle() { tell(mut s, if s.recording.is_empty() { "Kliq updates once your screenshots are closed" } else { "Kliq updates once the recording is done" }) }
+    install(mut s)
+}
+
+/// Puts the downloaded version in the place of this one, now or when nothing is open any more.
+priv fn install(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Updater, std.sys.Fs } {
+    if !s.is_idle() {
+        s.updates.next_ns = ui.WindowHost.now_ns() + IDLE_NS
+        return
+    }
+    let version = if s.updates.found is .Some(r) { r.version.clone() } else { return }
+    let path = file_path(version)
+    // It may have been there since last time.
+    if !is_right(s, path) {
+        let _ = (try std.sys.Fs.remove(path)).ok()
+        s.updates.downloaded = false
+        no_file(mut s, "The download was damaged")
+        return
+    }
+    s.updates.phase = .Installing
+    s.updates.note = kliq_core.UpdateNote { installing: version }
+    write_note(s)
+    if !kliq_native.Updater.place(path) { no_install(mut s) }
+}
+
+priv fn no_install(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, std.sys.Fs } {
+    s.updates.phase = .Idle
+    s.updates.problem = "The update could not be installed"
+    s.updates.note.told = true
+    write_note(s)
+    tell(mut s, "The update could not be installed")
+}
+
+/// Ends this Kliq and has the new one start. A capture begun in the meantime comes first.
+priv fn restart(mut s: App) needs { ui.WindowHost, kliq_native.Updater } {
+    if !s.is_idle() {
+        s.updates.next_ns = ui.WindowHost.now_ns() + IDLE_NS
+        return
+    }
+    // Should that fail, the new version starts the next time the user opens Kliq.
+    let _ = kliq_native.Updater.restart()
+    s.quitting = true
+}

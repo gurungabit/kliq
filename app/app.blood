@@ -12,7 +12,7 @@ pub enum Win {
     Banner
     Frame
     Notice
-    /// The reminder of a running recording, or the finished one.
+    /// The reminder of a running recording, the finished one, or a newer version.
     Card
     /// New captures waiting in the corner.
     Shelf
@@ -47,6 +47,8 @@ pub enum Msg {
     /// The cards are out of the way, so the waiting action can start.
     Resume
     Tidy
+    Update { m: UpdateMsg }
+    UpdateTick
 }
 
 /// Something only the operating system can do; `jobs.blood` runs them after each turn.
@@ -100,6 +102,8 @@ pub enum Job {
     ShowSettings
     Login { on: bool }
     OpenPermission
+    /// Looks after newer versions of Kliq.
+    Update { what: UpdateJob }
     Quit
 }
 
@@ -145,6 +149,7 @@ pub struct App {
     pub trim: Vec<Trim> = []
     pub old_clips: Vec<OldClip> = []
     pub panel: Panel = Panel {}
+    pub updates: Updates = Updates {}
     pub notice: Option<Notice> = .None
     pub jobs: Vec<Job> = []
     /// Textures nothing draws any more.
@@ -159,6 +164,8 @@ pub struct App {
     /// `--check` is running and needs regular turns.
     pub checking: bool = false
 }
+
+priv const CARD_TITLE: str = "Kliq status"
 
 pub fn overlay_title(pane: u64) -> str { "Kliq overlay ${pane}" }
 
@@ -270,9 +277,13 @@ pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
     if !s.recording.is_empty() { sh.every("record", std.time.millis(500), .RecordTick) }
     if s.record_bar() is .Some((d, at)) { hud(mut sh, .Banner, "Kliq recording", d, at, s.recording[0].bar_size(), false) }
     if s.record_card() is .Some((d, at)) {
-        hud(mut sh, .Card, "Kliq recording status", d, at, s.card_size(), false)
+        hud(mut sh, .Card, CARD_TITLE, d, at, s.card_size(), false)
         if s.saved is .Some(done) && done.until_ns > 0 { sh.at("saved", done.until_ns, .SavedOver) }
+    } else if s.update_card() is .Some(d) {
+        let size = s.updates.card_size()
+        hud(mut sh, .Card, CARD_TITLE, d, card_at(d, size), size, false)
     }
+    if s.updates.next_ns > 0 { sh.at("updates", s.updates.next_ns, .UpdateTick) }
     if s.framed() is .Some((d, a)) { hud(mut sh, .Frame, "Kliq area", d, kliq_core.Pos.new(a.x, a.y), ui.Size { w: a.w, h: a.h }, true) }
     if s.waiting is .Some((_, at_ns)) { sh.at("waiting", at_ns, .Resume) }
     if s.shelf_shown() {
@@ -326,13 +337,17 @@ pub fn draw(w: Win, s: App, mut v: ui.View<Msg>) {
                 if p.id == id { v.scope("pin", { move m => .Pin { id, m } }) { mut v => draw_pin(p, mut v) } }
             }
         }
-        .Settings => v.scope("settings", { move m => .Panel { m } }) { mut v => draw_settings(s.panel, s.settings, s.look, mut v) }
+        .Settings => v.scope("settings", { move m => .Panel { m } }) { mut v => draw_settings(s.panel, s.settings, s.updates, s.look, mut v) }
         .Banner => {
             if !s.scrolling.is_empty() { v.scope("scrolling", { move m => .Scroll { m } }) { mut v => draw_banner(s.scrolling[0], mut v) } }
             if !s.recording.is_empty() { v.scope("recording", { move m => .Record { m } }) { mut v => draw_record_bar(s.recording[0], s.settings, mut v) } }
         }
         .Frame => if s.framed() is .Some((_, a)) { draw_frame(ui.Size { w: a.w, h: a.h }, mut v) }
-        .Card => v.scope("recording", { move m => .Record { m } }) { mut v => draw_record_card(s, mut v) }
+        .Card => if s.record_card() is .None && s.update_card() is .Some(_) {
+            v.scope("update", { move m => .Update { m } }) { mut v => draw_update_card(s.updates, mut v) }
+        } else {
+            v.scope("recording", { move m => .Record { m } }) { mut v => draw_record_card(s, mut v) }
+        }
         .Shelf => v.scope("shelf", { move e => .Shelf { e } }) { mut v => draw_shelf(s.shelf, mut v) }
         .Strip => if !s.scrolling.is_empty() { v.scope("scrolling", { move m => .Scroll { m } }) { mut v => draw_strip(s.scrolling[0], mut v) } }
         .Countdown => if s.countdown is .Some(c) { v.scope("timer", { move m => .Count { m } }) { mut v => draw_countdown(c, mut v) } }
@@ -387,6 +402,8 @@ pub fn update(mut s: App, move m: Msg, mut cmds: ui.Cmds<Msg>) {
             if s.waiting is .Some((a, _)) { s.jobs.push(.Start { a, pressed_ns: 0 }) }
         }
         .Tidy => s.jobs.push(.Tidy)
+        .Update { m: choice } => s.jobs.push(.Update { what: .Chose { m: choice } })
+        .UpdateTick => s.jobs.push(.Update { what: .Tick })
     }
 }
 
@@ -466,6 +483,13 @@ priv fn update_panel(mut s: App, m: PanelMsg, mut cmds: ui.Cmds<Msg>) {
             s.settings.keep = k
             s.jobs.push(.SaveSettings)
         }
+        .PickUpdates { mode } => {
+            s.settings.updates = mode
+            s.jobs.push(.SaveSettings)
+            s.jobs.push(.Update { what: .ModeChanged })
+        }
+        .CheckUpdates => s.jobs.push(.Update { what: .Check { shown: true } })
+        .Update => s.jobs.push(.Update { what: .Chose { m: .Now } })
         .OpenPermission => s.jobs.push(.OpenPermission)
         .Close => {
             s.panel.open = false

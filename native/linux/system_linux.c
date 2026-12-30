@@ -370,7 +370,7 @@ static void on_message(const xcb_client_message_event_t *e) {
 // window was used last, so the buttons did nothing; on a dialog they work. It would also give a
 // dialog the keyboard when it appears, so the window has to be there first. The windows that let
 // clicks through are not in this list and stay as they are.
-static const char *const g_clicked[] = { "Kliq preview", "Kliq recording", "Kliq recording status", "Kliq scrolling capture", "Kliq timer" };
+static const char *const g_clicked[] = { "Kliq preview", "Kliq recording", "Kliq status", "Kliq scrolling capture", "Kliq timer" };
 
 static void *clicks_thread(void *arg) {
     xcb_window_t w = (xcb_window_t)(uintptr_t)arg;

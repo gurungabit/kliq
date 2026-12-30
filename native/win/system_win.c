@@ -311,6 +311,7 @@ int32_t kliq_start(void) {
     if (g_host) return KLIQ_OK;
     // Before any window exists, so that every size and position is in real pixels.
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    kliq_win_await_last();
     // A second Kliq would fight the first over the hotkeys, so it only tells the first to open.
     CreateMutexW(NULL, FALSE, L"Local\\app.kliq.Kliq");
     if (GetLastError() == ERROR_ALREADY_EXISTS) {
@@ -323,6 +324,7 @@ int32_t kliq_start(void) {
         }
         return KLIQ_ERR_FAILED;
     }
+    kliq_win_updated();
     CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
     HANDLE ready = CreateEventW(NULL, TRUE, FALSE, NULL);
     HANDLE thread = ready ? CreateThread(NULL, 0, host_thread, ready, 0, NULL) : NULL;

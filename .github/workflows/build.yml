@@ -32,10 +32,20 @@ jobs:
           for p in kliq_core kliq kliq_native; do blood test $p; done
           cc -std=c23 -Inative tests/mix_test.c native/mix.c -lm -o /tmp/mix && /tmp/mix
           cc -std=c23 -Inative tests/gif_test.c native/gif.c -lm -o /tmp/gif && /tmp/gif
+      - name: Signing key
+        env:
+          MAC_SIGNING_KEY: ${{ secrets.MAC_SIGNING_KEY }}
+          MAC_SIGNING_PASSWORD: ${{ secrets.MAC_SIGNING_PASSWORD }}
+        run: scripts/ci-sign-mac.sh
       - name: Build
         run: |
           scripts/make-dmg.sh
           codesign --verify --strict build/Kliq.app
+          codesign -d -r- build/Kliq.app
+      - name: Signed for updates?
+        # An app signed ad hoc could not take the place of an earlier release.
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: codesign -d -r- build/Kliq.app 2>&1 | grep -q 'certificate leaf = H"1c815725efe02d62adb9696290bba306160b444e"'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: macos
@@ -81,6 +91,7 @@ jobs:
         run: |
           export BLOOD_CC="$PWD/build/linux/kliq-clang"
           for p in kliq_core kliq kliq_native; do blood test $p; done
+          tests/update_linux.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux-${{ matrix.arch }}
@@ -152,4 +163,5 @@ jobs:
           TAG: ${{ steps.version.outputs.tag }}
         run: |
           (cd files && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
-          gh release create "$TAG" files/* --target "$GITHUB_SHA" --title "Kliq ${TAG#v}" --notes-file docs/RELEASE.md --generate-notes
+          scripts/release-notes.sh > notes.md
+          gh release create "$TAG" files/* --target "$GITHUB_SHA" --title "Kliq ${TAG#v}" --notes-file notes.md

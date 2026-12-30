@@ -3,6 +3,7 @@
 # wgpu-native 29 is looked for in $WGPU_NATIVE (default /usr/local): include/webgpu and lib.
 set -eu
 cd "$(dirname "$0")/.."
+scripts/check-version.sh
 export PATH="$HOME/.blood/bin:$PATH"
 VERSION=$(cat VERSION)
 WGPU=${WGPU_NATIVE:-/usr/local}

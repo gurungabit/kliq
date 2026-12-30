@@ -25,3 +25,7 @@ bool kliq_win_window_rect(HWND hwnd, RECT *r);
 void kliq_win_leave_out_own(bool on);
 // The hidden window whose thread owns the hotkeys and the tray icon.
 HWND kliq_win_host(void);
+// Newer versions (update_win.c). A Kliq that takes over from an older one waits for it to end, and
+// takes away what is left of it.
+void kliq_win_await_last(void);
+void kliq_win_updated(void);

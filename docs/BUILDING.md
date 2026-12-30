@@ -59,8 +59,12 @@ To check scrolling and recording as well, add an area of the first display as `X
 
 Then try by hand what it can't press or see: the shortcuts, Escape, the tray menu, both dialogs, dragging a pin, a second display with another scale, and unplugging a display.
 
+## Trying out updates
+
+A copy run from `build` never replaces itself; it opens the release page instead. To try an update, copy the app elsewhere and start it with `KLIQ_UPDATE_FEED=http://127.0.0.1:PORT/feed.json`: a list like the one from `https://api.github.com/repos/gurungabit/kliq/releases`, whose files are on the same address. Kliq takes no other address. `tests/update_linux.sh` runs the Linux part of an update by itself.
+
 ## Releases
 
-`.github/workflows/build.yml` builds and tests every push to `main` and every pull request on macOS, Windows and Linux. To release, put a new number in `VERSION` and push it to `main`: once all systems have passed, the workflow makes the release with that number, its files and their hashes. A number that is out already is left alone.
+`.github/workflows/build.yml` builds and tests every push to `main` and every pull request on macOS, Windows and Linux. To release, put a new number in `VERSION` and in `core/release.blood`, add its section to `CHANGELOG.md`, and push to `main`. Kliq shows the lines of that section to people who are offered the update. Then, once all systems have passed, the workflow makes the release with that number, its files and their hashes. A number that is out already is left alone.
 
-These builds carry no certificate, so macOS sees each version as another app and may ask for its permissions again.
+The macOS builds of releases are signed with a self-signed certificate, "Kliq Releases", whose key exists only as the repository secrets `MAC_SIGNING_KEY` and `MAC_SIGNING_PASSWORD`. macOS ties the Screen Recording permission to it, and Kliq on macOS only lets a version signed with the same certificate take its place. If the key is ever lost or gets out, make a new one, change its hash in the workflow, and tell people to install that version by hand and allow it again. Pull requests are built without the key.

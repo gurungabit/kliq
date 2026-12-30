@@ -1,3 +1,5 @@
+## Downloads
+
 | System | File |
 |---|---|
 | macOS 15 or later, Apple silicon | `.dmg` |

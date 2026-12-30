@@ -30,7 +30,7 @@ Free for macOS, Windows and Linux.
 |---|---|
 | <img src="docs/images/editor-hide.png" alt="An account page and a terminal with the email address, phone number, card number and keys covered"> | <img src="docs/images/trim-part.png" alt="The trim window with part of the film strip selected"> |
 
-**Your screen stays yours.** Kliq has no account, no cloud and no tracking, and never connects to the internet. Text recognition runs on your computer.
+**Your screen stays yours.** Kliq has no account, no cloud and no tracking, and text recognition runs on your computer. It goes online for one thing: asking GitHub whether there is a newer version, and fetching it. You can turn that off in Settings.
 
 ## Install
 
@@ -39,7 +39,7 @@ Get the file for your system from the [latest release](https://github.com/gurung
 **macOS 15 or later, Apple silicon**
 1. Open the `.dmg` and drag Kliq to Applications.
 2. Open Kliq. macOS refuses the first time: go to System Settings > Privacy & Security and choose **Open Anyway**.
-3. Turn on Kliq under Privacy & Security > Screen & System Audio Recording, then start it again. After an update macOS may ask for this once more.
+3. Turn on Kliq under Privacy & Security > Screen & System Audio Recording, then start it again.
 
 **Windows 10 or 11, 64-bit**
 1. Unpack the `.zip` where you want to keep it and start `Kliq.exe`.
@@ -53,6 +53,10 @@ tar -xf kliq-*-linux-*.tar.gz
 ```
 
 It needs a Vulkan driver and a recent system, such as Ubuntu 24.04, Debian 13 or Arch. Install GStreamer to record and Tesseract to copy text. **On Omarchy and Hyprland**, add the shortcuts to your own key settings; the guide has [the lines to copy](docs/GUIDE.md#linux).
+
+**Updates**
+
+Kliq looks for a new version after it starts and then every hour, and shows a card when there is one. **Update** installs it and starts Kliq again, once your open screenshots and recordings are done. In Settings you can have it download updates by itself, or not look at all. Version 0.1.0 can't do this yet, so install a newer one over it by hand.
 
 ## Shortcuts
 

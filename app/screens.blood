@@ -358,6 +358,15 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
     let s = sample_app()
     s.panel = Panel { open: true, folder: "/Users/someone/Pictures/Screenshots/Work", taken: [.Text] }
     save(dir, "settings", mut s, .Settings, settings_size(s.panel))
+    s.updates.found = .Some(kliq_core.Release { version: "0.2.0", page: "", changes: ["Kliq keeps itself up to date", "The space bar plays a recording in the trim window on Windows and Linux too", "Sharper recordings", "Smaller downloads"] })
+    s.updates.can_install = true
+    save(dir, "settings-update", mut s, .Settings, settings_size(s.panel))
+    s.updates.card = .Some(DEMO)
+    save(dir, "update", mut s, .Card, s.updates.card_size())
+    s.updates.can_install = false
+    s.updates.found = .Some(kliq_core.Release { version: "0.2.0", page: "" })
+    save(dir, "update-page", mut s, .Card, s.updates.card_size())
+    s.updates = Updates {}
     s.panel.recording = .Some(.Window)
     s.panel.allowed = false
     s.panel.problem = "⇧⌘2 is already used for “Capture area”."

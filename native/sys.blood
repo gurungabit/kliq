@@ -57,6 +57,7 @@ pub const EVENT_LOOK: u32 = 5
 pub const EVENT_OPEN: u32 = 6
 pub const EVENT_RECORD: u32 = 7
 pub const EVENT_CLIP: u32 = 8
+pub const EVENT_UPDATE: u32 = 9
 
 pub const CAN_RECORD: u32 = 1
 pub const CAN_RECORD_SOUND: u32 = 2
@@ -190,6 +191,12 @@ pub extern service Sys {
     fn clip_progress() -> u32 = "kliq_clip_progress"
     fn clip_cancel() = "kliq_clip_cancel"
     fn clip_close() = "kliq_clip_close"
+
+    fn update_ending(mut out: [u8]) -> u64 = "kliq_update_ending"
+    fn fetch(url: [u8], path: [u8], most: u64) -> u32 = "kliq_fetch"
+    fn update_place(file: [u8]) -> u32 = "kliq_update_place"
+    fn update_restart() -> u32 = "kliq_update_restart"
+    fn open_page(url: [u8]) = "kliq_open_page"
 
     fn scroll_access() -> u32 = "kliq_scroll_access"
     fn scroll_ask() = "kliq_scroll_ask"

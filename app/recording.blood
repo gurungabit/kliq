@@ -187,7 +187,7 @@ pub fn App.record_card(s: App) -> Option<(kliq_native.Display, kliq_core.Pos)> {
     .None
 }
 
-priv fn card_at(d: kliq_native.Display, size: ui.Size) -> kliq_core.Pos { kliq_core.Pos.new(kliq_core.max_f(d.w - size.w - 14.0, 0.0), 44.0) }
+pub fn card_at(d: kliq_native.Display, size: ui.Size) -> kliq_core.Pos { kliq_core.Pos.new(kliq_core.max_f(d.w - size.w - 14.0, 0.0), 44.0) }
 
 priv const RED: u32 = 0xff453a
 priv const ORANGE: u32 = 0xff9f0a

@@ -2,12 +2,12 @@
 
 A fast screenshot and screen recording app like Shottr, for macOS, Windows and Linux. Written in Blood 0.0.26. Free, as a direct download.
 
-## Status (29 December 2026, version 0.1.0)
+## Status (29 December 2026, version 0.1.1)
 
 | Platform | State |
 |---|---|
 | macOS | All of version 1 is built. Checked on one Mac with one display; see [Measured](#measured) |
-| Windows | Runs on one Windows 11 Pro PC (build 26300, x86-64, one 3440 × 1440 display at 100%). The whole self-check passed there, with scrolling, recording, playing, trimming and GIF, and so did all tests that are not for macOS only (113 in `core`, 85 in `app`, 24 in `native`). **Not tried there:** shortcuts, menus and dragging by hand, sound by ear, the microphone, a scaled or second display, ARM64, Windows 10 |
+| Windows | Runs on one Windows 11 Pro PC (build 26300, x86-64, one 3440 × 1440 display at 100%). The whole self-check passed there, with scrolling, recording, playing, trimming and GIF, and so did all tests that are not for macOS only (119 in `core`, 93 in `app`, 29 in `native`). **Not tried there:** shortcuts, menus and dragging by hand, sound by ear, the microphone, a scaled or second display, ARM64, Windows 10 |
 | Linux | The self-check, the test suites and recording by mouse passed on Omarchy 4.6.3 (Hyprland, Wayland, x86-64) in a virtual machine, and under X11 there and in a Debian 13 container on ARM64; all drawn in software. See [Measured](#measured). Sidebar removal, sideways capture, Auto-scroll, the circle and the spotlight have not run there. **Not run** on a real Linux computer or graphics card, with two displays, with a scaled display, or on GNOME, KDE or Sway; `vah264enc` neither. Playing was checked by recording it, not by ear |
 
 Work is on `main`; a new number in `VERSION` makes a release. docs/BUILDING.md has the build steps and the self-check for each platform.
@@ -184,6 +184,14 @@ Decisions:
 - On X11 without a compositor nothing can be see-through, so the outline around a recorded or scrolling area is left out there.
 - The clipboard on Linux holds a copied picture only while Kliq runs, unless the desktop has a clipboard manager.
 
+**Updates.** Modelled on Agentloft's: a check soon after the start and then hourly; off, notify or automatic; Update, Later (a day) and Skip on a card.
+
+- `core/release.blood` reads GitHub's list and decides what to do, `app/updates.blood` runs the steps, and `native/*/update_*` fetches with the system's own HTTPS (`curl` on Linux) and swaps the program.
+- A file counts only once its SHA-256 is the one GitHub lists, and it is checked again right before it goes in. On macOS the new app must also be signed with the certificate of the running one.
+- Kliq restarts only when no editor, pin, card, recording or capture is open. An automatic update that was downloaded earlier goes in within 30 seconds of a start, or not until the next one. One that didn't take is only offered after that.
+- Releases are signed with "Kliq Releases", a self-signed certificate made for this alone; the user agreed to its key being a secret of the GitHub repository. Local builds keep "Kliq Local Dev", so going from one to the other asks for the Screen Recording permission once.
+- Tried for real with a stand-in list: 0.1.1 to 0.1.2 on the Mac and on the Windows PC, and a copy signed by someone else, which the Mac refused. On Linux `tests/update_linux.sh` runs the fetching, the swap and the restart without the window.
+
 ## Measured
 
 On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 December 2026.
@@ -256,13 +264,13 @@ The container found four faults that compiling could not: the build script stopp
 | 4 | Scrolling capture | Done. Sticky headers are tested with generated images only; long repeated content is not tested, and Facebook itself only by the user |
 | 5 | Windows | Runs on one PC; the row at the top says what was not tried |
 | 6 | Linux | Runs under X11 and on Omarchy in a virtual machine; the row at the top says what was not tried |
-| 7 | Release | GitHub builds and releases all three, unsigned; the rest below |
+| 7 | Release | GitHub builds and releases all three, without paid certificates, and Kliq updates itself; the rest below |
 
 ### 7. Release
 - macOS: Developer ID signing, notarization, DMG. Needs the $99/year Apple Developer account. Until then other Macs refuse to open Kliq without an override.
 - Windows: signed installer. Unsigned apps trigger SmartScreen warnings.
 - Linux: the tar.gz carries `wgpu-native`; an AppImage is still to do.
-- Update check, website, trademark and domain check for "Kliq".
+- Website, trademark and domain check for "Kliq".
 - Blood builds for processors from about 2013 on; set `BLOOD_CPU` for older ones.
 
 ## Is Blood the right choice?
@@ -285,7 +293,7 @@ Both other systems needed only small fixes on their first run, so Blood stays.
 | Images are limited to 16,384 pixels per side in Blood's renderer | Split tall scrolling captures into tiles for display and export |
 | A canvas draws at most 256 strokes | Done: freehand lines are curves spread over several canvases |
 | Wide-gamut and HDR displays can shift colors | Done: converted to sRGB and measured above. HDR is not tested |
-| Blood's TLS is unaudited | No networking in version 1 except the update check, which uses the OS's own HTTPS |
+| Blood's TLS is unaudited | No networking except for updates, which use the OS's own HTTPS |
 
 ## Decided
 

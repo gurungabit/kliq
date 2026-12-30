@@ -166,6 +166,9 @@ pub struct Settings {
     pub record_sound: bool = false
     /// And what the microphone hears.
     pub record_mic: bool = false
+    pub updates: UpdateMode = .Notify
+    /// The newer version the user doesn't want.
+    pub skip: str = ""
     /// The area captured last, for “Repeat last area”.
     pub last: Option<Spot> = .None
 }
@@ -203,6 +206,8 @@ pub fn Settings.to_json(s: Settings) -> str {
     m.insert("keep_days", "${s.keep.days()}")
     m.insert("record_sound", if s.record_sound { "yes" } else { "no" })
     m.insert("record_mic", if s.record_mic { "yes" } else { "no" })
+    m.insert("updates", s.updates.key())
+    m.insert("skip_version", s.skip.clone())
     if s.last is .Some(spot) { m.insert("last_area", spot.to_text()) }
     std.json.encode(m)
 }
@@ -232,6 +237,8 @@ pub fn Settings.from_json(text: str, mac: bool) -> Settings {
     if m.lookup_str("record_mic") is .Some(t) { s.record_mic = t == "yes" }
     if m.lookup_str("after") is .Some(t) { for a in AFTERS { if a.key() == t { s.after = a } } }
     if m.lookup_str("keep_days") is .Some(t) { for k in KEEPS { if "${k.days()}" == t { s.keep = k } } }
+    if m.lookup_str("updates") is .Some(t) { for u in UPDATE_MODES { if u.key() == t { s.updates = u } } }
+    if m.lookup_str("skip_version") is .Some(t) { s.skip = t }
     if m.lookup_str("last_area") is .Some(t) { s.last = Spot.parse(t) }
     s
 }

@@ -1,7 +1,9 @@
 #!/bin/sh
-# Builds build/Kliq.app and signs it with the local certificate (scripts/bootstrap-mac.sh).
+# Builds build/Kliq.app and signs it with the certificate KLIQ_SIGN names, by its SHA-1 hash, or with
+# the local one (scripts/bootstrap-mac.sh).
 set -eu
 cd "$(dirname "$0")/.."
+scripts/check-version.sh
 export PATH="$HOME/.blood/bin:$PATH" MACOSX_DEPLOYMENT_TARGET=15.0
 VERSION=$(cat VERSION)
 APP=build/Kliq.app
@@ -30,7 +32,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 plutil -lint -s "$APP/Contents/Info.plist"
-SIGN=$(security find-certificate -c "Kliq Local Dev" -Z 2>/dev/null | awk '/SHA-1 hash/ {print $3; exit}')
+SIGN=${KLIQ_SIGN:-$(security find-certificate -c "Kliq Local Dev" -Z 2>/dev/null | awk '/SHA-1 hash/ {print $3; exit}')}
 if [ -z "$SIGN" ]; then
   echo "No 'Kliq Local Dev' certificate: run scripts/bootstrap-mac.sh. Signing ad hoc for now." >&2
   SIGN=-

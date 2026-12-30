@@ -1,0 +1,235 @@
+namespace kliq
+
+/// What the fake `Updater` was asked since the last look, and whether it can.
+priv struct FakeWeb {
+    pub calls: Vec<str> = []
+    pub ending: str = "-test.zip"
+}
+
+priv service Web {
+    fn calls() -> Vec<str>
+    fn cannot_install()
+}
+
+priv layer FakeUpdater(): kliq_native.Updater, Web {
+    let state: std.sync.Shared<std.sync.Mutex<FakeWeb>> = std.sync.Shared.new_mutex<FakeWeb>(FakeWeb {})
+    fn ending() -> str { state.with_mutex<FakeWeb, str> { mut f => f.ending.clone() } }
+    fn fetch(url: str, path: str, most: u64) -> bool { state.with_mutex<FakeWeb, bool> { mut f =>
+        f.calls.push("fetch ${file_name(url)}")
+        true
+    } }
+    fn place(file: str) -> bool { state.with_mutex<FakeWeb, bool> { mut f =>
+        f.calls.push("place ${file}")
+        true
+    } }
+    fn restart() -> bool { state.with_mutex<FakeWeb, bool> { mut f =>
+        f.calls.push("restart")
+        true
+    } }
+    fn open_page(url: str) { state.with_mutex<FakeWeb, ()> { mut f => f.calls.push("open ${url}") } }
+    fn calls() -> Vec<str> { state.with_mutex<FakeWeb, Vec<str>> { mut f =>
+        let all = move f.calls
+        f.calls = []
+        all
+    } }
+    fn cannot_install() { state.with_mutex<FakeWeb, ()> { mut f => f.ending = "" } }
+}
+
+priv const NEXT: str = "9.0.0"
+priv const PLACED: str = "/config/Updates/9.0.0/kliq-test.zip"
+priv const LISTED: str = "/config/Updates/releases.json"
+priv const PART: str = "/config/Updates/download.part"
+
+/// GitHub's list with version 9.0.0, whose file has the three bytes “new”.
+priv fn list() -> str {
+    let h = std.crypto.Sha256.new()
+    h.update("new")
+    let sum = std.text.to_hex(std.slice.to_vec(h.finish()))
+    "[{\"tag_name\":\"v${NEXT}\",\"html_url\":\"https://github.com/gurungabit/kliq/releases/tag/v${NEXT}\",\"body\":\"## What's new\\n- Faster\",\"assets\":[{\"name\":\"Kliq-${NEXT}-test.zip\",\"digest\":\"sha256:${sum}\",\"browser_download_url\":\"https://github.com/gurungabit/kliq/releases/download/v${NEXT}/Kliq.zip\"}]}]"
+}
+
+priv fn put_text(path: str, text: str) needs { std.sys.Fs } { let _ = (try std.sys.Fs.write_atomic(path, text)).ok() }
+
+priv fn there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)) is .Ok(_) }
+
+/// Kliq just after its start, with a folder for its things.
+priv fn started(mode: kliq_core.UpdateMode) -> App needs { ui.WindowHost, std.sys.Fs } {
+    let _ = (try std.sys.Fs.make_dir_all("/config/Updates")).ok()
+    let s = sample_app()
+    s.settings.updates = mode
+    s.updates.started_ns = ui.WindowHost.now_ns()
+    s
+}
+
+priv fn job(mut s: App, what: UpdateJob) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Updater, std.sys.Fs, std.sys.Clock } { update_job(mut s, what) }
+
+/// Asks for the list and gets it.
+priv fn look(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Updater, std.sys.Fs, std.sys.Clock } {
+    job(mut s, .Tick)
+    put_text(LISTED, list())
+    job(mut s, .News { is: .Fetched })
+}
+
+/// Gets the file.
+priv fn receive(mut s: App, text: str) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Updater, std.sys.Fs, std.sys.Clock } {
+    put_text(PART, text)
+    job(mut s, .News { is: .Fetched })
+}
+
+test "a newer version is offered, and Update fetches, checks and installs it" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Test, QuietDesktop, OneDisplay, FakeUpdater } {
+        let s = started(.Notify)
+        look(mut s)
+        assert Web.calls() == ["fetch releases?per_page=20"]
+        assert s.update_card() is .Some(_) && s.updates.state_text() == "9.0.0 is available" && !there(LISTED)
+        // Not again at the next look, which comes long before the hour is over.
+        job(mut s, .Tick)
+        assert Web.calls().is_empty()
+        job(mut s, .Chose { m: .Now })
+        assert s.update_card() is .None && s.updates.phase is .Downloading && Web.calls() == ["fetch Kliq.zip"]
+        receive(mut s, "new")
+        assert s.updates.phase is .Installing && Web.calls() == ["place ${PLACED}"] && !there(PART)
+        assert kliq_core.UpdateNote.from_json(std.sys.Fs.read_text("/config/updates.json")?).installing == NEXT
+        assert !s.quitting
+        job(mut s, .News { is: .Placed })
+        assert s.quitting && Web.calls() == ["restart"]
+    }
+}
+
+test "a damaged download is thrown away" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Test, QuietDesktop, OneDisplay, FakeUpdater } {
+        let s = started(.Notify)
+        look(mut s)
+        job(mut s, .Chose { m: .Now })
+        receive(mut s, "bad")
+        assert s.updates.phase is .Idle && !there(PART) && !there(PLACED) && s.notice is .Some(n) && n.text == "The download was damaged"
+        assert Web.calls().len() == 2
+        // One that went bad since it was checked isn't installed either.
+        job(mut s, .Chose { m: .Now })
+        s.pins.push(Pin.new(1, kliq_core.test_card(20, 20), s.displays[0]))
+        receive(mut s, "new")
+        put_text(PLACED, "bad")
+        s.pins.clear()
+        job(mut s, .Tick)
+        assert s.updates.phase is .Idle && !there(PLACED) && Web.calls() == ["fetch Kliq.zip"]
+    }
+}
+
+test "an update waits until nothing is open that would be lost" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Test, QuietDesktop, OneDisplay, FakeUpdater } {
+        let s = started(.Notify)
+        look(mut s)
+        s.editors.push(Editor.new(1, kliq_core.test_card(80, 40), s.displays[0]))
+        job(mut s, .Chose { m: .Now })
+        receive(mut s, "new")
+        assert s.updates.phase is .Waiting && s.notice is .Some(n) && n.text.contains("screenshots are closed")
+        let _ = Web.calls()
+        job(mut s, .Tick)
+        assert s.updates.phase is .Waiting && Web.calls().is_empty()
+        s.editors.clear()
+        job(mut s, .Tick)
+        assert s.updates.phase is .Installing && Web.calls() == ["place ${PLACED}"]
+        // A capture that was begun while it went in comes before the restart.
+        s.editors.push(Editor.new(2, kliq_core.test_card(80, 40), s.displays[0]))
+        job(mut s, .News { is: .Placed })
+        assert !s.quitting && s.updates.phase is .Restarting
+        s.editors.clear()
+        job(mut s, .Tick)
+        assert s.quitting
+    }
+}
+
+test "an automatic update is fetched quietly, offered, and goes in at the next start" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Test, QuietDesktop, OneDisplay, FakeUpdater } {
+        let s = started(.Auto)
+        look(mut s)
+        assert s.updates.phase is .Downloading && s.update_card() is .None
+        receive(mut s, "new")
+        assert s.updates.phase is .Idle && s.update_card() is .Some(_) && there(PLACED)
+        let _ = Web.calls()
+        let again = started(.Auto)
+        look(mut again)
+        assert again.updates.phase is .Installing && Web.calls() == ["fetch releases?per_page=20", "place ${PLACED}"]
+        // It didn't take: the user hears of it once, and it is only offered from then on.
+        job(mut again, .News { is: .Refused })
+        assert !again.quitting && again.updates.phase is .Idle
+        let third = started(.Auto)
+        third.updates.note = kliq_core.UpdateNote.from_json(std.sys.Fs.read_text("/config/updates.json")?)
+        look(mut third)
+        assert third.updates.phase is .Idle && third.update_card() is .Some(_)
+    }
+}
+
+test "Later puts a version off for a day, and Skip for good" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Test, QuietDesktop, OneDisplay, FakeUpdater } {
+        let s = started(.Notify)
+        look(mut s)
+        job(mut s, .Chose { m: .Later })
+        assert s.update_card() is .None
+        let next = started(.Notify)
+        next.updates.note = kliq_core.UpdateNote.from_json(std.sys.Fs.read_text("/config/updates.json")?)
+        look(mut next)
+        assert next.update_card() is .None && next.updates.menu_text() == "Update to Kliq 9.0.0…"
+        next.updates.note.later_ms = 0
+        next.updates.checked_ns = 0
+        look(mut next)
+        assert next.update_card() is .Some(_) && next.updates.note.later.is_empty()
+        job(mut next, .Chose { m: .Skip })
+        assert next.settings.skip == NEXT && next.update_card() is .None
+        next.updates.offered = ""
+        next.updates.checked_ns = 0
+        look(mut next)
+        assert next.update_card() is .None
+        // Whoever asks still sees it.
+        job(mut next, .Offer)
+        assert next.update_card() is .Some(_)
+    }
+}
+
+test "Off never asks by itself, and a check that fails only speaks up when the user asked" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Test, QuietDesktop, OneDisplay, FakeUpdater } {
+        let s = started(.Off)
+        job(mut s, .Tick)
+        assert Web.calls().is_empty() && s.updates.phase is .Idle
+        job(mut s, .Check { shown: false })
+        assert Web.calls().len() == 1
+        job(mut s, .News { is: .Lost })
+        assert s.notice is .Some(n) && n.text == "Could not check for updates"
+        s.notice = .None
+        s.settings.updates = .Notify
+        job(mut s, .Tick)
+        put_text(LISTED, "{\"message\":\"rate limit\"}")
+        job(mut s, .News { is: .Fetched })
+        assert s.notice is .None && s.updates.phase is .Idle && s.updates.checked_ns == 0
+        job(mut s, .Check { shown: false })
+        put_text(LISTED, "[]")
+        job(mut s, .News { is: .Fetched })
+        assert s.notice is .Some(n) && n.text.contains("newest version") && s.updates.state_text() == "Up to date"
+    }
+}
+
+test "a copy that can't be replaced opens the page instead" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Test, QuietDesktop, OneDisplay, FakeUpdater } {
+        Web.cannot_install()
+        let s = started(.Auto)
+        look(mut s)
+        assert s.update_card() is .Some(_) && s.updates.button_text() == "Download"
+        let _ = Web.calls()
+        job(mut s, .Chose { m: .Now })
+        assert Web.calls() == ["open https://github.com/gurungabit/kliq/releases/tag/v9.0.0"] && s.updates.phase is .Idle
+    }
+}
+
+test "the card stays away from captures and recordings, and shows a few short lines" {
+    let s = sample_app()
+    s.updates.found = .Some(kliq_core.Release { version: "9.0.0", page: "" })
+    s.updates.card = .Some(s.displays[0])
+    assert s.update_card() is .Some(_)
+    s.waiting = .Some((.Area, 5))
+    assert s.update_card() is .None
+    s.waiting = .None
+    s.recording = [Recording.new(s.displays[0], .Display, kliq_core.PxRect { x: 0, y: 0, w: 100, h: 100 }, 15)]
+    assert s.update_card() is .None && !s.is_idle()
+    let lines = card_lines(["One", "Two words that go on and on, and on, and on, much further than the card is wide", "Three", "Four", "Five"])
+    assert lines.len() == 4 && lines[0] == "•  One" && lines[1].ends_with("…") && lines[1].len() < 70 && lines[3] == "and 2 more"
+}

@@ -14,7 +14,11 @@ if [ "${1:-}" = "--remove" ]; then
   exit 0
 fi
 mkdir -p "$app" "$HOME/.local/bin" "$share/applications" "$(dirname "$icon")"
-cp kliq libwgpu_native.so "$app/"
+# A Kliq that is running keeps the files it has open, so each new one takes the old one's name.
+for f in kliq libwgpu_native.so; do
+  cp "$f" "$app/$f.new"
+  mv -f "$app/$f.new" "$app/$f"
+done
 ln -sf "$app/kliq" "$HOME/.local/bin/kliq"
 cp kliq.png "$icon"
 # The full path, because ~/.local/bin isn't on every desktop's PATH.

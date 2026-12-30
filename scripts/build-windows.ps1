@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {
     $version = (Get-Content VERSION -Raw).Trim()
+    if (-not (Select-String -Path core\release.blood -SimpleMatch "VERSION: str = `"$version`"" -Quiet)) { throw "core\release.blood has another version than VERSION ($version)" }
     $out = 'build\windows\Kliq'
     New-Item -ItemType Directory -Force $out, 'dist' | Out-Null
     & blood build kliq.main -o "$out\Kliq.exe"
