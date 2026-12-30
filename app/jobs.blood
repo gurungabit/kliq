@@ -76,6 +76,11 @@ pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs 
             for p in s.pins { if p.id == id { picture = p.image.crop(p.image.bounds()) } }
             if !picture.is_empty() { let _ = copy_picture(mut s, picture) }
         }
+        .PasteText { id } => {
+            let text: Option<str> = .None
+            let _ = r.with_window(.Editor { id }) { mut w => text = w.clipboard_read() }
+            for i in 0..s.editors.len() { if s.editors[i].id == id && text is .Some(t) { s.editors[i].update(.Pasted { text: t.clone() }) } }
+        }
         .ExplainDrag => tell(mut s, "Drag this into another app")
         .Keep { id } => {
             for i in 0..s.editors.len() {
@@ -437,7 +442,9 @@ priv fn edit_display(mut s: App) needs { kliq_native.Capture, kliq_native.Deskto
 
 priv fn edit(mut s: App, move image: kliq_core.Raster, d: kliq_native.Display) needs { kliq_native.Desktop } {
     let id = s.new_id()
-    s.editors.push(Editor.new(id, move image, d))
+    let e = Editor.new(id, move image, d)
+    e.draw_like(s.settings.drawing)
+    s.editors.push(move e)
     // Next turn, when the editor is already on the screen.
     s.jobs.push(.Keep { id })
     kliq_native.Desktop.activate()
@@ -705,6 +712,7 @@ priv fn card_output(mut s: App, id: u32, m: CardMsg) needs { ui.WindowHost, kliq
             let editor = s.new_id()
             let e = Editor.new(editor, s.shelf[i].image.crop(s.shelf[i].image.bounds()), s.shelf[i].display)
             e.kept = s.shelf[i].kept
+            e.draw_like(s.settings.drawing)
             s.editors.push(move e)
             s.jobs.push(.Keep { id: editor })
             s.unshelve(id)

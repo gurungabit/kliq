@@ -168,6 +168,7 @@ pub fn reopen(mut s: App, index: u64) -> bool needs { std.sys.Fs } {
     e.doc = kliq_core.Document.reopened(move e.doc.image, note.crop, note.marks.clone())
     e.scale = note.scale
     e.kept = ms
+    e.draw_like(s.settings.drawing)
     s.editors.push(move e)
     true
 }

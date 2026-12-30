@@ -1,0 +1,149 @@
+namespace kliq
+
+test "each tool offers only what its marks can use" {
+    let lines = Uses { color: true, weight: true }
+    for t in [Tool.Arrow, Tool.Line, Tool.Pen] { assert t.uses() == lines }
+    for t in [Tool.Box, Tool.Oval] { assert t.uses() == Uses { fill: true, ..lines } }
+    assert Tool.Text.uses() == Uses { label: true, ..lines } && Tool.Step.uses() == Uses { number: true, ..lines }
+    for t in [Tool.Pixelate, Tool.Blur] { assert t.uses() == Uses { strength: true } }
+    for t in [Tool.Select, Tool.Crop, Tool.Spotlight, Tool.Highlight] { assert !t.uses().any() }
+    // The widest palette fits the smallest window.
+    for t in TOOLS {
+        let e = editor()
+        e.update(.Tool { t })
+        assert styles_width(e.chosen(), true) <= EDITOR_MIN.w
+    }
+}
+
+test "a selected mark shows its own look and changes in one thing at a time" {
+    let e = editor()
+    e.update(.Tool { t: .Box })
+    e.update(.Color { c: 0x34c759 })
+    e.update(.Weight { w: 2 })
+    e.update(.Fill { f: .Tint })
+    drag(mut e, 50.0, 50.0, 150.0, 120.0)
+    e.selected = .None
+    e.update(.Color { c: 0xffffff })
+    e.update(.Weight { w: 0 })
+    e.update(.Fill { f: .None })
+    e.selected = .Some(0)
+    let s = e.chosen()
+    assert s.uses == Tool.Box.uses() && s.color == 0x34c759 && s.weight == 2 && s.fill == .Tint
+    e.update(.Color { c: 0x0a84ff })
+    assert e.doc.marks[0].color == 0x0a84ff && e.doc.marks[0].width == 14.0 && e.doc.marks[0].fill == .Tint
+    e.update(.Undo)
+    assert e.doc.marks[0].color == 0x34c759
+    // An arrow has no inside.
+    e.update(.Tool { t: .Arrow })
+    e.fill = .Solid
+    drag(mut e, 200.0, 50.0, 250.0, 120.0)
+    assert e.doc.marks[1].fill == .None
+}
+
+test "a filled box can be picked by its inside" {
+    let e = editor()
+    e.update(.Tool { t: .Oval })
+    e.update(.Fill { f: .Solid })
+    drag(mut e, 50.0, 50.0, 150.0, 120.0)
+    assert e.doc.mark_at(e.to_image(kliq_core.Pos.new(100.0, 85.0)), 2.0) == .Some(0)
+    e.doc.marks[0].fill = .None
+    assert e.doc.mark_at(e.to_image(kliq_core.Pos.new(100.0, 85.0)), 2.0) is .None
+}
+
+test "effects have a strength of their own, and lines keep their width" {
+    let e = editor()
+    e.update(.Tool { t: .Pixelate })
+    assert e.chosen().weight == 0
+    drag(mut e, 50.0, 50.0, 150.0, 120.0)
+    e.update(.Weight { w: 2 })
+    drag(mut e, 200.0, 50.0, 300.0, 120.0)
+    assert e.doc.marks[0].strength == 0 && e.doc.marks[1].strength == 2 && e.weight == 1
+    e.stale = false
+    e.selected = .Some(0)
+    e.update(.Weight { w: 1 })
+    assert e.doc.marks[0].strength == 1 && e.stale
+}
+
+test "the steps can start at any number, and at 1 again" {
+    let e = editor()
+    e.update(.Tool { t: .Step })
+    e.update(.Number { n: 7 })
+    assert e.chosen().number == 7
+    drag(mut e, 60.0, 60.0, 60.0, 60.0)
+    drag(mut e, 90.0, 60.0, 90.0, 60.0)
+    e.update(.Number { n: 1 })
+    drag(mut e, 120.0, 60.0, 120.0, 60.0)
+    drag(mut e, 150.0, 60.0, 150.0, 60.0)
+    let numbers: Vec<u32> = []
+    for m in e.doc.marks { if m.shape is .Step { n, .. } { numbers.push(n) } }
+    assert numbers == [7u32, 8, 1, 2] && e.chosen().number == 3
+    // A selected one takes those along that count on from it.
+    e.selected = .Some(0)
+    e.update(.Number { n: 3 })
+    assert e.doc.marks[1].shape is .Step { n, .. } && n == 4
+    assert e.doc.marks[2].shape is .Step { n: other, .. } && other == 1
+}
+
+test "a colour is picked as it looks, and its swatch stays" {
+    let e = editor()
+    e.doc.image.fill_rect(kliq_core.PxRect { x: 100, y: 100, w: 200, h: 100 }, 0x123456ff)
+    e.doc.add(kliq_core.Mark { shape: .Cover { at: kliq_core.PxRect { x: 100, y: 100, w: 60, h: 60 } }, color: 0x8e8e93 })
+    e.update(.Pick)
+    let g = e.placing()
+    let p = g.at(kliq_core.Pos.new(130.5, 130.5))
+    e.update(.Point { p: kliq_core.Pos.new(p.x, p.y) })
+    assert e.over is .Some(_) && e.pixel_at(kliq_core.Pos.new(p.x, p.y)) == .Some((130, 130))
+    let marks = e.doc.marks.len()
+    // What the cover hides is not in the magnifier either.
+    drag(mut e, p.x, p.y, p.x, p.y)
+    assert e.color == 0x8e8e93 && e.picked == .Some(0x8e8e93) && !e.picking && e.sample.is_empty() && e.doc.marks.len() == marks
+    e.update(.Pick)
+    let q = g.at(kliq_core.Pos.new(250.5, 150.5))
+    drag(mut e, q.x, q.y, q.x, q.y)
+    assert e.color == 0x123456
+    // Beside the picture and Escape take none.
+    e.update(.Pick)
+    drag(mut e, 2.0, 2.0, 2.0, 2.0)
+    e.update(.Pick)
+    e.update(.Escape)
+    assert e.color == 0x123456 && !e.picking
+}
+
+test "the look is kept for the next capture, but not Select or Crop" {
+    let s = App { displays: [SCREEN], settings: kliq_core.Settings.defaults(true) }
+    s.editors.push(editor())
+    let cmds: ui.Cmds<Msg> = ui.Cmds.new()
+    update(mut s, .Edit { id: 1, m: .Tool { t: .Box } }, mut cmds)
+    update(mut s, .Edit { id: 1, m: .Fill { f: .Tint } }, mut cmds)
+    update(mut s, .Edit { id: 1, m: .Color { c: 0xaf52de } }, mut cmds)
+    assert s.jobs.len() == 3 && s.jobs[0] is .SaveSettings
+    update(mut s, .Edit { id: 1, m: .Tool { t: .Crop } }, mut cmds)
+    update(mut s, .Edit { id: 1, m: .Fit }, mut cmds)
+    assert s.jobs.len() == 3
+    let again = kliq_core.Settings.from_json(s.settings.to_json(), true)
+    let e = editor()
+    e.draw_like(again.drawing)
+    assert e.tool == .Box && e.fill == .Tint && e.color == 0xaf52de && e.weight == 1
+    // A file written by hand or by another version.
+    e.draw_like(kliq_core.Drawing { tool: "c" })
+    assert e.tool == .Box
+}
+
+test "ink on a label is readable" {
+    for c in [0xff3b30u32, 0x0a84ff, 0xaf52de, 0x1c1c1e] { assert ink_on(c) == ui.Color.from_rgb(0xffffff, 1.0) }
+    for c in [0xff9f0au32, 0xffd60a, 0x34c759, 0xffffff] { assert ink_on(c) == ui.Color.from_rgb(0x1c1c1e, 1.0) }
+}
+
+@target(os: "macos")
+test "a filled circle has no seams, and the label is under its text" {
+    provide { ui.WindowHost } {
+        let d = kliq_core.Document.new(kliq_core.Raster.filled(300, 200, 0xffffffff))
+        d.add(kliq_core.Mark { shape: .Oval { at: kliq_core.Area { x: 20.0, y: 20.0, w: 260.0, h: 160.0 } }, color: 0x0a84ff, width: 8.0, fill: .Tint })
+        let out = flatten(d)?
+        let inside = out.at(150, 60)
+        for y in 70..130u64 { for x in 90..210u64 { assert out.at(x, y) == inside } }
+        d.marks[0] = kliq_core.Mark { shape: .Text { at: kliq_core.Pos.new(60.0, 60.0), text: "Hi\nthere", size: 40.0 }, color: 0x0a84ff, width: 0.0, fill: .Solid }
+        let out = flatten(d)?
+        assert out.at(52, 100) >> 8 == 0x0a84ff && out.at(150, 75) >> 8 == 0x0a84ff && out.at(30, 100) == 0xffffffff
+    }
+}

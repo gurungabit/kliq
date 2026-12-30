@@ -1,0 +1,239 @@
+namespace kliq
+
+/// An app with one editor whose text tool is on.
+priv fn writing() -> App {
+    let s = App { displays: [SCREEN], settings: kliq_core.Settings.defaults(true) }
+    let e = Editor.new(1, kliq_core.test_card(800, 400), SCREEN)
+    e.update(.Room { size: ui.Size { w: 448.0, h: 248.0 + DOCK_SPACE } })
+    e.update(.Tool { t: .Text })
+    s.editors.push(move e)
+    s
+}
+
+priv fn click(mut e: Editor, p: kliq_core.Pos) {
+    e.update(.Press { p, pan: false })
+    e.update(.Release { p })
+}
+
+priv fn text_of(m: kliq_core.Mark) -> str { if m.shape is .Text { text, .. } { text.clone() } else { "" } }
+
+priv const PAGE: Win = .Editor { id: 1 }
+
+/// The editor's window with the real keys and focus, but no screen.
+priv struct Bench {
+    scene: ui.Scene<Msg>
+    shell: ui.Window
+}
+
+priv fn Bench.open(s: App) -> Bench {
+    let b = Bench { scene: ui.Scene.open<Msg>(256u64, 448.0, 248.0 + DOCK_SPACE + BAR), shell: ui.Window.headless(.Dark) }
+    b.scene.prefer(.Instant)
+    b.step(s)
+    b
+}
+
+priv fn Bench.step(mut b: Bench, s: App) { let _ = b.scene.step_with(s, mut b.shell, ui.OutlineText {}, { s, mut v => draw(PAGE, s, mut v) }) }
+
+priv fn on(mut s: App, move m: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    update(mut s, move m, mut cmds)
+    cmds
+}
+
+priv fn Bench.send(mut b: Bench, mut s: App, ev: ui.Input) {
+    b.scene.input_with(mut s, ev, { s, mut v => draw(PAGE, s, mut v) }, on)
+    b.step(s)
+}
+
+priv fn Bench.tell(mut b: Bench, mut s: App, move m: EditMsg) {
+    ui.dispatch_with(mut b.scene, mut s, .Edit { id: 1, m: move m }, { s, mut v => draw(PAGE, s, mut v) }, on)
+    b.step(s)
+}
+
+priv fn Bench.type_text(mut b: Bench, mut s: App, text: str) { b.send(mut s, .Commit { text: text.clone() }) }
+
+test "typing on several lines works with the real keys" {
+    let s = writing()
+    let b = Bench.open(s)
+    b.tell(mut s, .Press { p: at(100.0, 60.0), pan: false })
+    b.type_text(mut s, "onetwo")
+    assert s.editors[0].entry.text() == "onetwo"
+    for _ in 0..3u64 { b.send(mut s, .Key { key: .Left }) }
+    b.send(mut s, .Key { key: .Enter, mods: ui.Mods { shift: true } })
+    assert s.editors[0].entry.text() == "one\ntwo"
+    b.type_text(mut s, "a ")
+    assert s.editors[0].entry.text() == "one\na two"
+    b.send(mut s, .Key { key: .Up })
+    b.type_text(mut s, "X")
+    assert s.editors[0].entry.text() == "onXe\na two"
+    // Over the end of a line, and the letters of tools are only text.
+    b.send(mut s, .Key { key: .Right })
+    b.send(mut s, .Key { key: .Right })
+    b.type_text(mut s, "v")
+    assert s.editors[0].entry.text() == "onXe\nva two" && s.editors[0].tool == .Text
+    b.send(mut s, .Key { key: .Backspace })
+    b.send(mut s, .Key { key: .Backspace })
+    assert s.editors[0].entry.text() == "onXea two"
+    b.send(mut s, .Key { key: .Enter })
+    assert !s.editors[0].entry.open && text_of(s.editors[0].doc.marks[0]) == "onXea two"
+}
+
+test "the field keeps the keyboard when the look changes" {
+    let s = writing()
+    let b = Bench.open(s)
+    b.tell(mut s, .Press { p: at(100.0, 60.0), pan: false })
+    b.type_text(mut s, "one")
+    b.tell(mut s, .Styles)
+    let palette = ui.key("editor").child("window").child("room").child("styles").child("palette")
+    b.send(mut s, .Activate { id: palette.child("Blue") })
+    b.send(mut s, .Activate { id: palette.child("label") })
+    b.send(mut s, .Activate { id: palette.child("weight 2") })
+    b.type_text(mut s, " two")
+    b.send(mut s, .Key { key: .Enter })
+    let m = s.editors[0].doc.marks[0].clone()
+    assert m == kliq_core.Mark { shape: .Text { at: m.bounds_start(), text: "one two", size: 72.0 }, color: 0x0a84ff, width: 0.0, fill: .Solid }
+}
+
+priv fn kliq_core.Mark.bounds_start(m: kliq_core.Mark) -> kliq_core.Pos { if m.shape is .Text { at, .. } { at } else { at(0.0, 0.0) } }
+
+test "a paste asks for the clipboard itself, and its lines stay lines" {
+    let s = writing()
+    let b = Bench.open(s)
+    b.tell(mut s, .Press { p: at(100.0, 60.0), pan: false })
+    b.type_text(mut s, "start  end")
+    for _ in 0..4u64 { b.send(mut s, .Key { key: .Left }) }
+    s.jobs.clear()
+    b.send(mut s, .Key { key: .Char { ch: 'v' }, mods: ui.Mods { cmd: true } })
+    assert s.jobs.len() == 1 && s.jobs[0] is .PasteText { id } && id == 1
+    b.tell(mut s, .Pasted { text: "a\r\n\nb\tc" })
+    assert s.editors[0].entry.text() == "start a\n\nb c end"
+    // The caret is behind what was pasted.
+    b.type_text(mut s, "!")
+    assert s.editors[0].entry.text() == "start a\n\nb c! end"
+}
+
+test "a double click opens a text again, and the change is one step" {
+    let s = writing()
+    click(mut s.editors[0], at(100.0, 60.0))
+    s.editors[0].entry.set("Hello\nthere")
+    s.editors[0].update(.Typed)
+    let old = s.editors[0].doc.marks[0].clone()
+    s.editors[0].update(.Color { c: 0x34c759 })
+    s.editors[0].update(.Tool { t: .Select })
+    s.editors[0].update(.Press { p: at(110.0, 60.0), pan: false })
+    s.editors[0].update(.Release { p: at(110.0, 60.0) })
+    s.editors[0].update(.Again { p: at(110.0, 60.0) })
+    s.editors[0].update(.Release { p: at(110.0, 60.0) })
+    assert s.editors[0].is_rewriting(0) && s.editors[0].entry.text() == "Hello\nthere"
+    // Nothing changed is no step.
+    s.editors[0].update(.Typed)
+    assert s.editors[0].doc.marks.len() == 1 && s.editors[0].doc.marks[0] == old
+    s.editors[0].doc.undo()
+    assert s.editors[0].doc.marks.is_empty()
+    s.editors[0].doc.redo()
+    s.editors[0].update(.Again { p: at(110.0, 60.0) })
+    s.editors[0].entry.insert(" now")
+    s.editors[0].update(.Label { on: true })
+    s.editors[0].update(.Typed)
+    assert text_of(s.editors[0].doc.marks[0]) == "Hello\nthere now" && s.editors[0].doc.marks[0].fill == .Solid && s.editors[0].doc.marks[0].color == old.color
+    s.editors[0].update(.Undo)
+    assert s.editors[0].doc.marks[0] == old
+}
+
+test "the text tool opens the text under a click, and emptying it removes it" {
+    let s = writing()
+    click(mut s.editors[0], at(100.0, 60.0))
+    s.editors[0].entry.set("Hello")
+    s.editors[0].update(.Typed)
+    click(mut s.editors[0], at(110.0, 60.0))
+    assert s.editors[0].is_rewriting(0)
+    // Escape and undo leave it as it was.
+    s.editors[0].entry.set("")
+    s.editors[0].update(.Escape)
+    assert s.editors[0].doc.marks.len() == 1
+    click(mut s.editors[0], at(110.0, 60.0))
+    s.editors[0].entry.set(" ")
+    click(mut s.editors[0], at(300.0, 200.0))
+    assert !s.editors[0].entry.open && s.editors[0].doc.marks.is_empty()
+    s.editors[0].update(.Undo)
+    assert text_of(s.editors[0].doc.marks[0]) == "Hello"
+}
+
+test "a click in the text being typed picks the line" {
+    let s = writing()
+    click(mut s.editors[0], at(100.0, 60.0))
+    s.editors[0].entry.set("one\ntwo\nthree")
+    let n = s.editors[0].entry.at
+    let g = s.editors[0].placing().at(at(n.x + 4.0, n.y + 10.0))
+    click(mut s.editors[0], at(g.x, g.y))
+    assert s.editors[0].entry.above.is_empty() && s.editors[0].entry.field.value == "one" && s.editors[0].entry.text() == "one\ntwo\nthree"
+}
+
+test "a text's place covers all its lines and its label" {
+    let m = kliq_core.Mark { shape: .Text { at: at(100.0, 100.0), text: "one\nlonger line", size: 20.0 } }
+    let one = kliq_core.Mark { shape: .Text { at: at(100.0, 100.0), text: "one", size: 20.0 } }.bounds()
+    let a = m.bounds()
+    assert a.h == 50.0 && one.h == 25.0 && a.w > one.w * 3.0
+    m.fill = .Solid
+    assert m.bounds().x < 100.0 && m.bounds().bottom() > a.bottom()
+}
+
+test "keys select and move by words, and the ends of lines lead to the next" {
+    let s = writing()
+    let b = Bench.open(s)
+    let shift = ui.Mods { shift: true }
+    b.tell(mut s, .Press { p: at(100.0, 60.0), pan: false })
+    b.tell(mut s, .Pasted { text: "one two\nthree" })
+    b.send(mut s, .Key { key: .Home })
+    b.send(mut s, .Key { key: .Left })
+    b.send(mut s, .Key { key: .Left, mods: ui.Mods { opt: true } })
+    b.type_text(mut s, "a ")
+    assert s.editors[0].entry.text() == "one a two\nthree"
+    b.send(mut s, .Key { key: .End, mods: shift })
+    b.type_text(mut s, "b")
+    assert s.editors[0].entry.text() == "one a b\nthree"
+    b.send(mut s, .Key { key: .Down })
+    b.send(mut s, .Key { key: .Up, mods: shift })
+    b.type_text(mut s, "T")
+    assert s.editors[0].entry.text() == "one a b\nT"
+    // Up in the first line goes to its start, and Delete at a line's end joins the next.
+    b.send(mut s, .Key { key: .Up })
+    b.send(mut s, .Key { key: .Up })
+    b.type_text(mut s, "0")
+    b.send(mut s, .Key { key: .End })
+    b.send(mut s, .Key { key: .Delete })
+    assert s.editors[0].entry.text() == "0one a bT"
+    b.type_text(mut s, "|")
+    assert s.editors[0].entry.text() == "0one a b|T"
+}
+
+test "the pointer places the caret, and the keys go on from there" {
+    let s = writing()
+    let b = Bench.open(s)
+    b.tell(mut s, .Press { p: at(100.0, 60.0), pan: false })
+    b.type_text(mut s, "one two three")
+    let field = s.editors[0].placing().at(s.editors[0].entry.at)
+    let y = BAR + field.y + 10.0
+    b.send(mut s, .Down { x: field.x + 1.0, y })
+    b.send(mut s, .Up { x: field.x + 1.0, y })
+    assert s.editors[0].entry.field.selection.caret == 0 && s.editors[0].entry.held is .None
+    b.send(mut s, .Key { key: .Right })
+    b.type_text(mut s, "X")
+    assert s.editors[0].entry.text() == "oXne two three"
+    // A drag selects.
+    b.send(mut s, .Down { x: field.x + 1.0, y })
+    b.send(mut s, .Move { x: field.x + 2000.0, y })
+    b.send(mut s, .Up { x: field.x + 2000.0, y })
+    b.type_text(mut s, "all")
+    assert s.editors[0].entry.text() == "all"
+}
+
+test "two presses select a word and three the line" {
+    let n = Entry { open: true }
+    n.set("one two")
+    n.press(5, 2, 0.0)
+    assert n.field.selected() == "two"
+    n.press(5, 3, 0.0)
+    assert n.field.selected() == "one two"
+    n.press(5, 1, 0.0)
+    assert n.field.selected() == "" && n.field.selection.caret == 5
+}
