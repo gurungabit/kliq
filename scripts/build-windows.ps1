@@ -7,10 +7,10 @@ try {
     New-Item -ItemType Directory -Force $out, 'dist' | Out-Null
     & blood build kliq.main -o "$out\Kliq.exe"
     if ($LASTEXITCODE -ne 0) { throw "blood build failed ($LASTEXITCODE)" }
-    Copy-Item THIRD-PARTY.md $out -Force
+    Copy-Item LICENSE, THIRD-PARTY.md $out -Force
     Copy-Item licenses $out -Recurse -Force
     $zip = "dist\Kliq-$version-windows.zip"
-    Compress-Archive -Path "$out\Kliq.exe", "$out\THIRD-PARTY.md", "$out\licenses" -DestinationPath $zip -Force
+    Compress-Archive -Path "$out\Kliq.exe", "$out\LICENSE", "$out\THIRD-PARTY.md", "$out\licenses" -DestinationPath $zip -Force
     Write-Output "Built $zip"
 } finally {
     Pop-Location

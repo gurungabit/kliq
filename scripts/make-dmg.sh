@@ -10,6 +10,7 @@ chmod 755 "$tmp"
 mkdir -p dist
 cp -R build/Kliq.app "$tmp/Kliq.app"
 mkdir "$tmp/Licenses"
+cp LICENSE "$tmp/Licenses/Kliq.txt"
 cp THIRD-PARTY.md "$tmp/Licenses/Third-party software.md"
 cp licenses/* "$tmp/Licenses/"
 ln -s /Applications "$tmp/Applications"

@@ -289,5 +289,5 @@ Both other systems needed only small fixes on their first run, so Blood stays.
 
 ## Decided
 
-- Kliq is free.
+- Kliq is free and open source, under the MIT license.
 - A Windows PC and a Linux machine are available for testing.

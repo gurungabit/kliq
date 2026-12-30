@@ -33,7 +33,7 @@ name="kliq-$VERSION-linux-$(uname -m)"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/$name"
-cp "$out/kliq" assets/linux/app.kliq.Kliq.desktop assets/linux/install.sh THIRD-PARTY.md "$tmp/$name/"
+cp "$out/kliq" assets/linux/app.kliq.Kliq.desktop assets/linux/install.sh LICENSE THIRD-PARTY.md "$tmp/$name/"
 cp -L "$lib" "$tmp/$name/libwgpu_native.so"
 cp -L "$lib" "$out/libwgpu_native.so"
 cp assets/Kliq.png "$tmp/$name/kliq.png"

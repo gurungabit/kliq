@@ -86,4 +86,6 @@ Something wrong? [Open an issue](https://github.com/gurungabit/kliq/issues).
 
 One codebase for three systems, written in [Blood](https://github.com/anomalyco/blood), with a thin layer of C for each system. [PLAN.md](PLAN.md) has the design, the reasons behind it and what was measured; [BUILDING.md](docs/BUILDING.md) explains how to build, test and release it.
 
-Kliq is free to use. Its own source code has no open source license yet. The software it includes keeps its own licenses, listed in [THIRD-PARTY.md](THIRD-PARTY.md).
+## License
+
+Kliq is free and open source under the [MIT license](LICENSE). The software it includes keeps its own licenses, listed in [THIRD-PARTY.md](THIRD-PARTY.md).
