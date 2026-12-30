@@ -1,0 +1,214 @@
+/// Changing a mark after it was drawn: its handles, and what dragging one of them does.
+namespace kliq_core
+
+/// A place on a mark that can be dragged by itself.
+@derive(Copy, Eq, Show)
+pub enum Grip {
+    From
+    To
+    /// The middle of an arrow, which bends it.
+    Bend
+    /// A side or corner: `x` is -1 on the left, 1 on the right and 0 between them; `y` the same from
+    /// top to bottom.
+    Edge { x: i32, y: i32 }
+}
+
+/// Clockwise from the top left corner.
+priv const EDGES: [(i32, i32); 8] = [(-1, -1), (0, -1), (1, -1), (1, 0), (1, 1), (0, 1), (-1, 1), (-1, 0)]
+
+/// The rectangle that the side and corner handles sit on; `None` for lines and arrows, which have
+/// handles at their ends.
+pub fn Mark.frame(m: Mark) -> Option<Area> {
+    match m.shape {
+        .Arrow { .. } | .Line { .. } => .None
+        .Box { at } | .Oval { at } => .Some(at)
+        _ => .Some(m.bounds())
+    }
+}
+
+/// The handles and where they are on the picture. One that lies on another comes later, so that the
+/// last one near the pointer is the one on top.
+pub fn Mark.grips(m: Mark) -> Vec<(Grip, Pos)> {
+    match m.shape {
+        .Arrow { from, to, bend } => [(.Bend, curve_middle(from, to, bend)), (.From, from), (.To, to)]
+        .Line { from, to } => [(.From, from), (.To, to)]
+        .Text { .. } | .Step { .. } => {
+            let a = m.bounds()
+            [(.Edge { x: 1, y: 1 }, Pos.new(a.right(), a.bottom()))]
+        }
+        _ => {
+            let a = m.frame() ?? m.bounds()
+            let out: Vec<(Grip, Pos)> = []
+            for (x, y) in EDGES {
+                // Sides would pull a line drawn by hand out of shape.
+                if (x == 0 || y == 0) && m.shape is .Pen { .. } { continue }
+                out.push((.Edge { x, y }, Pos.new(a.x + a.w * (x + 1).to_f32() / 2.0, a.y + a.h * (y + 1).to_f32() / 2.0)))
+            }
+            out
+        }
+    }
+}
+
+/// How small text and numbered steps may get, in pixels.
+priv const LEAST_SIZE: f32 = 8.0
+priv const MOST_SIZE: f32 = 2000.0
+
+/// The mark with its handle `g` dragged to `to`. `even` keeps the proportions of a rectangle and
+/// turns a line in steps of 45 degrees. A bend of less than `straight` pixels is none. Effects stay
+/// on whole pixels of a picture of `w` by `h`.
+pub fn Mark.reshaped(m: Mark, g: Grip, to: Pos, even: bool, straight: f32, w: u64, h: u64) -> Mark {
+    let shape: Shape = match m.shape {
+        .Arrow { from, to: tip, bend } => match g {
+            .From => .Arrow { from: if even { on_eighth(tip, to) } else { to }, to: tip, bend }
+            .To => .Arrow { from, to: if even { on_eighth(from, to) } else { to }, bend }
+            _ => .Arrow { from, to: tip, bend: bend_through(from, tip, to, straight) }
+        }
+        .Line { from, to: end } => match g {
+            .From => .Line { from: if even { on_eighth(end, to) } else { to }, to: end }
+            _ => .Line { from, to: if even { on_eighth(from, to) } else { to } }
+        }
+        .Box { at } => .Box { at: pulled(at, g, to, even) }
+        .Oval { at } => .Oval { at: pulled(at, g, to, even) }
+        .Highlight { at } => .Highlight { at: pulled_px(at, g, to, even, w, h) }
+        .Pixelate { at } => .Pixelate { at: pulled_px(at, g, to, even, w, h) }
+        .Blur { at } => .Blur { at: pulled_px(at, g, to, even, w, h) }
+        .Spotlight { at } => .Spotlight { at: pulled_px(at, g, to, even, w, h) }
+        .Cover { at } => .Cover { at: pulled_px(at, g, to, even, w, h) }
+        .Text { at, text, size } => {
+            // As far as the pointer went along the diagonal; the top left corner stays.
+            let a = m.bounds()
+            let k = ((to.x - a.x) * a.w + (to.y - a.y) * a.h) / max_f(a.w * a.w + a.h * a.h, 1.0)
+            .Text { at, text: text.clone(), size: clamp_f(size * k, LEAST_SIZE, MOST_SIZE) }
+        }
+        .Step { at, n, .. } => .Step { at, n, size: clamp_f(to.x - at.x + to.y - at.y, LEAST_SIZE, MOST_SIZE) }
+        .Pen { points } => {
+            let a = Area.around(points)
+            // The handles sit where the ink ends, half the width further out.
+            let (x, y) = side_of(g)
+            let edge = m.width / 2.0
+            let b = pulled_signed(a, g, to.moved(0.0 - x * edge, 0.0 - y * edge), even)
+            let (kx, ky): (f32, f32) = (if a.w < 1.0 { 1.0 } else { b.w / a.w }, if a.h < 1.0 { 1.0 } else { b.h / a.h })
+            let out: Vec<Pos> = Vec.with_capacity(points.len())
+            for p in points { out.push(Pos.new(b.x + (p.x - a.x) * kx, b.y + (p.y - a.y) * ky)) }
+            .Pen { points: move out }
+        }
+    }
+    Mark { shape: move shape, ..m }
+}
+
+priv fn side_of(g: Grip) -> (f32, f32) { if g is .Edge { x, y } { (x.to_f32(), y.to_f32()) } else { (0.0, 0.0) } }
+
+/// `a` with one side or corner dragged to `to`; the opposite one stays. A width or height below zero
+/// means that it was dragged past the other side.
+priv fn pulled_signed(a: Area, g: Grip, to: Pos, even: bool) -> Area {
+    let (x, y) = side_of(g)
+    let w = if x == 0.0 { a.w } else if x > 0.0 { to.x - a.x } else { a.right() - to.x }
+    let h = if y == 0.0 { a.h } else if y > 0.0 { to.y - a.y } else { a.bottom() - to.y }
+    if even && x != 0.0 && y != 0.0 && a.w >= 1.0 && a.h >= 1.0 {
+        let k = max_f(std.f32.abs(w) / a.w, std.f32.abs(h) / a.h)
+        w = if w < 0.0 { 0.0 - a.w * k } else { a.w * k }
+        h = if h < 0.0 { 0.0 - a.h * k } else { a.h * k }
+    }
+    Area { x: if x < 0.0 { a.right() - w } else { a.x }, y: if y < 0.0 { a.bottom() - h } else { a.y }, w, h }
+}
+
+priv fn pulled(a: Area, g: Grip, to: Pos, even: bool) -> Area {
+    let b = pulled_signed(a, g, to, even)
+    Area.between(Pos.new(b.x, b.y), Pos.new(b.x + b.w, b.y + b.h))
+}
+
+/// The same on whole pixels of a picture of `w` by `h`, never smaller than one.
+priv fn pulled_px(at: PxRect, g: Grip, to: Pos, even: bool, w: u64, h: u64) -> PxRect {
+    let r = to_pixels(pulled(Area.of_px(at), g, to, even), 1.0, w, h)
+    let (rw, rh) = (std.num.max(r.w, 1), std.num.max(r.h, 1))
+    PxRect { x: std.num.min(r.x, std.num.max(w, rw) - rw), y: std.num.min(r.y, std.num.max(h, rh) - rh), w: rw, h: rh }
+}
+
+/// An effect moved back inside a picture of `w` by `h`; anything else may stick out.
+pub fn Mark.kept_in(m: Mark, w: u64, h: u64) -> Mark {
+    let shape: Shape = match m.shape {
+        .Highlight { at } => .Highlight { at: at.kept_in(w, h) }
+        .Pixelate { at } => .Pixelate { at: at.kept_in(w, h) }
+        .Blur { at } => .Blur { at: at.kept_in(w, h) }
+        .Spotlight { at } => .Spotlight { at: at.kept_in(w, h) }
+        .Cover { at } => .Cover { at: at.kept_in(w, h) }
+        _ => m.shape.clone()
+    }
+    Mark { shape: move shape, ..m }
+}
+
+priv fn PxRect.kept_in(r: PxRect, w: u64, h: u64) -> PxRect {
+    PxRect { x: std.num.min(r.x, std.num.max(w, r.w) - r.w), y: std.num.min(r.y, std.num.max(h, r.h) - r.h), ..r }
+}
+
+/// Where a drag from `from` to `to` ends when it may only go in steps of 45 degrees.
+pub fn on_eighth(from: Pos, to: Pos) -> Pos {
+    let (dx, dy) = (to.x - from.x, to.y - from.y)
+    let (ax, ay) = (std.f32.abs(dx), std.f32.abs(dy))
+    // The tangent of 22.5 degrees, half a step.
+    if ay < ax * 0.41421356 { return Pos.new(to.x, from.y) }
+    if ax < ay * 0.41421356 { return Pos.new(from.x, to.y) }
+    let d = (ax + ay) / 2.0
+    Pos.new(from.x + (if dx < 0.0 { 0.0 - d } else { d }), from.y + (if dy < 0.0 { 0.0 - d } else { d }))
+}
+
+/// Where a drag from `from` to `to` ends when it has to span a square.
+pub fn on_square(from: Pos, to: Pos) -> Pos {
+    let (dx, dy) = (to.x - from.x, to.y - from.y)
+    let d = max_f(std.f32.abs(dx), std.f32.abs(dy))
+    Pos.new(from.x + (if dx < 0.0 { 0.0 - d } else { d }), from.y + (if dy < 0.0 { 0.0 - d } else { d }))
+}
+
+/// The bend of an arrow whose shaft goes through `p`.
+priv fn bend_through(from: Pos, to: Pos, p: Pos, straight: f32) -> Pos {
+    let (dx, dy) = (to.x - from.x, to.y - from.y)
+    let len2 = max_f(dx * dx + dy * dy, 1.0)
+    let (mx, my) = (p.x - (from.x + to.x) / 2.0, p.y - (from.y + to.y) / 2.0)
+    let across = (my * dx - mx * dy) / len2
+    if std.f32.abs(across) * std.f32.sqrt(len2) < straight { return Pos.new(0.0, 0.0) }
+    // Further along, the shaft would turn back on itself.
+    Pos.new(clamp_f((mx * dx + my * dy) / len2, -0.4, 0.4), clamp_f(across, -2.0, 2.0))
+}
+
+/// The middle of an arrow's shaft.
+pub fn curve_middle(from: Pos, to: Pos, bend: Pos) -> Pos {
+    let (dx, dy) = (to.x - from.x, to.y - from.y)
+    Pos.new((from.x + to.x) / 2.0 + bend.x * dx - bend.y * dy, (from.y + to.y) / 2.0 + bend.x * dy + bend.y * dx)
+}
+
+/// The point that pulls the curve from `from` to `to` so that it goes through its middle.
+pub fn curve_control(from: Pos, to: Pos, bend: Pos) -> Pos { curve_middle(from, to, Pos.new(bend.x * 2.0, bend.y * 2.0)) }
+
+/// The point at `t`, from 0 to 1, of the curve that `c` pulls.
+pub fn curve_at(from: Pos, c: Pos, to: Pos, t: f32) -> Pos {
+    let u = 1.0 - t
+    Pos.new(u * u * from.x + 2.0 * u * t * c.x + t * t * to.x, u * u * from.y + 2.0 * u * t * c.y + t * t * to.y)
+}
+
+/// Enough points on an arrow's shaft to measure it.
+pub fn curve_points(from: Pos, to: Pos, bend: Pos) -> Vec<Pos> {
+    if bend == Pos.new(0.0, 0.0) { return [from, to] }
+    let c = curve_control(from, to, bend)
+    let out: Vec<Pos> = []
+    for i in 0..33u64 { out.push(curve_at(from, c, to, i.to_f32() / 32.0)) }
+    out
+}
+
+/// How far along the curve, from 0 to 1, it comes within `far` of its end for good.
+pub fn curve_before_end(from: Pos, c: Pos, to: Pos, far: f32) -> f32 {
+    let (lo, hi): (f32, f32) = (0.0, 1.0)
+    // From the end back to the first place that is far enough away, then closer and closer to it.
+    for i in 0..64u64 {
+        let t = 1.0 - (i + 1).to_f32() / 64.0
+        if curve_at(from, c, to, t).dist(to) >= far {
+            lo = t
+            break
+        }
+        hi = t
+    }
+    for _ in 0..12u64 {
+        let mid = (lo + hi) / 2.0
+        if curve_at(from, c, to, mid).dist(to) >= far { lo = mid } else { hi = mid }
+    }
+    lo
+}

@@ -50,6 +50,17 @@ pub fn Area.between(a: Pos, b: Pos) -> Area {
     Area { x, y, w: max_f(a.x, b.x) - x, h: max_f(a.y, b.y) - y }
 }
 
+/// The smallest rectangle with all of `points` in it. There has to be at least one.
+pub fn Area.around(points: Vec<Pos>) -> Area {
+    let lo = points[0]
+    let hi = points[0]
+    for p in points {
+        lo = Pos.new(min_f(lo.x, p.x), min_f(lo.y, p.y))
+        hi = Pos.new(max_f(hi.x, p.x), max_f(hi.y, p.y))
+    }
+    Area.between(lo, hi)
+}
+
 pub fn Area.right(a: Area) -> f32 { a.x + a.w }
 
 pub fn Area.bottom(a: Area) -> f32 { a.y + a.h }
