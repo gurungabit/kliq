@@ -8,7 +8,7 @@ A fast screenshot and screen recording app like Shottr, for macOS, Windows and L
 |---|---|
 | macOS | All of version 1 is built. Checked on one Mac with one display; see [Measured](#measured) |
 | Windows | Runs on one Windows 11 Pro PC (build 26300, x86-64, one 3440 × 1440 display at 100%). The whole self-check passed there, with the capture history, scrolling, recording, playing, trimming and GIF, and so did all tests that are not for macOS only (157 in `core`, 151 in `app`, 31 in `native`). **Not tried there:** shortcuts, menus and dragging by hand, sound by ear, the microphone, a scaled or second display, ARM64, Windows 10 |
-| Linux | The self-check, the test suites and recording by mouse passed on Omarchy 4.6.3 (Hyprland, Wayland, x86-64) in a virtual machine, and under X11 there and in a Debian 13 container on ARM64; all drawn in software. See [Measured](#measured). Sidebar removal, sideways capture, Auto-scroll, the circle and the spotlight have not run there. **Not run** on a real Linux computer or graphics card, with two displays, with a scaled display, or on GNOME, KDE or Sway; `vah264enc` neither. Playing was checked by recording it, not by ear |
+| Linux | The self-check, the test suites and recording by mouse passed on Omarchy 4.6.3 (Hyprland, Wayland, x86-64) in a virtual machine, and under X11 there and in a Debian 13 container on ARM64; all drawn in software. See [Measured](#measured). Version 0.2.0 passed the self-check with the history under X11 in a Debian 13 container on ARM64, and there the history and the new editor were also used with real key presses and clicks: arrows bent, copied and moved, text typed and changed, crop, background, saving, and in the history choosing, deleting, undo, copying and searching. It has not run on Omarchy. Sidebar removal, sideways capture, Auto-scroll, the circle and the spotlight have not run there. **Not run** on a real Linux computer or graphics card, with two displays, with a scaled display, or on GNOME, KDE or Sway; `vah264enc` neither. Playing was checked by recording it, not by ear |
 
 Work is on `main`; a new number in `VERSION` makes a release. docs/BUILDING.md has the build steps and the self-check for each platform.
 
@@ -133,6 +133,7 @@ Decisions:
 - `core/reshape.blood` turns a dragged handle into a new mark; `app/handles.blood` has the grips and keys.
 - Crop keeps the whole picture, so it can be widened later.
 - Backgrounds are computed on the CPU; the editor stretches a copy 640 pixels wide. The export takes 21 ms at 3456 × 2234. "Copy text" and the search read the picture without its background.
+- Text is painted in a box higher than its line: the toolkit cuts off what hangs over, and the fonts of Windows and Linux lost the tails of y and p.
 - Text: the app keeps the caret itself, because the toolkit's field doesn't report it. The frame around a text comes from a table of measured letter widths in `core/document.blood`, within 6% of what is drawn.
 - "Hide private details" moved from ⇧⌘H to ⇧⌘P, because the history's shortcut works everywhere, also over the editor.
 

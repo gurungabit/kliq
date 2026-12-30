@@ -314,6 +314,8 @@ pub fn update_history(mut s: App, move m: HistoryMsg, mut cmds: ui.Cmds<Msg>) {
                 s.history.field = ui.TextField {}
                 s.history.searching = false
                 s.history.sort_out()
+                // Enter has to do something again; the search may have left out what was picked.
+                if s.history.picked.is_empty() && !s.history.shown.is_empty() { s.history.step(.Right, false) }
             } else {
                 s.jobs.push(.History { what: .Close })
             }

@@ -103,6 +103,8 @@ test "Escape clears the search first and then closes" {
     assert s.history.shown.is_empty() && empty_words(s.history, .Week, "").0 == "Nothing found"
     tell_history(mut s, .Escape)
     assert s.history.shown.len() == 19 && s.jobs.is_empty() && !s.history.searching
+    // Enter opens the newest then.
+    assert s.history.picked.len() == 1 && s.history.lead == s.history.items[0].id
     tell_history(mut s, .Escape)
     assert s.jobs.len() == 1 && s.jobs[0] is .History { what: .Close }
 }
