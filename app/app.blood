@@ -337,11 +337,11 @@ priv fn hud(mut sh: ui.app.Shell<Win, Msg>, w: Win, title: str, d: kliq_native.D
     })
 }
 
-/// Messages appear low on the screen, or above the history while that is there.
+/// Messages appear low on the screen, or under the history while that is there.
 fn App.notice_y(s: App, d: kliq_native.Display) -> f32 {
     let low = d.h - 130.0
     if !s.history_shown() || s.history.display is .Some(on) && on.id != d.id { return low }
-    kliq_core.max_f(s.history.place().y + HISTORY_EDGE - NOTICE_H - 10.0, 30.0)
+    kliq_core.min_f(s.history.place().y + s.history.size().h - HISTORY_EDGE + 10.0, d.h - NOTICE_H - 10.0)
 }
 
 /// The outline around the scrolled or recorded area.

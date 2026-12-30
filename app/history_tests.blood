@@ -131,7 +131,7 @@ test "the panel fits small displays and stays out of captures" {
     s.history.grid = true
     let (at, size) = (s.history.place(), s.history.size())
     assert at.x >= 0.0 && at.y >= 0.0 && at.x + size.w <= 800.0 && at.y + size.h <= 500.0
-    assert s.history_shown() && s.notice_y(small) < at.y + HISTORY_EDGE && !s.is_idle()
+    assert s.history_shown() && at.y < 60.0 && s.notice_y(small) >= at.y + size.h - HISTORY_EDGE && s.notice_y(small) + NOTICE_H <= 500.0 && !s.is_idle()
     s.waiting = .Some((.Area, 5))
     assert !s.history_shown()
 }

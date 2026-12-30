@@ -131,12 +131,13 @@ pub fn History.size(h: History) -> ui.Size {
     ui.Size { w: p.w + HISTORY_EDGE * 2.0, h: p.h + HISTORY_EDGE * 2.0 }
 }
 
-/// Above the Dock or the taskbar, in the middle of the display.
+/// At the top, in the middle of the display. Its shadow stays clear of the menu bar, which is higher
+/// beside a camera, and on Linux of a bar the desktop may have there.
 pub fn History.place(h: History) -> kliq_core.Pos {
     let .Some(d) = h.display else { return kliq_core.Pos.new(0.0, 0.0) }
     let size = h.size()
-    let up: f32 = if is_mac() { 96.0 } else { 64.0 }
-    kliq_core.Pos.new(((d.w - size.w) / 2.0).to_i64().to_f32(), kliq_core.max_f(d.h - size.h - up + HISTORY_EDGE, 0.0).to_u64().to_f32())
+    let down: f32 = if is_mac() { 62.0 } else if is_linux() { 56.0 } else { HISTORY_EDGE }
+    kliq_core.Pos.new(((d.w - size.w) / 2.0).to_i64().to_f32(), kliq_core.max_f(kliq_core.min_f(down - HISTORY_EDGE, d.h - size.h), 0.0).to_u64().to_f32())
 }
 
 /// Where the pictures are in the panel.

@@ -2,7 +2,7 @@
 
 A fast screenshot and screen recording app like Shottr, for macOS, Windows and Linux. Written in Blood 0.0.26. Free, as a direct download.
 
-## Status (30 December 2026, version 0.2.0)
+## Status (30 December 2026, version 0.2.1)
 
 | Platform | State |
 |---|---|
@@ -162,7 +162,7 @@ Decisions:
 - Clicks on Cancel in the first half second count for nothing: the second half of a double click on Save would land there.
 
 **Capture history**
-- A floating panel over the current display, opened by its shortcut, the menu or `kliq --do history`. It has the keyboard and closes when another app gets it, unless it is pinned. A capture closes it too; a pinned one stays, but not in the picture.
+- A floating panel at the top of the current display, as the user asked, opened by its shortcut, the menu or `kliq --do history`. It has the keyboard and closes when another app gets it, unless it is pinned. A capture closes it too; a pinned one stays, but not in the picture.
 - Snapzy gave the idea; none of its code is used.
 - Text is read one capture at a time, when nothing else is going on, and stays in the note file beside the picture.
 - Recordings are the ones in the save folder. Their pictures and lengths are kept in `Recent/Recordings`; Kliq never deletes a recording. A GIF opens its folder.

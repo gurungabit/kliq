@@ -55,7 +55,7 @@ priv fn history_bar(h: History, mut v: ui.View<HistoryMsg>) {
             icon_button(mut v, OVER, "find", "Search", "magnifyingglass", .Idle, { mut c, st => paint_find(mut c, st) }, .Search)
         }
         if h.grid {
-            icon_button(mut v, OVER, "grid", "Show one row", "rectangle.bottomthird.inset.filled", .Idle, { mut c, st => paint_row(mut c, st) }, .Grid)
+            icon_button(mut v, OVER, "grid", "Show one row", "rectangle.topthird.inset.filled", .Idle, { mut c, st => paint_row(mut c, st) }, .Grid)
         } else {
             icon_button(mut v, OVER, "grid", "Show all days", "square.grid.2x2", .Idle, { mut c, st => paint_grid(mut c, st) }, .Grid)
         }
@@ -344,7 +344,7 @@ priv fn paint_grid(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
 
 priv fn paint_row(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
     ring_around(mut c, st, 7.0, 8.0, 16.0, 14.0)
-    path(mut c, ui.canvas.StrokeStyle { width: 3.4, ink: st.ink }, [(9.0, 18.8), (21.0, 18.8)])
+    path(mut c, ui.canvas.StrokeStyle { width: 3.4, ink: st.ink }, [(9.0, 11.2), (21.0, 11.2)])
 }
 
 priv fn paint_act(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, act: CardAct) {
