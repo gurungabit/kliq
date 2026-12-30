@@ -2,7 +2,7 @@
 namespace kliq_core
 
 /// This version. `scripts/check-version.sh` holds it against the file `VERSION`.
-pub const VERSION: str = "0.1.1"
+pub const VERSION: str = "0.2.0"
 
 /// Where the releases are listed, and where their files and pages are.
 pub const FEED: str = "https://api.github.com/repos/gurungabit/kliq/releases?per_page=20"

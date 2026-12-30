@@ -2,15 +2,17 @@
 
 A fast screenshot and screen recording app like Shottr, for macOS, Windows and Linux. Written in Blood 0.0.26. Free, as a direct download.
 
-## Status (29 December 2026, version 0.1.1)
+## Status (30 December 2026, version 0.2.0)
 
 | Platform | State |
 |---|---|
 | macOS | All of version 1 is built. Checked on one Mac with one display; see [Measured](#measured) |
-| Windows | Runs on one Windows 11 Pro PC (build 26300, x86-64, one 3440 × 1440 display at 100%). The whole self-check passed there, with scrolling, recording, playing, trimming and GIF, and so did all tests that are not for macOS only (120 in `core`, 94 in `app`, 29 in `native`). **Not tried there:** shortcuts, menus and dragging by hand, sound by ear, the microphone, a scaled or second display, ARM64, Windows 10 |
+| Windows | Runs on one Windows 11 Pro PC (build 26300, x86-64, one 3440 × 1440 display at 100%). The whole self-check passed there, with the capture history, scrolling, recording, playing, trimming and GIF, and so did all tests that are not for macOS only (157 in `core`, 151 in `app`, 31 in `native`). **Not tried there:** shortcuts, menus and dragging by hand, sound by ear, the microphone, a scaled or second display, ARM64, Windows 10 |
 | Linux | The self-check, the test suites and recording by mouse passed on Omarchy 4.6.3 (Hyprland, Wayland, x86-64) in a virtual machine, and under X11 there and in a Debian 13 container on ARM64; all drawn in software. See [Measured](#measured). Sidebar removal, sideways capture, Auto-scroll, the circle and the spotlight have not run there. **Not run** on a real Linux computer or graphics card, with two displays, with a scaled display, or on GNOME, KDE or Sway; `vah264enc` neither. Playing was checked by recording it, not by ear |
 
 Work is on `main`; a new number in `VERSION` makes a release. docs/BUILDING.md has the build steps and the self-check for each platform.
+
+**New in 0.2.0:** the capture history and the reworked editor. On macOS they passed the tests and were looked at as rendered pictures. **Not tried there:** the history panel in the running app (keyboard, closing, dragging out, staying out of captures), copying a recording as a file, and the editor with a real mouse.
 
 **Next:**
 1. Use Kliq by hand on the Windows PC: shortcuts, the tray menu, dragging, sound, a display scaled to 150%. Run the self-check on a real Linux computer, and on GNOME or KDE.
@@ -29,21 +31,22 @@ Work is on `main`; a new number in `VERSION` makes a release. docs/BUILDING.md h
 | Feature | Details |
 |---|---|
 | Capture | Area, last area again, window, full display; an area after 3, 5 or 10 seconds; multiple displays and mixed scaling |
-| Recent captures | The last 20 in the menu, reopened with their marks editable |
+| Capture history | Captures and recordings in one panel, as a row or by days; search inside screenshots; delete and undo; reopened with their marks editable |
 | Scrolling capture | You scroll, or Kliq does; it stitches the frames into one image, down, up or sideways, leaves out sidebars and shows how it grows |
 | Preview card | Up to three new captures in the corner, for 10 seconds each |
 | Screen recording | Area, window or display to MP4, with the computer's sound, the microphone or both; pause; made for hours, with a reminder that it still runs |
 | Trimming | The start and end of a finished recording, saved as a new MP4 or as a GIF |
 | Hiding | One button covers email addresses, card, phone and social security numbers, passwords and keys; each cover can be taken away |
-| Annotate | Arrow, box, circle, line, text, numbered steps, freehand, highlight, spotlight, pixelate, blur, crop, undo/redo |
+| Annotate | Arrow, box, circle, line, text, numbered steps, freehand, highlight, spotlight, pixelate, blur, crop, undo/redo; every mark can be reshaped, restyled, copied and reordered |
+| Background | Eleven gradients and plain colors, with padding, round corners and a shadow |
 | OCR and QR | Select an area, text goes to the clipboard |
 | Pin | Screenshot floats above other windows |
 | Ruler | Arrow keys measure the gap between edges under the pointer |
 | Color picker | Magnifier; copy the color as hex |
 | Output | Copy, save to a chosen folder, PNG or JPEG, drag into another app; from the card, the editor, or straight away |
-| Settings | Hotkeys, what happens after a capture, save folder, format, how long recent captures stay, launch at login |
+| Settings | Hotkeys, what happens after a capture, save folder, format, how long captures stay, launch at login |
 
-**Not in version 1:** cloud upload, accounts, gradient backgrounds, object removal, mobile.
+**Not in version 1:** cloud upload, accounts, object removal, mobile.
 
 ## Where each piece comes from
 
@@ -99,7 +102,7 @@ Decisions:
 
 **Capture**
 - macOS delivers captures in the display's own colors and Kliq converts them to sRGB. Asking macOS for sRGB dithered and darkened plain greys.
-- Shortcuts are ⇧⌘ (Ctrl+Shift elsewhere) with 2, 0, 6, 1, 7, 8, 9, because macOS keeps 3, 4 and 5. A shortcut added by an update stays empty when the user already gave its keys to something else.
+- Shortcuts are ⇧⌘ (Ctrl+Shift elsewhere) with 2, 0, 6, 1, 7, 8, 9, because macOS keeps 3, 4 and 5, and H for the history, as in Snapzy. That key is "Home" in Finder and Safari, so the guide says so. A shortcut added by an update stays empty when the user already gave its keys to something else.
 - Repeating the last area leaves Kliq's own windows out, because the editor with the last capture often covers the spot. Wayland can't do that. When the display is gone, it asks for an area.
 - The timer is in the menu only and always ends in an area capture. The time runs before the screen freezes, so a menu opened meanwhile is in the picture. Its window closes 80 ms before that. Starting any other capture ends it.
 - A QR code wins over text in the same area.
@@ -126,6 +129,13 @@ Decisions:
 - Without the editor, a capture that can't be copied or saved opens in it, so nothing is lost.
 - The toolkit allows 16 windows, so Kliq asks you to close a screenshot when it runs out.
 
+- A mark stays selected after it is drawn, so the handles are there at once. A step doesn't show its number in the palette then: that number always means the next step.
+- `core/reshape.blood` turns a dragged handle into a new mark; `app/handles.blood` has the grips and keys.
+- Crop keeps the whole picture, so it can be widened later.
+- Backgrounds are computed on the CPU; the editor stretches a copy 640 pixels wide. The export takes 21 ms at 3456 × 2234. "Copy text" and the search read the picture without its background.
+- Text: the app keeps the caret itself, because the toolkit's field doesn't report it. The frame around a text comes from a table of measured letter widths in `core/document.blood`, within 6% of what is drawn.
+- "Hide private details" moved from ⇧⌘H to ⇧⌘P, because the history's shortcut works everywhere, also over the editor.
+
 **Hiding**
 - Covers are solid. Digits under a blur or coarse pixels can be worked out by trying them all, so text already under one gets a cover too. A cover replaces the pixels before any other effect runs.
 - Whole words are covered, never parts, and each place read is first grown to the ink around it: Vision's own places cut up to 12 pixels off many words.
@@ -150,10 +160,15 @@ Decisions:
 - GIFs: 15 pictures a second and 960 pixels at most, without options. `native/gif.c` writes only what changed, compares with what the viewer has on screen so that nothing smears, and keeps flat colours exact. Times are whole hundredths of a second, so 15 becomes 14.3. No size is promised, because it depends on how much moves; parts of 30 seconds or more get a hint.
 - Clicks on Cancel in the first half second count for nothing: the second half of a double click on Save would land there.
 
-**Recent captures**
+**Capture history**
+- A floating panel over the current display, opened by its shortcut, the menu or `kliq --do history`. It has the keyboard and closes when another app gets it, unless it is pinned. A capture closes it too; a pinned one stays, but not in the picture.
+- Snapzy gave the idea; none of its code is used.
+- Text is read one capture at a time, when nothing else is going on, and stays in the note file beside the picture.
+- Recordings are the ones in the save folder. Their pictures and lengths are kept in `Recent/Recordings`; Kliq never deletes a recording. A GIF opens its folder.
+- Deleted captures can come back until the panel closes; their files go then.
 - Each is the untouched picture and a small file with its marks and crop, in a folder only the user can read. That includes what was blurred or cut off, so docs/GUIDE.md says so.
 - On Windows a new folder takes over its parent's rights, and on the test PC another program's group could read AppData. So Kliq closes its folder there to all but the user and the system each time it starts.
-- 20 at most, for a week unless Settings says a day, a month or not at all. A shorter time deletes only when Settings closes, so a wrong click does no harm.
+- Up to 500 and 2 GB, oldest out first, for a week unless Settings says a day, a month or not at all. A shorter time deletes only when Settings closes, so a wrong click does no harm.
 - The picture is written right after the editor opens, as QOI rather than PNG: 25 ms instead of several hundred for a full-screen photo.
 - A capture is written down again when its editor closes or Kliq quits. A crash loses the marks of open editors, not the pictures.
 
@@ -221,7 +236,7 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | GIF | 10 s of a mostly still editor 0.6 MB, of full-screen video 20 MB: smaller than every ffmpeg setting tried, at about the same quality. 60 s of video take 14 s |
 | Auto-scroll | On a real page in Chrome on which one line goes sideways: found by itself and followed to its end, 1,800 to 3,568 columns. On a long page with a fixed header and sidebar: to the end, 8,262 rows |
 | Playing a part of 2 seconds | In step with the clock to 3 ms, every picture the right one; in a still stretch the line moves at least every 51 ms. In the app it took 2.2 s from the click to the end. Playing sound has not been listened to |
-| Tests | 244 pass (113 in `core`, 106 in `app`, 25 in `native`), and the programs in `tests/` for the mixer, the GIF writer, trimming, playing (all three systems) and reading words; `blood check` and `blood lint` are clean. On Linux 113, 85 and 24 pass; the rest draw, or are for macOS only |
+| Tests | 370 pass (157 in `core`, 181 in `app`, 32 in `native`), and the programs in `tests/` for the mixer, the GIF writer, trimming, playing (all three systems) and reading words; `blood check` and `blood lint` are clean. On Linux 113, 85 and 24 pass; the rest draw, or are for macOS only |
 | Disk image | 2.3 MB |
 
 - One later run opened its first overlay in 119 ms, with a video playing and right after a new build; the middle was 47 ms.

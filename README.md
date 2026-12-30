@@ -12,14 +12,16 @@ Free for macOS, Windows and Linux.
 
 [Download](https://github.com/gurungabit/kliq/releases/latest) · [Guide](docs/GUIDE.md) · [Build it yourself](docs/BUILDING.md)
 
-<img src="docs/images/editor.png" width="800" alt="Kliq's editor with an arrow, a frame, numbered steps, a highlight and blurred lines on a screenshot">
+<img src="docs/images/editor.png" width="800" alt="Kliq's editor with a marked-up screenshot on a blue gradient, and the choices for backgrounds">
 
 </div>
 
 ## What it does
 
 - **Capture** an area, a window, a whole display or a long page that scrolls, right away or after a timer.
-- **Mark up** with arrows, shapes, text, numbered steps, a highlighter and a spotlight. Blur, pixelate, crop, or pin a picture on top of your other windows.
+- **Mark up** with arrows, shapes, text, numbered steps, a highlighter and a spotlight. Blur, pixelate, crop, or pin a picture on top of your other windows. Every mark can be moved, resized and restyled later.
+- **Add a background**: a gradient or plain color, with padding, round corners and a shadow.
+- **Find it again** in the capture history, which has every capture and recording in one panel and searches the words inside screenshots.
 - **Hide private details** with one button: it covers email addresses, card and phone numbers, passwords and keys.
 - **Copy text and QR codes** straight from the screen.
 - **Record** an area, a window or the whole screen, with the computer's sound and your microphone. Pause when you like, and Kliq reminds you if you forget it is running.
@@ -29,6 +31,12 @@ Free for macOS, Windows and Linux.
 | Hide private details | Trim a recording |
 |---|---|
 | <img src="docs/images/editor-hide.png" alt="An account page and a terminal with the email address, phone number, card number and keys covered"> | <img src="docs/images/trim-part.png" alt="The trim window with part of the film strip selected"> |
+
+<div align="center">
+
+<img src="docs/images/history.png" width="800" alt="The capture history with screenshots and a recording, sorted by day">
+
+</div>
 
 **Your screen stays yours.** Kliq has no account, no cloud and no tracking, and text recognition runs on your computer. It goes online for one thing: asking GitHub whether there is a newer version, and fetching it. You can turn that off in Settings.
 
@@ -70,6 +78,7 @@ Kliq lives in the menu bar or system tray. You can change every shortcut in Sett
 | ⇧⌘1 | Ctrl+Shift+1 | Capture the display with the pointer |
 | ⇧⌘8 | Ctrl+Shift+8 | Scrolling capture |
 | ⇧⌘7 | Ctrl+Shift+7 | Copy text or a QR code |
+| ⇧⌘H | Ctrl+Shift+H | Capture history |
 | ⌥⌘R | Ctrl+Alt+R | Start or stop recording |
 | ⇧⌘9 | Ctrl+Shift+9 | Measure, or pick a color |
 

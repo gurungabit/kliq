@@ -94,7 +94,7 @@ priv fn shortcuts(e: Editor, mut v: ui.View<EditMsg>) {
     v.key(letter("s"), cmd_shift, .Do { what: .SaveAs })
     v.key(letter("p"), cmd, .Do { what: .Pin })
     v.key(letter("t"), cmd, .Do { what: .Text })
-    v.key(letter("h"), cmd_shift, .Do { what: .Hide })
+    v.key(letter("p"), cmd_shift, .Do { what: .Hide })
     v.key(letter("w"), cmd, .Close)
     v.key(letter("0"), cmd, .Fit)
     v.key(letter("1"), cmd, .Actual)

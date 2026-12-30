@@ -40,9 +40,9 @@ cc -std=c23 -Inative tests/mix_test.c native/mix.c -lm -o /tmp/mix && /tmp/mix  
 cc -std=c23 -Inative tests/gif_test.c native/gif.c -lm -o /tmp/gif && /tmp/gif    # the GIF writer
 ```
 
-`tests/clip_mac_test.m` (trimming) and `tests/ocr_test.m` (words and their places) are for macOS, `tests/clip_win_test.c` (playing) is for Windows and `tests/clip_linux_test.c` (playing and trimming) for Linux; the command that builds each is in its first lines.
+`tests/clip_mac_test.m` (trimming) and `tests/ocr_test.m` (words and their places) are for macOS, `tests/clip_win_test.c` (playing) is for Windows and `tests/clip_linux_test.c` (playing and trimming) for Linux; the command that builds each is in its first lines. `tests/clipboard_linux.sh` and `tests/clipboard_win_test.c` copy a file and read it back; they use the clipboard, so run the first under `xvfb-run -a`.
 
-With no other Kliq running, this runs the real app through its main jobs on the real screen and prints what passed. It takes about 20 seconds, uses the clipboard, and saves pictures of Kliq's own test pattern in the folder you name, which must exist:
+With no other Kliq running, this runs the real app through its main jobs on the real screen and prints what passed. It takes about 30 seconds, uses the clipboard, and saves pictures of Kliq's own test pattern in the folder you name, which must exist:
 
 ```sh
 build/Kliq.app/Contents/MacOS/Kliq --check /tmp/kliq-check    # macOS

@@ -12,13 +12,49 @@ The shortcuts are in the [README](../README.md#shortcuts). This page has the det
 
 **Tools:** each tool has a letter. O draws a circle, or an ellipse if you drag it wider. S is the spotlight: it dims everything but the part you drag over, and you can add more than one.
 
-**Hide private details:** press the crossed-out eye at the top of the editor, or ⇧⌘H. Kliq reads the picture on your computer and puts a solid cover over email addresses, card, phone and social security numbers, passwords and keys. Click one and press Delete to take it away, or undo them all at once. It misses some, above all names, addresses and anything it can't read, so look the picture over before you share it. On Windows it also covers text the system could not read. A long scrolling capture can take 20 seconds.
+**Changing a mark:** a new mark stays selected. Drag its handles to reshape it, or the mark itself to move it. Drag the middle of an arrow to bend it.
 
-## Scrolling, recent captures and recording
+| Key | |
+|---|---|
+| Shift while dragging | Keeps squares, circles and 45° lines |
+| ⌥, or Alt, while dragging | Draws from the middle, or drags a copy |
+| Arrow keys | Move by one point, with Shift by ten |
+| ⌘D | Copies the mark |
+| ⌘] and ⌘[ | Bring it forward, send it back |
+
+On Windows and Linux, use Ctrl instead of ⌘.
+
+**Style:** the dot at the end of the tools shows what the tool or the selected mark can use, such as color, size, fill, a label behind text, or how strong a blur is. For numbered steps it also has the next number; click it to start again at 1. The eyedropper takes a color from the picture and keeps it beside the others. Kliq remembers your last style.
+
+**Text:** Shift+Enter starts a new line, and Enter finishes. Double-click a text to change it; empty it to remove it.
+
+**Crop** shows the whole picture. Drag the frame, its edges or its corners, with Shift to keep the proportions. Enter applies it, Escape cancels, and Reset brings everything back. You can widen a crop again later.
+
+**Background** puts the picture on a gradient or a plain color, with padding, round corners and a shadow. Kliq remembers your last look, but new captures start without one.
+
+**Hide private details:** press the crossed-out eye at the top of the editor, or ⇧⌘P. Kliq reads the picture on your computer and puts a solid cover over email addresses, card, phone and social security numbers, passwords and keys. Click one and press Delete to take it away, or undo them all at once. It misses some, above all names, addresses and anything it can't read, so look the picture over before you share it. On Windows it also covers text the system could not read. A long scrolling capture can take 20 seconds.
+
+## Scrolling, history and recording
 
 **Scrolling capture:** pick an area or click a window, scroll down, up or sideways, then press Done. Or press Auto-scroll: Kliq scrolls to the end of the page and finishes by itself. Move the pointer away to pause it; feeds without an end go on until you press Done. On macOS this needs Kliq turned on under System Settings > Privacy & Security > Accessibility, and Kliq asks for it the first time. A small preview beside it shows the picture grow. Sidebars that stand still are left out of the picture. A video taller than the area can show a seam.
 
-**Recent captures** in the menu holds the last 20 for a week and opens them with their marks still editable. They stay on this computer, in a folder only you can read, and include the original pixels under anything you blurred, covered or cut off. Settings changes how long they stay or turns them off; turning them off deletes them.
+**Capture history** (⇧⌘H, or Ctrl+Shift+H) shows your captures and the recordings in your save folder, newest first. Captures open with their marks still editable. Point at a picture for its buttons, or drag it into another app. The panel closes when you go to another app, unless you pin it.
+
+| Key | |
+|---|---|
+| Arrow keys, Enter | Choose, open |
+| ⌘C | Copies. With several selected, only the last one you picked |
+| ⌘F | Searches the words inside screenshots and the names of recordings |
+| ⌘E | Switches between one row and all days |
+| Delete, ⌘Z | Deletes a capture, brings it back. Once the panel closes, it is gone |
+| Escape | Closes |
+
+On Windows and Linux, use Ctrl instead of ⌘.
+
+- Captures stay for a week, up to 500 of them or 2 GB. Settings changes how long, or turns the history off, which deletes them.
+- They stay on this computer, in a folder only you can read, with the words Kliq found in them. They include the original pixels under anything you blurred, covered or cut off.
+- Kliq never deletes recordings.
+- ⇧⌘H means something else in some apps, such as "Home" in Finder and Safari. While Kliq runs, it gets the key; you can choose another one in Settings.
 
 **Recording** takes an area, a window or, with Return, the whole screen, with the computer's sound, your microphone or both if you like, and saves an MP4 in the save folder.
 
@@ -44,12 +80,12 @@ Recording needs GStreamer 1.18 or newer; on Debian or Ubuntu `sudo apt install g
 What differs by desktop:
 
 - **Wayland:** Kliq's windows run through XWayland. Reading the screen and shortcuts go through the desktop's portals, which ask for your approval. Install Kliq with `install.sh`: for a program that isn't installed the desktop asks before every capture. Picking windows and Auto-scroll are not available. Scrolling by hand works on desktops with wlroots' screencopy protocol, such as Hyprland and Sway, and not on GNOME and KDE. The desktop asks which screen to share for each recording: pick the one with your area.
-- **Hyprland and Omarchy:** they leave all keys to their own settings, so Kliq's shortcuts do nothing until you add them there. On Omarchy put such lines in `~/.config/hypr/bindings.lua`; the words after `--do` are `area`, `repeat`, `window`, `display`, `text`, `scroll`, `record` and `measure`:
+- **Hyprland and Omarchy:** they leave all keys to their own settings, so Kliq's shortcuts do nothing until you add them there. On Omarchy put such lines in `~/.config/hypr/bindings.lua`; the words after `--do` are `area`, `repeat`, `window`, `display`, `text`, `scroll`, `record`, `measure` and `history`:
 
   ```lua
   o.bind("CTRL + SHIFT + 2", "Kliq: capture an area", "kliq --do area")
   o.bind("CTRL + ALT + R", "Kliq: record the screen", "kliq --do record")
   ```
-- **No shortcut portal** (GNOME before 48): add shortcuts in the desktop's keyboard settings that run `kliq --do area`, or `repeat`, `window`, `display`, `text`, `scroll`, `record`, `measure`.
+- **No shortcut portal** (GNOME before 48): add shortcuts in the desktop's keyboard settings that run `kliq --do area`, or `repeat`, `window`, `display`, `text`, `scroll`, `record`, `measure`, `history`.
 - **X11 without a compositor:** there is no outline around the area being recorded or scrolled, and a captured window shows whatever covers it.
 - **No tray** (plain GNOME): start Kliq again to open Settings, or right-click its icon in the app menu.
