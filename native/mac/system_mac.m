@@ -163,6 +163,8 @@ void kliq_hotkey_clear(uint32_t id) {
     g_hotkeys[id] = NULL;
 }
 
+uint32_t kliq_hotkeys_elsewhere(void) { return 0; }
+
 uint32_t kliq_hotkey_set(uint32_t id, uint32_t key, uint32_t mods) {
     static bool installed;
     if (id >= MAX_HOTKEYS) return 0;

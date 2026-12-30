@@ -135,6 +135,8 @@ pub service Desktop {
     fn wake_drain()
     fn now_ns() -> u64
     fn set_hotkey(id: u32, keys: kliq_core.Hotkey) -> bool
+    /// Whether hotkeys do nothing until the user gives them keys in the desktop's own settings.
+    fn hotkeys_elsewhere() -> bool
     fn clear_hotkey(id: u32)
     /// False when this desktop has no place for a tray icon.
     fn show_tray(items: [MenuItem]) -> bool
@@ -375,6 +377,7 @@ pub layer Desktop.Live: Desktop needs { Sys } {
     }
     fn wake_drain() { Sys.wake_drain() }
     fn now_ns() -> u64 { Sys.now_ns() }
+    fn hotkeys_elsewhere() -> bool { Sys.hotkeys_elsewhere() != 0 }
     fn set_hotkey(id: u32, keys: kliq_core.Hotkey) -> bool { Sys.hotkey_set(id, keys.key, keys.mods) != 0 }
     fn clear_hotkey(id: u32) { Sys.hotkey_clear(id) }
     fn show_tray(items: [MenuItem]) -> bool {

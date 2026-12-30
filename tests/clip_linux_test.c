@@ -256,7 +256,9 @@ int main(void) {
         for (int i = 0; i < g_tones; i++) printf(" %.0f", g_loud[i] - zero);
         printf(" ms, made at 2000 3000 4000\n");
         CHECK(g_tones == 3);
-        for (int i = 0; i < 3 && i < g_tones; i++) CHECK(fabs(g_loud[i] - zero - 2000 - 1000 * i) < 80);
+        // PipeWire lets others listen before the sound device's own delay, 64 ms in a virtual machine,
+        // which Kliq allows for. PulseAudio counts it in.
+        for (int i = 0; i < 3 && i < g_tones; i++) CHECK(g_loud[i] - zero - 2000 - 1000 * i > -130 && g_loud[i] - zero - 2000 - 1000 * i < 80);
     }
 
     printf("stopping\n");

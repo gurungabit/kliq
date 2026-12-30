@@ -823,7 +823,7 @@ typedef struct Play {
     uint32_t max_w, max_h;
     _Atomic bool ready;    // the first picture is there, and the sound may begin
     _Atomic bool alone;    // the pictures don't wait for the sound any more, which ends then
-    _Atomic bool silent;   // there is no sound, or no more of it
+    _Atomic bool silent;   // no sound is to come, so the time goes on by the computer's clock
     _Atomic int64_t zero;  // when the film's start was heard, or would have been
     _Atomic int64_t known; // when that was last found out; 0 before the first sound
 } Play;
@@ -883,14 +883,13 @@ static gpointer voice_thread(gpointer data) {
     if ((v.out = open_speakers())) {
         read_sound(p->clip, p->turn, p->from, p->to, 0, speak, &v);
         // Where the sound ends early or is damaged, it is silent. That keeps the time to the end.
-        bool ok = speak(&v, NULL, scaled(p->to - p->from, RATE, SECOND) - v.written);
-        while (ok && !voice_over(&v)) {
-            g_usleep(10000);
-            ok = hear(&v);
-        }
-        g_pulse.close(v.out);  // drops what hasn't been heard
+        speak(&v, NULL, scaled(p->to - p->from, RATE, SECOND) - v.written);
     }
+    // What was handed over is still being heard, but it can't be asked for the time any more:
+    // PipeWire's stands still from here on, short of the end by what the sound device takes.
     atomic_store(&p->silent, true);
+    while (v.out && !voice_over(&v)) g_usleep(10000);
+    if (v.out) g_pulse.close(v.out);  // drops what hasn't been heard
     return NULL;
 }
 
@@ -943,9 +942,10 @@ static void play_pictures(Play *p, Decoder *d) {
     while (!play_over(p)) {
         int64_t now = now_ns(), known = atomic_load(&p->known);
         // Sleeping speakers, wireless ones above all, can take a second or two to wake up.
-        if (loud && (atomic_load(&p->silent) || now - (known ? known : begun) > (known ? SECOND / 2 : 3 * SECOND))) {
+        bool stuck = now - (known ? known : begun) > (known ? SECOND / 2 : 3 * SECOND);
+        if (loud && (atomic_load(&p->silent) || stuck)) {
             loud = false;
-            atomic_store(&p->alone, true);
+            if (stuck) atomic_store(&p->alone, true);
             if (!known) atomic_store(&p->zero, now - p->from);
         }
         if (!loud || known) at = MAX(at, now - atomic_load(&p->zero));

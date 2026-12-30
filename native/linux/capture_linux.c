@@ -1,5 +1,5 @@
-// Displays, windows and screen capture on Linux: X11 directly, or the Screenshot portal in a
-// Wayland session, where X11 only sees its own windows.
+// Displays, windows and screen capture on Linux: X11 directly, or the Screenshot portal and the
+// compositor in a Wayland session, where X11 only sees its own windows.
 #include "kliq_linux.h"
 #include <math.h>
 #include <stdlib.h>
@@ -307,6 +307,32 @@ static void add_frame(uint32_t display, uint32_t w, uint32_t h, uint8_t *rgba) {
     g_frames[g_frame_count++] = (Frame){ .display = display, .w = w, .h = h, .rgba = rgba };
 }
 
+// The displays as the compositor has them, once the user has allowed Kliq at the portal. Taking that
+// permission back there stops this too. False when only the portal can do it.
+static bool ask_compositor(const Monitor *items, uint32_t count, KliqPicture *out) {
+    xcb_connection_t *x = kliq_linux_x();
+    char names[MAX_FRAMES][64] = { 0 };
+    const char *list[MAX_FRAMES];
+    if (!kliq_bus_may_capture()) return false;
+    for (uint32_t i = 0; i < count; i++) {  // XWayland gives its displays the compositor's names
+        xcb_get_atom_name_reply_t *r = xcb_get_atom_name_reply(x, xcb_get_atom_name(x, items[i].id), NULL);
+        int n = r ? xcb_get_atom_name_name_length(r) : 0;
+        if (n > 0 && n < 64) memcpy(names[i], xcb_get_atom_name_name(r), (size_t)n);
+        free(r);
+        if (names[i][0] == 0) return false;
+        list[i] = names[i];
+    }
+    if (!kliq_wlr_capture(list, out, count)) return false;
+    float ratio = (float)out[0].w / (float)items[0].w;
+    bool fits = true;
+    for (uint32_t i = 0; i < count; i++) {
+        if (lroundf((float)items[i].w * ratio) != (long)out[i].w || lroundf((float)items[i].h * ratio) != (long)out[i].h) fits = false;
+    }
+    if (fits) g_ratio = ratio;
+    else for (uint32_t i = 0; i < count; i++) free(out[i].rgba);
+    return fits;
+}
+
 // Cuts every display out of one picture of the whole desktop, so all of them show one moment.
 int32_t kliq_capture(void) {
     kliq_frames_release();
@@ -321,6 +347,11 @@ int32_t kliq_capture(void) {
         if (m->y + (int32_t)m->h > bottom) bottom = m->y + (int32_t)m->h;
     }
     if (list.count == 0) return KLIQ_ERR_FAILED;
+    KliqPicture direct[MAX_FRAMES];
+    if (kliq_linux_wayland() && ask_compositor(list.items, list.count, direct)) {
+        for (uint32_t i = 0; i < list.count; i++) add_frame(list.items[i].id, direct[i].w, direct[i].h, direct[i].rgba);
+        return (int32_t)g_frame_count;
+    }
     uint32_t w = (uint32_t)(right - left), h = (uint32_t)(bottom - top);
     uint8_t *all = NULL;
     if (kliq_linux_wayland()) {
@@ -397,15 +428,24 @@ int32_t kliq_capture_window(uint64_t id) {
     return code;
 }
 
-// The portal takes whole pictures, with a flash on some desktops, so there is no scrolling capture
-// in a Wayland session.
+// The portal takes whole pictures, slowly and with a flash on some desktops, so in a Wayland session
+// there is scrolling capture only where the compositor answers by itself.
 int32_t kliq_capture_area(uint32_t display, uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint8_t *out, size_t cap) {
     if (!kliq_linux_x() || !out || cap < (size_t)w * h * 4) return KLIQ_ERR_FAILED;
-    if (kliq_linux_wayland()) return KLIQ_ERR_UNSUPPORTED;
     MonitorList list = monitors();
     for (uint32_t i = 0; i < list.count; i++) {
         const Monitor *m = &list.items[i];
         if (m->id != display) continue;
+        if (kliq_linux_wayland()) {
+            KliqPicture all;
+            if (!ask_compositor(m, 1, &all)) return KLIQ_ERR_UNSUPPORTED;
+            bool fits = x < all.w && y < all.h && w <= all.w - x && h <= all.h - y;
+            for (uint32_t row = 0; row < h && fits; row++) {
+                memcpy(out + (size_t)row * w * 4, all.rgba + ((size_t)(y + row) * all.w + x) * 4, (size_t)w * 4);
+            }
+            free(all.rgba);
+            return fits ? KLIQ_OK : KLIQ_ERR_FAILED;
+        }
         if (x >= m->w || y >= m->h || w > m->w - x || h > m->h - y) return KLIQ_ERR_FAILED;
         uint8_t *rgba = read_pixels(kliq_linux_root(), m->x + (int32_t)x, m->y + (int32_t)y, w, h, root_depth());
         if (!rgba) return KLIQ_ERR_FAILED;

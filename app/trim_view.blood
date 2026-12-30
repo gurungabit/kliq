@@ -28,7 +28,7 @@ pub fn draw_trim(t: Trim, look: Look, mut v: ui.View<TrimMsg>) {
         }
     }
     v.key(.Escape, ui.Mods {}, .Escape)
-    v.key(letter(" "), ui.Mods {}, .Play)
+    v.key(.Space, ui.Mods {}, .Play)
     v.key(.Enter, ui.Mods {}, .Save { gif: false })
     v.key(letter("s"), ui.Mods { cmd: true }, .Save { gif: false })
     v.key(letter("w"), ui.Mods { cmd: true }, .Close)

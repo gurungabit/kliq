@@ -336,6 +336,8 @@ int32_t kliq_start(void) {
     return KLIQ_OK;
 }
 
+uint32_t kliq_hotkeys_elsewhere(void) { return 0; }
+
 uint32_t kliq_hotkey_set(uint32_t id, uint32_t key, uint32_t mods) {
     bool plain = (key >= 'A' && key <= 'Z') || (key >= '0' && key <= '9');
     if (!g_host || (!plain && (key <= 0x100u || key > 0x100u + 24u))) return 0;

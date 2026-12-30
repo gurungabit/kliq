@@ -2,7 +2,7 @@
 
 A free, fast screenshot and screen recording app for macOS, Windows and Linux, written in [Blood](https://github.com/anomalyco/blood) 0.0.26. The design, what was measured and what is left are in [PLAN.md](PLAN.md).
 
-**State:** works on macOS. The Windows version passes its self-check on one Windows 11 PC, but has seen little use by hand. The Linux version works under X11 in a test container, but hasn't run on a real desktop or on Wayland yet.
+**State:** works on macOS. The Windows version passes its self-check on one Windows 11 PC, but has seen little use by hand. The Linux version passes it under X11 and on Omarchy (Hyprland, Wayland) in a virtual machine, but hasn't run on a real Linux computer.
 
 ## Using it
 
@@ -83,8 +83,14 @@ Recording needs GStreamer 1.18 or newer; on Debian or Ubuntu `sudo apt install g
 
 What differs by desktop:
 
-- **Wayland:** Kliq's windows run through XWayland. Reading the screen and shortcuts go through the desktop's portals, which ask for your approval. Window picking and scrolling capture are not available, and the desktop asks which screen to share for each recording: pick the one with your area.
-- **No shortcut portal** (GNOME before 48): add shortcuts in the desktop's keyboard settings that run `kliq --do area`, or `repeat`, `window`, `display`, `text`, `record`, `measure`.
+- **Wayland:** Kliq's windows run through XWayland. Reading the screen and shortcuts go through the desktop's portals, which ask for your approval. Install Kliq with `install.sh`: for a program that isn't installed the desktop asks before every capture. Picking windows and Auto-scroll are not available. Scrolling by hand works on desktops with wlroots' screencopy protocol, such as Hyprland and Sway, and not on GNOME and KDE. The desktop asks which screen to share for each recording: pick the one with your area.
+- **Hyprland and Omarchy:** they leave all keys to their own settings, so Kliq's shortcuts do nothing until you add them there. On Omarchy put such lines in `~/.config/hypr/bindings.lua`; the words after `--do` are `area`, `repeat`, `window`, `display`, `text`, `scroll`, `record` and `measure`:
+
+  ```lua
+  o.bind("CTRL + SHIFT + 2", "Kliq: capture an area", "kliq --do area")
+  o.bind("CTRL + ALT + R", "Kliq: record the screen", "kliq --do record")
+  ```
+- **No shortcut portal** (GNOME before 48): add shortcuts in the desktop's keyboard settings that run `kliq --do area`, or `repeat`, `window`, `display`, `text`, `scroll`, `record`, `measure`.
 - **X11 without a compositor:** there is no outline around the area being recorded or scrolled, and a captured window shows whatever covers it.
 - **No tray** (plain GNOME): start Kliq again to open Settings, or right-click its icon in the app menu.
 

@@ -148,6 +148,19 @@ int32_t kliq_bus_screenshot(uint8_t **rgba, uint32_t *w, uint32_t *h) {
     return code;
 }
 
+bool kliq_bus_may_capture(void) {
+    GVariant *r = call("org.freedesktop.impl.portal.PermissionStore", "/org/freedesktop/impl/portal/PermissionStore",
+        "org.freedesktop.impl.portal.PermissionStore", "Lookup", g_variant_new("(ss)", "screenshot", "screenshot"), 1000);
+    if (!r) return false;
+    GVariant *apps = g_variant_get_child_value(r, 0);
+    const char **got = NULL;
+    bool yes = g_variant_lookup(apps, APP_ID, "^a&s", &got) && got[0] && strcmp(got[0], "yes") == 0;
+    g_free(got);
+    g_variant_unref(apps);
+    g_variant_unref(r);
+    return yes;
+}
+
 // Recording
 
 void kliq_bus_close_session(char *session) {

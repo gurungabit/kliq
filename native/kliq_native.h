@@ -97,6 +97,8 @@ int32_t kliq_capture_area(uint32_t display, uint32_t x, uint32_t y, uint32_t w, 
 
 // Hotkeys. `key` is a platform-neutral code: 'A'..'Z', '0'..'9', or 0x100 + n for Fn.
 uint32_t kliq_hotkey_set(uint32_t id, uint32_t key, uint32_t mods);
+// 1 when the hotkeys do nothing until the user gives them keys in the desktop's own settings.
+uint32_t kliq_hotkeys_elsewhere(void);
 void kliq_hotkey_clear(uint32_t id);
 
 // Tray menu. An empty label is a separator; a label with id 0 is shown but can't be picked.

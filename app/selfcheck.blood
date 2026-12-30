@@ -104,7 +104,12 @@ priv fn Check.own_window(mut c: Check, s: App, name: str, want: ui.Size) -> kliq
         return kliq_core.Raster.empty()
     }
     let k = s.displays[0].scale
-    for w in kliq_native.Capture.windows() {
+    let all = kliq_native.Capture.windows()
+    if all.is_empty() {
+        std.sys.Stdio.eprintln("skip  ${name}: this desktop does not show windows to other programs")
+        return kliq_core.Raster.empty()
+    }
+    for w in all {
         // Elsewhere the system's frame around the window counts too.
         if std.f32.abs(w.w - want.w) > (if is_mac() { 1.0 } else { 20.0 }) || std.f32.abs(w.h - want.h) > 40.0 { continue }
         let shot = try kliq_native.Capture.window(w.id)

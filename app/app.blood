@@ -210,9 +210,13 @@ priv const NOTICE_H: f32 = 38.0
 
 priv fn notice_width(text: str) -> f32 { kliq_core.clamp_f(std.f32.ceil(text.len().to_f32() * 7.4) + 44.0, 120.0, 560.0) }
 
-/// For panels with keys of their own. On Windows one that leaves the other app in front never gets
-/// the keyboard, not even after a click, so Escape would do nothing there.
-priv fn typed_into() -> ui.PanelFocus { if is_windows() { .Activating } else { .NonActivating } }
+/// For the overlay and pins, which have keys of their own. On Windows a panel that leaves the other
+/// app in front never gets the keyboard, not even after a click, so Escape would do nothing there.
+/// Hyprland on Linux doesn't give it to the overlay either, nor the whole screen. Pins stay as they
+/// are there: a tiling desktop would put any other kind of window in line with the rest.
+priv fn typed_into(overlay: bool) -> ui.PanelFocus {
+    if is_windows() || (overlay && is_linux()) { .Activating } else { .NonActivating }
+}
 
 pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
     for i in 0..s.displays.len() {
@@ -221,7 +225,7 @@ pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
             kind: .FloatingPanel {
                 size: ui.Size { w: d.w, h: d.h }
                 origin: .Some(ui.app.Point.new(d.panel_x, d.panel_y))
-                focus: typed_into()
+                focus: typed_into(true)
                 visible: s.overlay.is_open()
             }
             motion: .Instant
@@ -242,7 +246,7 @@ pub fn shell(s: App, mut sh: ui.app.Shell<Win, Msg>) {
     for p in s.pins {
         let size = p.size()
         sh.window_with(.Pin { id: p.id }, "Kliq pin", ui.app.WindowSpec {
-            kind: .FloatingPanel { size, origin: .Some(window_origin(s.displays[0], p.at, size, is_mac())), focus: typed_into() }
+            kind: .FloatingPanel { size, origin: .Some(window_origin(s.displays[0], p.at, size, is_mac())), focus: typed_into(false) }
             motion: .Instant
         })
     }

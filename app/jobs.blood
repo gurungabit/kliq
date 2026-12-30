@@ -176,6 +176,7 @@ pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs 
 pub fn show_settings(mut s: App) needs { kliq_native.Capture, kliq_native.Desktop } {
     s.panel.allowed = kliq_native.Capture.allowed()
     s.panel.at_login = kliq_native.Desktop.opens_at_login()
+    s.panel.elsewhere = kliq_native.Desktop.hotkeys_elsewhere()
     s.panel.folder = save_folder(s)
     s.panel.problem = ""
     s.panel.open = true

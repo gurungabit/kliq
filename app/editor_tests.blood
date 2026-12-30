@@ -206,6 +206,7 @@ priv layer FakeDesktop: kliq_native.Desktop {
     fn wake_fd() -> Option<i32> { .None }
     fn wake_drain() {}
     fn now_ns() -> u64 { 0 }
+    fn hotkeys_elsewhere() -> bool { false }
     fn set_hotkey(id: u32, keys: kliq_core.Hotkey) -> bool { true }
     fn clear_hotkey(id: u32) {}
     fn show_tray(items: [kliq_native.MenuItem]) -> bool { true }

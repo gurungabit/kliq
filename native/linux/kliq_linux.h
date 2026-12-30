@@ -27,6 +27,8 @@ uint32_t kliq_linux_prop(xcb_window_t w, xcb_atom_t name, uint32_t *out, uint32_
 
 // True in a Wayland session.
 bool kliq_linux_wayland(void);
+// Where the compositor listens; NULL for the usual place.
+const char *kliq_linux_wayland_address(void);
 
 // A display's corner on the X11 desktop and its size in the pixels Kliq captures.
 bool kliq_linux_monitor(uint32_t id, int32_t *left, int32_t *top, uint32_t *px_w, uint32_t *px_h);
@@ -36,6 +38,12 @@ bool kliq_linux_monitor(uint32_t id, int32_t *left, int32_t *top, uint32_t *px_w
 bool kliq_bus_start(const char *ask);
 // A picture of all displays from the Screenshot portal, freed by the caller.
 int32_t kliq_bus_screenshot(uint8_t **rgba, uint32_t *w, uint32_t *h);
+// Whether the user has let Kliq, by name, take screenshots through the portal. Asks nobody.
+bool kliq_bus_may_capture(void);
+// Whole displays by name, straight from the compositor (wlr_linux.c), all of one moment. False when
+// this desktop can't do that; otherwise the caller frees every `rgba`.
+typedef struct KliqPicture { uint32_t w, h; uint8_t *rgba; } KliqPicture;
+bool kliq_wlr_capture(const char *const *names, KliqPicture *out, uint32_t count);
 // Asks the user for a screen to record. `fd` is the connection to PipeWire and `node` the stream on
 // it; both live until the session is closed, which also frees its name.
 bool kliq_bus_screencast(int *fd, uint32_t *node, char **session);

@@ -137,6 +137,7 @@ pub extern service Sys {
     fn capture_window(id: u64) -> i32 = "kliq_capture_window"
     fn capture_area(display: u32, x: u32, y: u32, w: u32, h: u32, mut out: [u8]) -> i32 = "kliq_capture_area"
 
+    fn hotkeys_elsewhere() -> u32 = "kliq_hotkeys_elsewhere"
     fn hotkey_set(id: u32, key: u32, mods: u32) -> u32 = "kliq_hotkey_set"
     fn hotkey_clear(id: u32) = "kliq_hotkey_clear"
 

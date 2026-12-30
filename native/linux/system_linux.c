@@ -79,10 +79,12 @@ static xcb_connection_t *g_x;
 static xcb_screen_t *g_screen;
 static xcb_window_t g_owner;  // hidden; holds the clipboard
 static bool g_wayland;
+static char *g_wayland_address;  // the toolkit must not see it, wlr_linux.c needs it
 
 xcb_connection_t *kliq_linux_x(void) { return g_x; }
 xcb_window_t kliq_linux_root(void) { return g_screen ? g_screen->root : XCB_NONE; }
 bool kliq_linux_wayland(void) { return g_wayland; }
+const char *kliq_linux_wayland_address(void) { return g_wayland_address; }
 
 xcb_atom_t kliq_linux_atom(const char *name) {
     // Asking costs a round trip and the answer never changes.
@@ -171,6 +173,12 @@ void kliq_hotkey_clear(uint32_t id) {
         ungrab(&old);
         xcb_flush(g_x);
     }
+}
+
+// Hyprland knows the shortcuts by name and leaves the keys to its own settings.
+uint32_t kliq_hotkeys_elsewhere(void) {
+    const char *desktop = getenv("XDG_CURRENT_DESKTOP");
+    return g_wayland && desktop && strstr(desktop, "Hyprland") ? 1u : 0u;
 }
 
 uint32_t kliq_hotkey_set(uint32_t id, uint32_t key, uint32_t mods) {
@@ -358,6 +366,29 @@ static void on_message(const xcb_client_message_event_t *e) {
     pthread_mutex_unlock(&g_mu);
 }
 
+// The toolkit calls Kliq's bars and cards notifications. Hyprland sends clicks on those to whatever
+// window was used last, so the buttons did nothing; on a dialog they work. It would also give a
+// dialog the keyboard when it appears, so the window has to be there first. The windows that let
+// clicks through are not in this list and stay as they are.
+static const char *const g_clicked[] = { "Kliq preview", "Kliq recording", "Kliq recording status", "Kliq scrolling capture", "Kliq timer" };
+
+static void *clicks_thread(void *arg) {
+    xcb_window_t w = (xcb_window_t)(uintptr_t)arg;
+    usleep(250000);
+    uint32_t pid = 0;
+    if (kliq_linux_prop(w, kliq_linux_atom("_NET_WM_PID"), &pid, 1) != 1 || pid != (uint32_t)getpid()) return NULL;
+    xcb_get_property_reply_t *r = xcb_get_property_reply(g_x, xcb_get_property(g_x, 0, w, kliq_linux_atom("_NET_WM_NAME"), XCB_ATOM_ANY, 0, 64), NULL);
+    size_t len = r ? (size_t)xcb_get_property_value_length(r) : 0;
+    for (size_t i = 0; i < sizeof g_clicked / sizeof g_clicked[0]; i++) {
+        if (len != strlen(g_clicked[i]) || memcmp(xcb_get_property_value(r), g_clicked[i], len) != 0) continue;
+        xcb_atom_t dialog = kliq_linux_atom("_NET_WM_WINDOW_TYPE_DIALOG");
+        xcb_change_property(g_x, XCB_PROP_MODE_REPLACE, w, kliq_linux_atom("_NET_WM_WINDOW_TYPE"), XCB_ATOM_ATOM, 32, 1, &dialog);
+        xcb_flush(g_x);
+    }
+    free(r);
+    return NULL;
+}
+
 static void *x_thread(void *arg) {
     (void)arg;
     const xcb_query_extension_reply_t *randr = xcb_get_extension_data(g_x, &xcb_randr_id);
@@ -370,6 +401,12 @@ static void *x_thread(void *arg) {
         case XCB_SELECTION_REQUEST: on_request((const xcb_selection_request_event_t *)e); break;
         case XCB_CLIENT_MESSAGE: on_message((const xcb_client_message_event_t *)e); break;
         case XCB_PROPERTY_NOTIFY: on_property((const xcb_property_notify_event_t *)e); break;
+        case XCB_MAP_NOTIFY: {
+            const xcb_map_notify_event_t *m = (const xcb_map_notify_event_t *)e;
+            pthread_t t;
+            if (m->override_redirect && pthread_create(&t, NULL, clicks_thread, (void *)(uintptr_t)m->window) == 0) pthread_detach(t);
+            break;
+        }
         case XCB_DESTROY_NOTIFY:
             for (int i = 0; i < 4; i++)
                 if (g_transfers[i].on && g_transfers[i].to == ((const xcb_destroy_notify_event_t *)e)->window) end_transfer(&g_transfers[i]);
@@ -400,6 +437,8 @@ int32_t kliq_start(void) {
     const char *type = getenv("XDG_SESSION_TYPE");
     g_wayland = getenv("WAYLAND_DISPLAY") || (type && strcmp(type, "wayland") == 0);
     // The toolkit prefers Wayland when it sees it; Kliq needs windows it can place.
+    const char *address = getenv("WAYLAND_DISPLAY");
+    if (address) g_wayland_address = strdup(address);
     if (getenv("DISPLAY")) unsetenv("WAYLAND_DISPLAY");
     g_wake = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
 
@@ -421,6 +460,8 @@ int32_t kliq_start(void) {
         free(xcb_randr_query_version_reply(g_x, xcb_randr_query_version(g_x, 1, 5), NULL));
         xcb_randr_select_input(g_x, g_screen->root, XCB_RANDR_NOTIFY_MASK_SCREEN_CHANGE);
     }
+    uint32_t mask = XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY;  // says when a window appears; see g_clicked
+    if (g_wayland) xcb_change_window_attributes(g_x, g_screen->root, XCB_CW_EVENT_MASK, &mask);
     xcb_flush(g_x);
 
     char *ask = asked();
@@ -530,15 +571,41 @@ static void tell_manager(xcb_window_t w, const char *type, uint32_t a, uint32_t 
     xcb_send_event(g_x, 0, g_screen->root, XCB_EVENT_MASK_SUBSTRUCTURE_REDIRECT | XCB_EVENT_MASK_SUBSTRUCTURE_NOTIFY, (const char *)&m);
 }
 
+// Hyprland hands the keyboard over before XWayland shows the window, and it gets lost: Escape would
+// go nowhere. So this waits for the window and takes the keyboard when none of Kliq's have it.
+static void *keyboard_thread(void *arg) {
+    xcb_window_t w = (xcb_window_t)(uintptr_t)arg;
+    for (int i = 0; i < 50; i++, usleep(20000)) {
+        xcb_get_window_attributes_reply_t *a = xcb_get_window_attributes_reply(g_x, xcb_get_window_attributes(g_x, w), NULL);
+        bool shown = a && a->map_state == XCB_MAP_STATE_VIEWABLE;
+        free(a);
+        if (!shown) continue;
+        xcb_get_input_focus_reply_t *r = xcb_get_input_focus_reply(g_x, xcb_get_input_focus(g_x), NULL);
+        uint32_t pid = 0;
+        bool ours = r && r->focus > XCB_INPUT_FOCUS_POINTER_ROOT &&
+            kliq_linux_prop(r->focus, kliq_linux_atom("_NET_WM_PID"), &pid, 1) == 1 && pid == (uint32_t)getpid();
+        free(r);
+        if (ours) continue;
+        xcb_set_input_focus(g_x, XCB_INPUT_FOCUS_POINTER_ROOT, w, XCB_CURRENT_TIME);
+        xcb_flush(g_x);
+    }
+    return NULL;
+}
+
 // The window manager covers panels and docks only for a full-screen window, and gives the keyboard
-// to the one it is asked to activate.
+// to the one it is asked to activate. A tiling one would also move the user's windows to make room;
+// it leaves them alone for a dialog, which it must know before the overlay appears.
 uint32_t kliq_window_overlay(const uint8_t *title, size_t len) {
     if (!g_x) return 0;
     xcb_window_t w = titled(g_screen->root, (const char *)title, len, 3);
     if (w == XCB_NONE) return 0;
+    xcb_atom_t dialog = kliq_linux_atom("_NET_WM_WINDOW_TYPE_DIALOG");
+    xcb_change_property(g_x, XCB_PROP_MODE_REPLACE, w, kliq_linux_atom("_NET_WM_WINDOW_TYPE"), XCB_ATOM_ATOM, 32, 1, &dialog);
     tell_manager(w, "_NET_WM_STATE", 1, kliq_linux_atom("_NET_WM_STATE_FULLSCREEN"), kliq_linux_atom("_NET_WM_STATE_ABOVE"), 1);
     tell_manager(w, "_NET_ACTIVE_WINDOW", 2, XCB_CURRENT_TIME, 0, 0);
     xcb_flush(g_x);
+    pthread_t t;
+    if (g_wayland && pthread_create(&t, NULL, keyboard_thread, (void *)(uintptr_t)w) == 0) pthread_detach(t);
     return 1;
 }
 

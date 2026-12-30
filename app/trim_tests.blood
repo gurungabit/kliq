@@ -80,6 +80,7 @@ priv layer QuietDesktop: kliq_native.Desktop {
     fn wake_fd() -> Option<i32> { .None }
     fn wake_drain() {}
     fn now_ns() -> u64 { 0 }
+    fn hotkeys_elsewhere() -> bool { false }
     fn set_hotkey(id: u32, keys: kliq_core.Hotkey) -> bool { true }
     fn clear_hotkey(id: u32) {}
     fn show_tray(items: [kliq_native.MenuItem]) -> bool { true }
@@ -756,6 +757,12 @@ test "the pointer and the keys reach the handles, the film strip and the buttons
         s.jobs.clear()
         poke(mut scene, mut win, .Trim, mut s, .Key { key: .Enter })
         assert s.jobs.len() == 1 && s.jobs[0] is .Trim { what: .Save { gif: false } }
+        s.jobs.clear()
+        // The space bar, without a click before it.
+        poke(mut scene, mut win, .Trim, mut s, .Key { key: .Space })
+        assert s.trim[0].playing
+        poke(mut scene, mut win, .Trim, mut s, .Key { key: .Space })
+        assert !s.trim[0].playing
         s.jobs.clear()
         // The buttons in the bar.
         poke(mut scene, mut win, .Trim, mut s, .Move { x: size.w - 40.0, y: 26.0 })

@@ -8,12 +8,12 @@ A fast screenshot and screen recording app like Shottr, for macOS, Windows and L
 |---|---|
 | macOS | All of version 1 is built. Checked on one Mac with one display; see [Measured](#measured) |
 | Windows | Runs on one Windows 11 Pro PC (build 26300, x86-64, one 3440 × 1440 display at 100%). The whole self-check passed there, with scrolling, recording, playing, trimming and GIF, and so did all tests that are not for macOS only (113 in `core`, 85 in `app`, 24 in `native`). **Not tried there:** shortcuts, menus and dragging by hand, sound by ear, the microphone, a scaled or second display, ARM64, Windows 10 |
-| Linux | Runs in a Debian 13 container on ARM64: X11 on a virtual screen, drawn in software. The self-check, both test suites and recording by mouse and keyboard passed; see [Measured](#measured). The self-check there covers the preview card, the live preview, the timer, the microphone, pausing, hiding, trimming and GIFs too. Sidebar removal, sideways capture, Auto-scroll, the circle and the spotlight have not run there. **Not run** on a real Linux computer, on Wayland, or on x86-64, where it only compiles and links |
+| Linux | The self-check, the test suites and recording by mouse passed on Omarchy 4.6.3 (Hyprland, Wayland, x86-64) in a virtual machine, and under X11 there and in a Debian 13 container on ARM64; all drawn in software. See [Measured](#measured). Sidebar removal, sideways capture, Auto-scroll, the circle and the spotlight have not run there. **Not run** on a real Linux computer or graphics card, with two displays, with a scaled display, or on GNOME, KDE or Sway; `vah264enc` neither. Playing was checked by recording it, not by ear |
 
 Work is on the local branch `v1`; nothing is pushed or published. README.md has the build steps and the self-check for each platform.
 
 **Next:**
-1. Use Kliq by hand on the Windows PC: shortcuts, the tray menu, dragging, sound, a display scaled to 150%. Run the self-check on a real Linux desktop, on Wayland above all.
+1. Use Kliq by hand on the Windows PC: shortcuts, the tray menu, dragging, sound, a display scaled to 150%. Run the self-check on a real Linux computer, and on GNOME or KDE.
 2. On the Mac, try hiding on real screenshots and trimming on real recordings, with the mouse. Try by hand what else a program couldn't press here: shortcuts, Escape, menus, dialogs, dragging a picture into another app from the editor and from the card, Auto-scroll in apps other than Chrome (`--check DIR X,Y,W,H auto` runs it on whatever window is in front there), a second display, and starting and stopping a recording. Above all the microphone, which only the user can allow (`--check DIR X,Y,W,H mic`), and changing it in the middle, such as by unplugging a headset. Not tried yet: a recording of several hours, a disk that really fills up, and closing the lid in the middle.
 3. Release work, under milestone 7.
 
@@ -54,7 +54,7 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 
 | Need | macOS | Windows | Linux |
 |---|---|---|---|
-| Screen capture | ScreenCaptureKit | GDI | X11; the Screenshot portal on Wayland |
+| Screen capture | ScreenCaptureKit | GDI | X11; the Screenshot portal on Wayland, then wlroots' screencopy where there is one |
 | Window without what covers it | ScreenCaptureKit | PrintWindow | X Composite; not on Wayland |
 | Global hotkeys | Carbon | RegisterHotKey | X11 key grab; the GlobalShortcuts portal on Wayland |
 | Screen recording | ScreenCaptureKit and AVAssetWriter | GDI, WASAPI and Media Foundation | GStreamer, installed by the user; the ScreenCast portal on Wayland |
@@ -139,7 +139,7 @@ Decisions:
 **Icons**
 - One drawing, `assets/icon.m`. macOS takes `Kliq.icns` from the bundle; Windows takes `app/Kliq.ico`, which `app/package.blood` puts into the program for Explorer, the taskbar and the tray; on Linux `install.sh` installs the picture, and `StartupWMClass=kliq` ties the windows to the menu entry, because X11 names them after the program. Checked on macOS, on Windows and, with GTK's own lookup, in a Linux container.
 - On Windows the window's own buttons lie over the top right 138 points, so the title bar ends before them.
-- On Windows the overlay and pins are panels that come to the front (`PanelFocus.Activating`). The toolkit's usual panel never gets the keyboard there, not even after a click, so Escape did nothing until the user noticed. Kliq also asks for the front before it shows the overlay, because Windows refuses that to a program the user hasn't just touched. The self-check now asks each system whether the overlay has the keyboard. **To do:** that step has not run yet on any of the three.
+- On Windows the overlay and pins are panels that come to the front (`PanelFocus.Activating`). The toolkit's usual panel never gets the keyboard there, not even after a click, so Escape did nothing until the user noticed. Kliq also asks for the front before it shows the overlay, because Windows refuses that to a program the user hasn't just touched. The self-check now asks each system whether the overlay has the keyboard. That step has passed on Windows, X11 and Hyprland. **To do:** run it on macOS.
 
 **Trimming**
 - Nothing cut off may be in the new file, not even behind an edit list. So on macOS the pictures from the start to the first key frame are encoded again and the rest copied, and the sound is always encoded again from exactly its samples. Windows and Linux encode everything again. On Linux Kliq reads the index of the MP4 itself and hands GStreamer's commands only the pieces they need; the part is encoded at constant quality, which makes it about 1.6 times larger than the same stretch of the recording. An edge within 20 ms of a picture there takes the nearest one.
@@ -178,6 +178,9 @@ Decisions:
 - Kliq is in the Dock only while an editor or Settings is open; otherwise it lives in the menu bar.
 - Starting Kliq while it runs opens Settings in the running one.
 - On Linux every Kliq window is an X11 window, through XWayland on Wayland, because Wayland can't place a window. That settles the earlier open question: Wayland is included, with the limits in README.md.
+- The Screenshot portal packs each picture into a PNG file, which took 0.8 s for one 1920 × 1080 screen. So once the user has allowed Kliq there, `native/linux/wlr_linux.c` reads the screen from the compositor itself. Kliq looks up that permission before every capture, so taking it back stops both ways. Where the protocol is missing, a display is turned, displays differ in scale or its colors have more than 8 bits, the portal does it.
+- Hyprland needed four things, all in `native/linux/system_linux.c`: the overlay says it is a dialog, or it would be tiled and move the user's windows; Kliq takes the keyboard itself once the overlay is there, because Hyprland hands it over too early and Escape went nowhere in 5 of 6 tries; bars and cards become dialogs a quarter of a second after they appear, because Hyprland sends clicks on notifications to another window; and Settings says that the desktop gives out the keys.
+- PipeWire's clock for a sound stands still about 63 ms before its end, which once held up playing for 49 s. Kliq stops asking once everything is written and goes on by the computer's clock.
 - On X11 without a compositor nothing can be see-through, so the outline around a recorded or scrolling area is left out there.
 - The clipboard on Linux holds a copied picture only while Kliq runs, unless the desktop has a clipboard manager.
 
@@ -238,7 +241,9 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | Hiding | The same page as on macOS: all six details covered, no ink left, 0.53 s. Of 1,400 made-up secrets in generated pictures about 99% found, 76% with the settings for ordinary text |
 | Trimming | 40 random parts begin and end at the nearest picture, sound in step within 0.1 ms, and nothing else in the files. A picture while dragging in 33 ms at 1080p; 58 minutes of 720p in 105 s |
 
-It found four faults that compiling could not: the build script stopped on Blood's own compiler flags, killing Kliq cut the last seconds off a recording, the outline was a solid black box without a compositor, and a label in the recording bar wrapped with Linux's font. All are fixed.
+**Omarchy 4.6.3** in a virtual machine (1920 × 1080, 8 cores, Hyprland 0.57, PipeWire 1.6, GStreamer 1.28, no graphics card): overlay up in 105 to 135 ms in the middle, slowest 160 to 205 ms, against 810 ms through the portal alone; copied colors exact, except where the virtual machine draws its pointer into the screen; Escape 7 of 7 times with another app in front; a part of 2,000 ms saved as 2,000 ms.
+
+The container found four faults that compiling could not: the build script stopped on Blood's own compiler flags, killing Kliq cut the last seconds off a recording, the outline was a solid black box without a compositor, and a label in the recording bar wrapped with Linux's font. All are fixed.
 
 ## Milestones
 
@@ -250,7 +255,7 @@ It found four faults that compiling could not: the build script stopped on Blood
 | 3 | Designer tools | Done |
 | 4 | Scrolling capture | Done. Sticky headers are tested with generated images only; long repeated content is not tested, and Facebook itself only by the user |
 | 5 | Windows | Runs on one PC; the row at the top says what was not tried |
-| 6 | Linux | Runs under X11 in a container. A real desktop, Wayland and x86-64 are not run |
+| 6 | Linux | Runs under X11 and on Omarchy in a virtual machine; the row at the top says what was not tried |
 | 7 | Release | DMG for this Mac only; the rest below |
 
 ### 7. Release
