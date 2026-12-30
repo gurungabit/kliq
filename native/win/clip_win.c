@@ -1,17 +1,22 @@
-// Reads finished recordings and saves parts of them, with Media Foundation.
+// Reads finished recordings, plays them and saves parts of them, with Media Foundation and WASAPI.
 //
-// Every open recording has one worker thread that does everything: pictures for the window, the MP4
-// and the GIF. While it saves it still answers questions for pictures, one between two frames.
+// Every open recording has one worker thread for pictures the window asks for, the MP4 and the GIF.
+// While it saves it still answers questions for pictures, one between two frames. Playing has a
+// thread of its own.
 //
 // The first half has no Windows in it and checks itself anywhere:
 //   cc -std=c23 -Wall -Wextra -fsanitize=address,undefined -DKLIQ_CLIP_TEST native/win/clip_win.c -o /tmp/clip && /tmp/clip
 #ifndef KLIQ_CLIP_TEST
 #include "kliq_win.h"
+#include "encode_win.h"
 #include "gif.h"
+#include <audioclient.h>
 #include <mfapi.h>
 #include <mferror.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <mmdeviceapi.h>
+#include <mmreg.h>
 #include <wchar.h>
 #endif
 #include <stdbool.h>
@@ -193,6 +198,8 @@ typedef enum Form { AS_STORED, AS_RGB, AS_NV12 } Form;
 typedef struct Film {
     Clip *clip;
     bool saving;  // a cancelled save stops it
+    LONG turn;    // when it plays, which time that is; the end of that time stops it
+    bool blind;   // only the sound is read
     Form form;
     bool sound;
     int64_t lead;  // how much earlier to begin
@@ -209,12 +216,14 @@ typedef struct Ask { uint32_t slot, max_w, max_h; uint64_t ms; } Ask;
 typedef struct Ready {
     struct Ready *next;
     KliqClipPicture is;
+    bool played;
     uint8_t rgba[];
 } Ready;
 
 struct Clip {
     wchar_t *path;
     volatile LONG gone, cancel, progress;
+    volatile LONG playing;  // which time it is playing, counted over all recordings; 0 when it isn't
     Film view;  // only the worker uses it
     // The rest belongs to g_mu.
     CONDITION_VARIABLE work;
@@ -224,6 +233,7 @@ struct Clip {
     int asked;
     Ready *first, *last;
     int ready;
+    int players;  // threads, also those that are about to end
     bool saving, begun;
     KliqClipSave what;
     wchar_t *to;
@@ -239,7 +249,9 @@ static bool is_set(volatile LONG *flag) { return InterlockedCompareExchange(flag
 
 // Reading
 
-static bool film_stopped(const Film *f) { return is_set(&f->clip->gone) || (f->saving && is_set(&f->clip->cancel)); }
+static bool film_stopped(const Film *f) {
+    return is_set(&f->clip->gone) || (f->saving && is_set(&f->clip->cancel)) || (f->turn && InterlockedCompareExchange(&f->clip->playing, 0, 0) != f->turn);
+}
 
 static void picture_drop(Picture *p) {
     if (p->sample) IMFSample_Release(p->sample);
@@ -348,14 +360,14 @@ static HRESULT film_try(Film *f, const GUID *processing) {
     if (SUCCEEDED(hr)) hr = MFCreateSourceReaderFromURL(f->clip->path, a, &f->reader);
     if (a) IMFAttributes_Release(a);
     if (SUCCEEDED(hr)) hr = IMFSourceReader_SetStreamSelection(f->reader, (DWORD)MF_SOURCE_READER_ALL_STREAMS, FALSE);
-    if (SUCCEEDED(hr)) hr = IMFSourceReader_SetStreamSelection(f->reader, VIDEO, TRUE);
+    if (SUCCEEDED(hr) && !f->blind) hr = IMFSourceReader_SetStreamSelection(f->reader, VIDEO, TRUE);
     if (SUCCEEDED(hr) && f->sound) hr = IMFSourceReader_SetStreamSelection(f->reader, AUDIO, TRUE);
     if (SUCCEEDED(hr) && f->form != AS_STORED) {
         HRESULT asked = f->form == AS_RGB ? ask_pictures(f, true) : E_FAIL;
         hr = SUCCEEDED(asked) ? asked : ask_pictures(f, false);
     }
     if (SUCCEEDED(hr) && f->sound) hr = ask_sound(f);
-    if (SUCCEEDED(hr)) hr = read_shape(f);
+    if (SUCCEEDED(hr) && !f->blind) hr = read_shape(f);
     if (FAILED(hr)) film_close(f);
     return hr;
 }
@@ -543,6 +555,7 @@ static Ready *draw(Clip *c, const Ask *a) {
         r = malloc(sizeof *r + (size_t)w * (size_t)h * 4);
         if (r) {
             r->next = NULL;
+            r->played = false;
             r->is = (KliqClipPicture){ .ms = a->ms, .slot = a->slot, .w = (uint32_t)w, .h = (uint32_t)h };
             hr = picture_rgba(&f->now, w, h, r->rgba);
         }
@@ -553,6 +566,14 @@ static Ready *draw(Clip *c, const Ask *a) {
         r = NULL;
     }
     return r;
+}
+
+// The caller holds the lock.
+static void append(Clip *c, Ready *r) {
+    if (c->last) c->last->next = r;
+    else c->first = r;
+    c->last = r;
+    c->ready++;
 }
 
 // Answers one question, the one for the large picture first. False when there is none.
@@ -572,11 +593,9 @@ static bool serve(Clip *c) {
     Ready *r = draw(c, &a);
     if (!r) return true;
     AcquireSRWLockExclusive(&g_mu);
-    if (c == g_clip) {
-        if (c->last) c->last->next = r;
-        else c->first = r;
-        c->last = r;
-        c->ready++;
+    // One that was wanted before playing began would show the wrong moment now.
+    if (c == g_clip && !(a.slot == 0 && c->playing)) {
+        append(c, r);
         kliq_win_push(KLIQ_EVENT_CLIP, KLIQ_CLIP_PICTURE, kliq_now_ns());
         r = NULL;
     }
@@ -639,7 +658,7 @@ static HRESULT add_video(Save *s) {
         hr = IMFMediaType_SetUINT32(out, &MF_MT_AVG_BITRATE, bits);
     }
     if (SUCCEEDED(hr)) hr = IMFSinkWriter_AddStream(s->writer, out, &s->video);
-    if (SUCCEEDED(hr)) hr = IMFSinkWriter_SetInputMediaType(s->writer, s->video, in, NULL);
+    if (SUCCEEDED(hr)) hr = kliq_win_video_input(s->writer, s->video, in);
     if (out) IMFMediaType_Release(out);
     if (in) IMFMediaType_Release(in);
     if (now) IMFMediaType_Release(now);
@@ -987,6 +1006,258 @@ static void save(Clip *c, const KliqClipSave *what, const wchar_t *to) {
     ReleaseSRWLockExclusive(&g_mu);
 }
 
+// Playing
+
+static const CLSID ENUMERATOR = { 0xBCDE0395, 0xE52F, 0x467C, { 0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E } };
+static const IID IID_ENUMERATOR = { 0xA95664D2, 0x9614, 0x4F35, { 0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6 } };
+static const IID IID_CLIENT = { 0x1CB9AD4C, 0xDBFA, 0x4C32, { 0xB1, 0x78, 0xC2, 0xF5, 0x68, 0xA7, 0x03, 0xB2 } };
+static const IID IID_RENDER = { 0xF294ACFC, 0x3146, 0x4483, { 0xA7, 0xBF, 0xAD, 0xDC, 0xA7, 0xC2, 0x60, 0xE2 } };
+static const IID IID_CLOCK = { 0xCD63314F, 0x3FBA, 0x4A1B, { 0x81, 0x2C, 0xEF, 0x96, 0x35, 0x87, 0x28, 0xE7 } };
+
+typedef struct Play {
+    Clip *clip;
+    LONG turn;
+    uint64_t from, to;
+    uint32_t max_w, max_h;
+} Play;
+
+// The sound of the part on its way to the speakers.
+typedef struct Voice {
+    Film film;
+    IAudioClient *client;
+    IAudioRenderClient *out;
+    IAudioClock *clock;
+    UINT64 pace;  // what the clock counts in a second
+    UINT32 room;
+    Part part;
+    int64_t written;
+    UINT32 rate, channels;
+    IMFMediaBuffer *buf;  // locked while it is there
+    const BYTE *pcm;      // the next of `left` frames in it, which come after `silence`
+    int64_t silence, left;
+    bool ended;
+} Voice;
+
+static int64_t host_time(void) { return (int64_t)(kliq_now_ns() / 100); }
+
+static void voice_drop(Voice *v) {
+    if (!v->buf) return;
+    IMFMediaBuffer_Unlock(v->buf);
+    IMFMediaBuffer_Release(v->buf);
+    v->buf = NULL;
+}
+
+static void voice_close(Voice *v) {
+    if (v->client) IAudioClient_Stop(v->client);
+    voice_drop(v);
+    if (v->clock) IAudioClock_Release(v->clock);
+    if (v->out) IAudioRenderClient_Release(v->out);
+    if (v->client) IAudioClient_Release(v->client);
+    film_close(&v->film);
+    *v = (Voice){ 0 };
+}
+
+static HRESULT voice_device(Voice *v) {
+    IMMDeviceEnumerator *all = NULL;
+    IMMDevice *device = NULL;
+    HRESULT hr = CoCreateInstance(&ENUMERATOR, NULL, CLSCTX_ALL, &IID_ENUMERATOR, (void **)&all);
+    if (SUCCEEDED(hr)) hr = IMMDeviceEnumerator_GetDefaultAudioEndpoint(all, eRender, eMultimedia, &device);
+    if (SUCCEEDED(hr)) hr = IMMDevice_Activate(device, &IID_CLIENT, CLSCTX_ALL, NULL, (void **)&v->client);
+    WORD frame = (WORD)(v->channels * 2);
+    WAVEFORMATEX f = { .wFormatTag = WAVE_FORMAT_PCM, .nChannels = (WORD)v->channels, .nSamplesPerSec = v->rate, .nAvgBytesPerSec = v->rate * frame, .nBlockAlign = frame, .wBitsPerSample = 16 };
+    // Windows changes the sound to what the speakers take.
+    if (SUCCEEDED(hr)) hr = IAudioClient_Initialize(v->client, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, SECOND / 4, 0, &f, NULL);
+    if (SUCCEEDED(hr)) hr = IAudioClient_GetBufferSize(v->client, &v->room);
+    if (SUCCEEDED(hr)) hr = IAudioClient_GetService(v->client, &IID_RENDER, (void **)&v->out);
+    if (SUCCEEDED(hr)) hr = IAudioClient_GetService(v->client, &IID_CLOCK, (void **)&v->clock);
+    if (SUCCEEDED(hr)) hr = IAudioClock_GetFrequency(v->clock, &v->pace);
+    if (SUCCEEDED(hr) && v->pace == 0) hr = E_FAIL;
+    if (device) IMMDevice_Release(device);
+    if (all) IMMDeviceEnumerator_Release(all);
+    return hr;
+}
+
+static HRESULT voice_next(Voice *v) {
+    voice_drop(v);
+    IMFSample *sample = NULL;
+    int64_t t = 0;
+    HRESULT hr = read_next(&v->film, AUDIO, &t, &sample);
+    if (hr == E_ABORT) return hr;
+    // Where the sound ends or is damaged, it is silent.
+    v->ended = hr != S_OK || v->film.rate != v->rate || v->film.channels != v->channels || frame_at(t, v->rate) >= v->part.end;
+    if (hr == S_OK && !v->ended) hr = IMFSample_ConvertToContiguousBuffer(sample, &v->buf);
+    if (sample) IMFSample_Release(sample);
+    if (v->ended) return S_OK;
+    BYTE *data = NULL;
+    DWORD bytes = 0;
+    if (SUCCEEDED(hr) && FAILED(hr = IMFMediaBuffer_Lock(v->buf, &data, NULL, &bytes))) { IMFMediaBuffer_Release(v->buf); v->buf = NULL; }
+    if (FAILED(hr)) return hr;
+    int64_t frame = v->channels * 2;
+    Cut cut = sound_cut(frame_at(t, v->rate), bytes / frame, v->part, v->written, v->rate);
+    v->silence = cut.silence;
+    v->left = cut.frames;
+    v->pcm = data + cut.skip * frame;
+    return S_OK;
+}
+
+// Keeps the speakers' buffer full, up to the end of the part.
+static HRESULT voice_fill(Voice *v) {
+    UINT32 waiting = 0;
+    HRESULT hr = IAudioClient_GetCurrentPadding(v->client, &waiting);
+    int64_t room = (int64_t)v->room - waiting, frame = v->channels * 2;
+    while (SUCCEEDED(hr) && room > 0 && v->written < v->part.end) {
+        if (v->silence == 0 && v->left == 0) {
+            if (v->ended) v->silence = v->part.end - v->written;
+            else { hr = voice_next(v); continue; }
+        }
+        bool quiet = v->silence > 0;
+        int64_t n = least(room, quiet ? v->silence : v->left);
+        BYTE *to = NULL;
+        hr = IAudioRenderClient_GetBuffer(v->out, (UINT32)n, &to);
+        if (FAILED(hr)) break;
+        if (!quiet) memcpy(to, v->pcm, (size_t)(n * frame));
+        hr = IAudioRenderClient_ReleaseBuffer(v->out, (UINT32)n, quiet ? AUDCLNT_BUFFERFLAGS_SILENT : 0);
+        if (quiet) v->silence -= n;
+        else { v->left -= n; v->pcm += n * frame; }
+        v->written += n;
+        room -= n;
+    }
+    return hr;
+}
+
+static HRESULT voice_open(Voice *v, const Play *p) {
+    v->film = (Film){ .clip = p->clip, .turn = p->turn, .form = AS_STORED, .sound = true, .blind = true };
+    HRESULT hr = film_open(&v->film);
+    PROPVARIANT place;
+    memset(&place, 0, sizeof place);
+    place.vt = VT_I8;
+    place.hVal.QuadPart = most((int64_t)p->from * MS - LEAD, 0);
+    if (SUCCEEDED(hr) && place.hVal.QuadPart > 0) hr = IMFSourceReader_SetCurrentPosition(v->film.reader, &IN_100_NS, &place);
+    v->rate = v->film.rate;
+    v->channels = v->film.channels;
+    if (SUCCEEDED(hr)) hr = voice_device(v);
+    if (SUCCEEDED(hr)) {
+        v->part = sound_part(p->from, p->to, v->rate);
+        v->written = v->part.first;
+        hr = voice_fill(v);
+    }
+    if (SUCCEEDED(hr)) hr = IAudioClient_Start(v->client);
+    return hr;
+}
+
+// How much of the part has been heard.
+static HRESULT voice_heard(const Voice *v, int64_t *t) {
+    UINT64 at = 0;
+    HRESULT hr = IAudioClock_GetPosition(v->clock, &at, NULL);
+    *t = (int64_t)(at / v->pace * SECOND + at % v->pace * SECOND / v->pace);
+    return hr;
+}
+
+// Takes back a picture of playing that nobody has looked at. The caller holds the lock.
+static bool take_back(Clip *c) {
+    Ready *before = NULL;
+    for (Ready *r = c->first; r; before = r, r = r->next) {
+        if (!r->played) continue;
+        if (before) before->next = r->next;
+        else c->first = r->next;
+        if (c->last == r) c->last = before;
+        c->ready--;
+        free(r);
+        return true;
+    }
+    return false;
+}
+
+// Puts a copy of the picture out, with the moment it shows.
+static void hand(const Play *p, const uint8_t *rgba, int w, int h, uint64_t ms) {
+    size_t bytes = (size_t)w * (size_t)h * 4;
+    Ready *r = malloc(sizeof *r + bytes);
+    if (!r) return;
+    r->next = NULL;
+    r->played = true;
+    r->is = (KliqClipPicture){ .ms = ms, .w = (uint32_t)w, .h = (uint32_t)h };
+    memcpy(r->rgba, rgba, bytes);
+    Clip *c = p->clip;
+    AcquireSRWLockExclusive(&g_mu);
+    if (c == g_clip && c->playing == p->turn) {
+        // The event of the one it replaces is still waiting.
+        bool told = take_back(c);
+        append(c, r);
+        if (!told) kliq_win_push(KLIQ_EVENT_CLIP, KLIQ_CLIP_PICTURE, kliq_now_ns());
+        r = NULL;
+    }
+    ReleaseSRWLockExclusive(&g_mu);
+    free(r);
+}
+
+// The sound keeps the time, and the computer's clock does when there is none or it stops, as when
+// the headphones are unplugged.
+static void play(const Play *p, Film *f, Voice *v, HANDLE timer) {
+    int64_t length = (int64_t)(p->to - p->from) * MS;
+    HRESULT hr = film_open(f);
+    if (SUCCEEDED(hr)) hr = film_at(f, p->from);
+    if (FAILED(hr)) return;
+    int w, h;
+    fit(f->now.shape.seen.w, f->now.shape.seen.h, p->max_w, p->max_h, &w, &h);
+    uint8_t *rgba = malloc((size_t)w * (size_t)h * 4);
+    if (!rgba) return;
+    bool loud = p->clip->info.sound != 0 && SUCCEEDED(voice_open(v, p));
+    int64_t begun = host_time(), base = 0, heard = 0, moved = begun, handed = 0, shown = -1;
+    while (!film_stopped(f)) {
+        int64_t host = host_time(), at = base + host - begun;
+        if (loud) {
+            hr = voice_heard(v, &at);
+            if (at != heard) { heard = at; moved = host; }
+            if (SUCCEEDED(hr)) hr = voice_fill(v);
+            if (FAILED(hr) || host - moved > SECOND / 2) {
+                loud = false;
+                at = base = heard;
+                begun = host;
+            }
+        }
+        // The last frames are a little less than the part, whose ends are whole milliseconds.
+        if (at >= length - 2 * MS) break;
+        uint64_t ms = p->from + (uint64_t)(at / MS);
+        if (FAILED(film_at(f, ms))) break;
+        bool fresh = f->now.t != shown;
+        // A still screen may be one picture a second. It goes out again to move the line.
+        if (fresh || host - handed >= SECOND / 30) {
+            if (fresh && FAILED(picture_rgba(&f->now, w, h, rgba))) break;
+            shown = f->now.t;
+            handed = host;
+            hand(p, rgba, w, h, ms);
+        }
+        LARGE_INTEGER due = { .QuadPart = -4 * MS };
+        SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE);
+        WaitForSingleObject(timer, 20);
+    }
+    free(rgba);
+}
+
+static DWORD WINAPI play_thread(LPVOID ctx) {
+    Play p = *(Play *)ctx;
+    free(ctx);
+    Clip *c = p.clip;
+    bool com = SUCCEEDED(CoInitializeEx(NULL, COINIT_MULTITHREADED));
+    bool mf = SUCCEEDED(MFStartup(MF_VERSION, MFSTARTUP_LITE));
+    Film f = { .clip = c, .turn = p.turn, .form = AS_RGB };
+    Voice v = { 0 };
+    HANDLE timer = CreateWaitableTimerExW(NULL, NULL, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, 0, TIMER_ALL_ACCESS);
+    if (mf && timer) play(&p, &f, &v, timer);
+    voice_close(&v);
+    film_close(&f);
+    if (timer) CloseHandle(timer);
+    if (mf) MFShutdown();
+    if (com) CoUninitialize();
+    AcquireSRWLockExclusive(&g_mu);
+    if (c == g_clip && c->playing == p.turn) kliq_win_push(KLIQ_EVENT_CLIP, KLIQ_CLIP_PLAYED, kliq_now_ns());
+    c->players--;
+    WakeAllConditionVariable(&g_left);
+    ReleaseSRWLockExclusive(&g_mu);
+    return 0;
+}
+
 // The worker
 
 // Recordings that ended with a crash may not say how long they are; then every picture is counted.
@@ -1062,6 +1333,7 @@ static DWORD WINAPI clip_thread(LPVOID ctx) {
     if (com) CoUninitialize();
     // With the lock the UI thread is certainly done with it.
     AcquireSRWLockExclusive(&g_mu);
+    while (c->players > 0) SleepConditionVariableSRW(&g_left, &g_mu, INFINITE, 0);
     for (Ready *r = c->first, *next; r; r = next) { next = r->next; free(r); }
     free(c->path);
     free(c->to);
@@ -1074,7 +1346,15 @@ static DWORD WINAPI clip_thread(LPVOID ctx) {
 
 // Calls from the UI thread
 
-uint32_t kliq_clip_can(void) { return KLIQ_CAN_TRIM | KLIQ_CAN_GIF; }
+uint32_t kliq_clip_can(void) { return KLIQ_CAN_TRIM | KLIQ_CAN_GIF | KLIQ_CAN_PLAY; }
+
+// Takes waiting events about recordings away: those with this number, or all.
+static void forget(uint32_t id) {
+    KliqEvent others[64];
+    int n = 0;
+    while (n < 64 && kliq_next_event(&others[n])) if (others[n].kind != KLIQ_EVENT_CLIP || (id && others[n].id != id)) n++;
+    for (int i = 0; i < n; i++) kliq_win_push(others[i].kind, others[i].id, others[i].t_ns);
+}
 
 // Lets go of the open recording. Its worker ends by itself, and none of its events is left waiting.
 static void leave(void) {
@@ -1086,11 +1366,7 @@ static void leave(void) {
         WakeAllConditionVariable(&c->work);
     }
     ReleaseSRWLockExclusive(&g_mu);
-    if (!c) return;
-    KliqEvent others[64];
-    int n = 0;
-    while (n < 64 && kliq_next_event(&others[n])) if (others[n].kind != KLIQ_EVENT_CLIP) n++;
-    for (int i = 0; i < n; i++) kliq_win_push(others[i].kind, others[i].id, others[i].t_ns);
+    if (c) forget(0);
 }
 
 void kliq_clip_open(const uint8_t *path, size_t len) {
@@ -1171,9 +1447,40 @@ size_t kliq_clip_picture(uint8_t *out, size_t cap) {
     return bytes;
 }
 
-// Playing is not written for this system yet, and kliq_clip_can says so.
-uint32_t kliq_clip_play(uint64_t from_ms, uint64_t to_ms, uint32_t max_w, uint32_t max_h) { return 0; }
-void kliq_clip_pause(void) {}
+uint32_t kliq_clip_play(uint64_t from_ms, uint64_t to_ms, uint32_t max_w, uint32_t max_h) {
+    static LONG turns;
+    kliq_clip_pause();
+    Play *p = max_w > 0 && max_h > 0 ? calloc(1, sizeof *p) : NULL;
+    if (!p) return 0;
+    AcquireSRWLockExclusive(&g_mu);
+    Clip *c = g_clip;
+    bool ok = c && c->open && from_ms < to_ms && from_ms < c->info.ms;
+    if (ok) {
+        *p = (Play){ .clip = c, .turn = ++turns, .from = from_ms, .to = (uint64_t)least((int64_t)to_ms, (int64_t)c->info.ms), .max_w = max_w, .max_h = max_h };
+        HANDLE thread = CreateThread(NULL, 0, play_thread, p, CREATE_SUSPENDED, NULL);
+        ok = thread != NULL;
+        if (ok) {
+            c->players++;
+            InterlockedExchange(&c->playing, p->turn);
+            ResumeThread(thread);
+            CloseHandle(thread);
+        }
+    }
+    ReleaseSRWLockExclusive(&g_mu);
+    if (!ok) free(p);
+    return ok;
+}
+
+// The thread stops the sound as soon as it sees this, and ends.
+void kliq_clip_pause(void) {
+    AcquireSRWLockExclusive(&g_mu);
+    if (g_clip) {
+        InterlockedExchange(&g_clip->playing, 0);
+        take_back(g_clip);
+    }
+    ReleaseSRWLockExclusive(&g_mu);
+    forget(KLIQ_CLIP_PLAYED);
+}
 
 uint32_t kliq_clip_save(const KliqClipSave *what, const uint8_t *path, size_t len) {
     wchar_t *to = what && what->kind <= KLIQ_CLIP_GIF && len > 0 ? kliq_win_wide_path(path, len) : NULL;

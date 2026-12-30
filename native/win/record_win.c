@@ -4,6 +4,7 @@
 // The MP4 is written in fragments, each with its own index, so a recording survives when the
 // program dies. One thread does everything from the first frame to the finished file.
 #include "kliq_win.h"
+#include "encode_win.h"
 #include "mix.h"
 #include <audioclient.h>
 #include <mfapi.h>
@@ -280,7 +281,7 @@ static HRESULT add_video(Recorder *r) {
         hr = IMFMediaType_SetUINT32(out, &MF_MT_AVG_BITRATE, (UINT32)max(1500000.0, (double)r->w * r->h * 1.6));
     }
     if (SUCCEEDED(hr)) hr = IMFSinkWriter_AddStream(r->writer, out, &r->video);
-    if (SUCCEEDED(hr)) hr = IMFSinkWriter_SetInputMediaType(r->writer, r->video, in, NULL);
+    if (SUCCEEDED(hr)) hr = kliq_win_video_input(r->writer, r->video, in);
     if (out) IMFMediaType_Release(out);
     if (in) IMFMediaType_Release(in);
     return hr;

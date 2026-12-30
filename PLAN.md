@@ -7,7 +7,7 @@ A fast screenshot and screen recording app like Shottr, for macOS, Windows and L
 | Platform | State |
 |---|---|
 | macOS | All of version 1 is built. Checked on one Mac with one display; see [Measured](#measured) |
-| Windows | Runs on one Windows 11 Pro PC (build 26300, x86-64, one 3440 × 1440 display at 100%). The whole self-check passed there, with scrolling, recording, trimming and GIF, and so did all tests that are not for macOS only (113 in `core`, 85 in `app`, 24 in `native`). **Not tried there:** shortcuts, menus and dragging by hand, sound and the microphone, a scaled or second display, ARM64, Windows 10 |
+| Windows | Runs on one Windows 11 Pro PC (build 26300, x86-64, one 3440 × 1440 display at 100%). The whole self-check passed there, with scrolling, recording, playing, trimming and GIF, and so did all tests that are not for macOS only (113 in `core`, 85 in `app`, 24 in `native`). **Not tried there:** shortcuts, menus and dragging by hand, sound by ear, the microphone, a scaled or second display, ARM64, Windows 10 |
 | Linux | Runs in a Debian 13 container on ARM64: X11 on a virtual screen, drawn in software. The self-check, both test suites and recording by mouse and keyboard passed; see [Measured](#measured). The self-check there covers the preview card, the live preview, the timer, the microphone, pausing, hiding, trimming and GIFs too. Sidebar removal, sideways capture, Auto-scroll, the circle and the spotlight have not run there. **Not run** on a real Linux computer, on Wayland, or on x86-64, where it only compiles and links |
 
 Work is on the local branch `v1`; nothing is pushed or published. README.md has the build steps and the self-check for each platform.
@@ -144,7 +144,7 @@ Decisions:
 - Nothing cut off may be in the new file, not even behind an edit list. So on macOS the pictures from the start to the first key frame are encoded again and the rest copied, and the sound is always encoded again from exactly its samples. Windows and Linux encode everything again. On Linux Kliq reads the index of the MP4 itself and hands GStreamer's commands only the pieces they need; the part is encoded at constant quality, which makes it about 1.6 times larger than the same stretch of the recording. An edge within 20 ms of a picture there takes the nearest one.
 - Save never touches the original and never overwrites: `… trimmed.mp4`, then `… trimmed 2.mp4`; a GIF is `….gif`. An unfinished file is called `.Kliq ….mp4.part`, also for a GIF, so that the clean-up before a recording finds what a crash left; it runs only while nothing is being saved.
 - The shortest part is half a second. Save is dimmed until something is cut; a GIF can be made of the whole recording.
-- Play, the space bar or a click on the picture plays the part with its sound, from the white line, and stops at the part's end. On macOS `AVPlayer` keeps the time and Kliq draws its pictures. A still screen is recorded as one picture a second, so the same one is handed over again 30 times a second to keep the line moving. **To do:** Windows and Linux can't play yet, say so through `kliq_clip_can`, and show no button.
+- Play, the space bar or a click on the picture plays the part with its sound, from the white line, and stops at the part's end. On macOS `AVPlayer` keeps the time and Kliq draws its pictures. A still screen is recorded as one picture a second, so the same one is handed over again 30 times a second to keep the line moving. On Windows Kliq plays the sound itself, through WASAPI, and shows each picture when its sound is heard; without a sound track or a sound device the computer's clock keeps the time. **To do:** Linux can't play yet, says so through `kliq_clip_can`, and shows no button.
 - Clicking the film strip shows a moment. Dragging inside the part moves it as a whole, because the user expected that; its white line can be dragged by itself.
 - GIFs: 15 pictures a second and 960 pixels at most, without options. `native/gif.c` writes only what changed, compares with what the viewer has on screen so that nothing smears, and keeps flat colours exact. Times are whole hundredths of a second, so 15 becomes 14.3. No size is promised, because it depends on how much moves; parts of 30 seconds or more get a hint.
 - Clicks on Cancel in the first half second count for nothing: the second half of a double click on Save would land there.
@@ -162,7 +162,8 @@ Decisions:
 - Kliq's bar, frame and reminder stay out of the video. Since macOS 26 Control Center draws every app's menu bar icon, so Kliq finds that one window by its place and leaves it out by itself.
 - The reminder comes after 10 minutes and then every half hour, and stays until it is answered. It never stops a recording by itself: losing the end of a talk is worse than a long file.
 - There is no button to throw a recording away while it runs, because one wrong click could cost hours.
-- On macOS the video has a constant quality, 0.7, instead of a fixed bitrate, because fast scrolling text was visibly smudged. On made-up text scrolling fast, likeness to the original (SSIM) rose from 0.989 to 0.9994 at 13.6 Mbit/s while it moves; slow scrolling takes about as much space as before. A limit on the bitrate made it worse, so there is none. **To do:** Windows and Linux still record at a fixed bitrate.
+- On macOS the video has a constant quality, 0.7, instead of a fixed bitrate, because fast scrolling text was visibly smudged. On made-up text scrolling fast, likeness to the original (SSIM) rose from 0.989 to 0.9994 at 13.6 Mbit/s while it moves; slow scrolling takes about as much space as before. A limit on the bitrate made it worse, so there is none.
+- Windows asks for constant quality too, 80 of 100, for recordings and trimmed parts, in `native/win/encode_win.h`; an encoder that doesn't know it gets the old bitrate. On fast text the likeness rose from 0.927 to 0.993 with NVIDIA's encoder, at 6.8 instead of 2.3 Mbit/s, and from 0.754 to 0.992 with Windows' own, at 52 instead of 17; slow scrolling grew by a tenth to a fifth. 90 gained almost nothing. Exactly 70 made NVIDIA's files four times as large and no better. Naming a QP instead made Windows switch to its own encoder without a word. **To do:** Linux still records at a fixed bitrate.
 - A still screen gets one frame a second. Sound follows its own time stamps, so it can't drift.
 - The computer's sound and the microphone are off at first, and both end up in one track, because many players play only the first one. `native/mix.c` adds them up on macOS and Windows by the time each packet was heard, so a missing or late device leaves silence and holds nothing up. A device whose clock runs differently is brought back by making its packets up to 0.4% longer or shorter. On Linux GStreamer's mixer does this.
 - The microphone's switch shows what will happen: it stays off until the system allows it. On macOS it has a capture session of its own and follows the system's choice of microphone, so unplugging a headset doesn't end the recording.
@@ -207,7 +208,7 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | GIF | 10 s of a mostly still editor 0.6 MB, of full-screen video 20 MB: smaller than every ffmpeg setting tried, at about the same quality. 60 s of video take 14 s |
 | Auto-scroll | On a real page in Chrome on which one line goes sideways: found by itself and followed to its end, 1,800 to 3,568 columns. On a long page with a fixed header and sidebar: to the end, 8,262 rows |
 | Playing a part of 2 seconds | In step with the clock to 3 ms, every picture the right one; in a still stretch the line moves at least every 51 ms. In the app it took 2.2 s from the click to the end. Playing sound has not been listened to |
-| Tests | 244 pass (113 in `core`, 106 in `app`, 25 in `native`), and the programs in `tests/` for the mixer, the GIF writer, trimming and reading words; `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
+| Tests | 244 pass (113 in `core`, 106 in `app`, 25 in `native`), and the programs in `tests/` for the mixer, the GIF writer, trimming, playing and reading words; `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
 | Disk image | 2.3 MB |
 
 - One later run opened its first overlay in 119 ms, with a video playing and right after a new build; the middle was 47 ms.
@@ -216,7 +217,7 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 - One early run took 186 ms with a macOS dialog open, before Kliq prepared the capture system at start.
 - The color difference comes from the display: a wide-gamut screen holds sRGB colors rounded to 8 bits in its own color space, and converting back can't undo that. On an sRGB display there should be none.
 
-**Windows 11** (24 threads, RTX 3070, 3440 × 1440): overlay up in 70 to 83 ms in the middle, 102 to 173 ms the first time; captured colours exact; hiding six details 0.15 s; a part of 2,000 ms saved as 2,005 ms.
+**Windows 11** (24 threads, RTX 3070, 3440 × 1440): overlay up in 70 to 83 ms in the middle, 102 to 173 ms the first time; captured colours exact; hiding six details 0.15 s; a part of 2,000 ms saved as 2,005 ms. Playing, on recordings made by `tests/clip_win_test.c`: every picture the right one and within 13 ms of its time up to 3440 × 1440, first picture after 0.05 to 0.24 s, and the sound on its way to the speakers 4 to 13 ms after its picture. The test passes with AddressSanitizer too. Text scrolling at 1,100 pixels a second is easy to read in a recording made by the app.
 
 **Linux, in the container** (1600 × 1000, Openbox, GStreamer 1.26, no graphics card):
 
@@ -239,12 +240,12 @@ It found four faults that compiling could not: the build script stopped on Blood
 
 | | Milestone | State |
 |---|---|---|
-| 0 | Prove the risky parts | macOS done, except Escape and the time from a real key press, which need a person. Windows not run |
+| 0 | Prove the risky parts | macOS done, except Escape and the time from a real key press, which need a person. Windows done by the self-check |
 | 1 | Everyday capture on macOS | Done |
 | 2 | Editor | Done |
 | 3 | Designer tools | Done |
 | 4 | Scrolling capture | Done. Sticky headers are tested with generated images only; long repeated content is not tested, and Facebook itself only by the user |
-| 5 | Windows | Written, not run |
+| 5 | Windows | Runs on one PC; the row at the top says what was not tried |
 | 6 | Linux | Runs under X11 in a container. A real desktop, Wayland and x86-64 are not run |
 | 7 | Release | DMG for this Mac only; the rest below |
 
@@ -264,13 +265,13 @@ The costs seen so far:
 - The toolkit has gaps to work around: no crosshair pointer, 16 windows, and windows that need an explicit redraw after background work.
 - Few people know Blood, and it changes between releases, so the version stays pinned.
 
-Decide again after the first run on Windows. Linux needed only small fixes. Blood calls its Windows support experimental, and that is the largest unknown left.
+Both other systems needed only small fixes on their first run, so Blood stays.
 
 ## Risks
 
 | Risk | What we do |
 |---|---|
-| Blood is pre-alpha and its Windows support is experimental | Switchblade ships on all three platforms, which is encouraging. macOS and Linux work; Windows still has to be run. The compiler is pinned, and OS code sits behind a plain C interface we could reuse from another language |
+| Blood is pre-alpha and its Windows support is experimental | Switchblade ships on all three platforms, which is encouraging. All three work here too. The compiler is pinned, and OS code sits behind a plain C interface we could reuse from another language |
 | macOS ties screen recording permission to the app's signature | Solved for development: a local "Kliq Local Dev" certificate keeps the permission across rebuilds. The Developer ID release will ask once more |
 | Images are limited to 16,384 pixels per side in Blood's renderer | Split tall scrolling captures into tiles for display and export |
 | A canvas draws at most 256 strokes | Done: freehand lines are curves spread over several canvases |
