@@ -192,11 +192,11 @@ pub fn start_updates(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kli
 priv fn report_install(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, std.sys.Fs } {
     let tried = s.updates.note.installing.clone()
     if tried.is_empty() { return }
-    if tried == kliq_core.VERSION {
+    if s.updates.note.arrived(kliq_core.VERSION) {
         s.updates.note = kliq_core.UpdateNote {}
         write_note(s)
         let _ = (try std.sys.Fs.remove_tree(update_folder())).ok()
-        tell(mut s, "Kliq was updated to ${tried}")
+        tell(mut s, "Kliq was updated to ${kliq_core.VERSION}")
     } else if !s.updates.note.told {
         // It stays in the note, so that it isn't tried again by itself.
         s.updates.note.told = true

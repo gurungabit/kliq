@@ -7,7 +7,7 @@ A fast screenshot and screen recording app like Shottr, for macOS, Windows and L
 | Platform | State |
 |---|---|
 | macOS | All of version 1 is built. Checked on one Mac with one display; see [Measured](#measured) |
-| Windows | Runs on one Windows 11 Pro PC (build 26300, x86-64, one 3440 × 1440 display at 100%). The whole self-check passed there, with scrolling, recording, playing, trimming and GIF, and so did all tests that are not for macOS only (119 in `core`, 93 in `app`, 29 in `native`). **Not tried there:** shortcuts, menus and dragging by hand, sound by ear, the microphone, a scaled or second display, ARM64, Windows 10 |
+| Windows | Runs on one Windows 11 Pro PC (build 26300, x86-64, one 3440 × 1440 display at 100%). The whole self-check passed there, with scrolling, recording, playing, trimming and GIF, and so did all tests that are not for macOS only (120 in `core`, 94 in `app`, 29 in `native`). **Not tried there:** shortcuts, menus and dragging by hand, sound by ear, the microphone, a scaled or second display, ARM64, Windows 10 |
 | Linux | The self-check, the test suites and recording by mouse passed on Omarchy 4.6.3 (Hyprland, Wayland, x86-64) in a virtual machine, and under X11 there and in a Debian 13 container on ARM64; all drawn in software. See [Measured](#measured). Sidebar removal, sideways capture, Auto-scroll, the circle and the spotlight have not run there. **Not run** on a real Linux computer or graphics card, with two displays, with a scaled display, or on GNOME, KDE or Sway; `vah264enc` neither. Playing was checked by recording it, not by ear |
 
 Work is on `main`; a new number in `VERSION` makes a release. docs/BUILDING.md has the build steps and the self-check for each platform.

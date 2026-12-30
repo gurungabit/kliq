@@ -233,3 +233,20 @@ test "the card stays away from captures and recordings, and shows a few short li
     let lines = card_lines(["One", "Two words that go on and on, and on, and on, much further than the card is wide", "Three", "Four", "Five"])
     assert lines.len() == 4 && lines[0] == "•  One" && lines[1].ends_with("…") && lines[1].len() < 70 && lines[3] == "and 2 more"
 }
+
+test "the start after an install says how it went, once" {
+    provide { ui.WindowHost, std.sys.MemFs, std.sys.Env.Empty, QuietDesktop, OneDisplay } {
+        let _ = started(.Notify)
+        put_text("/config/updates.json", kliq_core.UpdateNote { installing: kliq_core.VERSION }.to_json())
+        let s = sample_app()
+        start_updates(mut s)
+        assert s.notice is .Some(n) && n.text == "Kliq was updated to ${kliq_core.VERSION}" && !there("/config/Updates") && s.updates.next_ns > 0
+        put_text("/config/updates.json", kliq_core.UpdateNote { installing: NEXT }.to_json())
+        let old = sample_app()
+        start_updates(mut old)
+        assert old.notice is .Some(n) && n.text == "Kliq 9.0.0 could not be installed"
+        let again = sample_app()
+        start_updates(mut again)
+        assert again.notice is .None && again.updates.note.installing == NEXT
+    }
+}

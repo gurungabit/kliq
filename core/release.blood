@@ -220,6 +220,13 @@ pub fn UpdateNote.from_json(text: str) -> UpdateNote {
     }
 }
 
+/// Whether `running` is the version an install was started for, or a later one put in by hand.
+pub fn UpdateNote.arrived(n: UpdateNote, running: str) -> bool {
+    let .Some(now) = Version.parse(running) else { return false }
+    let .Some(then) = Version.parse(n.installing) else { return false }
+    !then.is_after(now)
+}
+
 /// How long “Later” is.
 pub const LATER_MS: u64 = 86_400_000
 

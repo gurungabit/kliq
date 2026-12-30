@@ -77,3 +77,8 @@ test "what has to outlast a restart does" {
     assert UpdateNote.from_json(n.to_json()) == n
     assert UpdateNote.from_json("nonsense") == UpdateNote {}
 }
+
+test "an install counts once its version runs, or a later one" {
+    let n = UpdateNote { installing: "0.2.0" }
+    assert n.arrived("0.2.0") && n.arrived("0.10.0") && !n.arrived("0.1.9") && !UpdateNote {}.arrived("0.2.0")
+}
