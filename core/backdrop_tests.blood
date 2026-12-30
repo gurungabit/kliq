@@ -1,0 +1,118 @@
+namespace kliq_core
+
+test "a picture on a background is larger by its margin, and its own pixels stay exact" {
+    let card = test_card(300, 200)
+    for fill in 0..FILLS.len() {
+        let b = Backdrop { fill: fill.to_u32() }
+        let out = b.under(card)
+        let m = b.margin(300, 200)
+        assert m > 0 && out.w == 300 + m * 2 && out.h == 200 + m * 2
+        // Everything but the squares that hold the round corners.
+        let side = std.f32.ceil(b.radius(300, 200)).to_u64()
+        assert side > 0
+        assert out.crop(PxRect { x: m, y: m + side, w: 300, h: 200 - side * 2 }) == card.crop(PxRect { x: 0, y: side, w: 300, h: 200 - side * 2 })
+        assert out.crop(PxRect { x: m + side, y: m, w: 300 - side * 2, h: 200 }) == card.crop(PxRect { x: side, y: 0, w: 300 - side * 2, h: 200 })
+        for i in 0..out.w * out.h { if out.rgba[i * PX + 3] != 255 { assert false } }
+    }
+}
+
+test "corners are cut to the background, and square ones keep every pixel" {
+    let card = Raster.filled(400, 400, 0xff0000ff)
+    let plain = Backdrop { fill: 9, room: 50, round: 100, shadow: 0 }
+    let out = plain.under(card)
+    let m = plain.margin(400, 400)
+    assert m == 40 && plain.radius(400, 400) == 16.0
+    let far = m + 399
+    for (x, y) in [(m, m), (far, m), (m, far), (far, far)] { assert out.at(x, y) == 0xf2f2f5ff }
+    // The middle of the arc lies between both colours.
+    let edge = out.at(m + 4, m + 4)
+    assert edge != 0xf2f2f5ff && edge != 0xff0000ff && out.at(m + 7, m + 7) == 0xff0000ff && out.at(m + 16, m) == 0xff0000ff
+    let square = Backdrop { fill: 9, room: 50, round: 0, shadow: 80 }
+    assert square.corners(400, 400).is_empty() && square.under(card).crop(PxRect { x: 40, y: 40, w: 400, h: 400 }) == card
+    let bare = Backdrop { room: 0, round: 0 }
+    assert bare.under(test_card(50, 40)) == test_card(50, 40)
+}
+
+priv fn red_at(r: Raster, x: u64, y: u64) -> u64 { (r.at(x, y) >> 24).to_u64() }
+
+test "the shadow is darkest under the picture and gone without one" {
+    let card = Raster.filled(400, 300, 0xffffffff)
+    let b = Backdrop { fill: 9, room: 100, round: 30, shadow: 60 }
+    let out = b.under(card)
+    let m = b.margin(400, 300)
+    let (cx, cy) = (m + 200, m + 150)
+    assert red_at(out, cx, m + 301) < red_at(out, cx, m - 2) && red_at(out, cx, m - 2) < 0xf2 && red_at(out, cx, m + 301) < red_at(out, cx, m + 320)
+    assert red_at(out, m - 2, cy) == red_at(out, m + 401, cy)
+    assert out.at(0, 0) == 0xf2f2f5ff
+    let none = Backdrop { shadow: 0, ..b }
+    assert none.under(card).at(cx, m + 301) == 0xf2f2f5ff
+}
+
+test "a see-through picture lets the background show" {
+    let r = Raster.filled(100, 100, 0xff000000)
+    let b = Backdrop { fill: 9, room: 50, round: 0, shadow: 0 }
+    assert b.under(r).at(60, 60) == 0xf2f2f5ff
+}
+
+test "what the editor stretches matches what is saved" {
+    for (w, h) in [(1600u64, 900u64), (300, 2400), (2000, 120)] {
+        let b = Backdrop { fill: 5, room: 60, round: 80, shadow: 90 }
+        let full = b.under(Raster.filled(w, h, 0x000000ff))
+        let small = b.sheet(w, h, 640)
+        assert std.num.max(small.w, small.h) <= 640
+        let m = b.margin(w, h)
+        // Around the picture, a pixel of the small copy is what the full one has in its middle.
+        for i in 0..40u64 {
+            let (x, y) = (small.w * i / 40, small.h - 1)
+            let (fx, fy) = ((x * 2 + 1) * full.w / (small.w * 2), (y * 2 + 1) * full.h / (small.h * 2))
+            if fy < m + h { continue }
+            for c in 0..3u64 {
+                let bits = (24 - c * 8).to_u32()
+                let (p, q) = (((small.at(x, y) >> bits) & 0xff).to_i64(), ((full.at(fx, fy) >> bits) & 0xff).to_i64())
+                assert p - q <= 2 && q - p <= 2
+            }
+        }
+        // The corner pieces show the same colours as the full picture where nothing of it is left.
+        let corners = b.corners(w, h)
+        assert corners.len() == 4 && corners[0].at(0, 0) == full.at(m, m)
+        let side = corners[3].w
+        assert corners[3].at(side - 1, side - 1) == full.at(m + w - 1, m + h - 1)
+        assert corners[1].at(0, side - 1) & 0xff == 0
+    }
+}
+
+test "the margin follows the picture and stays modest on long strips" {
+    let b = Backdrop {}
+    assert b.margin(3456, 2234) == 222 && b.margin(0, 0) == 0
+    assert b.margin(1700, 20000) < 300 && b.margin(3000, 100) == 12
+    assert Backdrop { room: 0 }.margin(3456, 2234) == 0
+}
+
+test "a background is read back from text, and nonsense is brought into range" {
+    let b = Backdrop { fill: 7, room: 12, round: 0, shadow: 100 }
+    assert Backdrop.parse(b.to_text()) == .Some(b)
+    assert Backdrop.parse("99999999999,300,5,5") == .Some(Backdrop { fill: 0, room: 100, round: 5, shadow: 5 })
+    assert Backdrop.parse("") is .None && Backdrop.parse("1,2,3") is .None && Backdrop.parse("a,b,c,d") is .None
+}
+
+test "undo and redo cover the background" {
+    let d = Document.new(test_card(30, 20))
+    d.put_on(.None)
+    assert !d.can_undo()
+    d.put_on(.Some(Backdrop {}))
+    d.put_on(.Some(Backdrop { fill: 3 }))
+    d.undo()
+    assert d.backdrop == .Some(Backdrop {})
+    d.undo()
+    assert d.backdrop is .None && !d.can_undo()
+    d.redo()
+    assert d.backdrop == .Some(Backdrop {})
+}
+
+test "a note keeps the background, and one from before there were any still loads" {
+    let n = Note { taken_ms: 5, scale: 2.0, crop: PxRect { x: 0, y: 0, w: 5, h: 5 }, backdrop: .Some(Backdrop { fill: 4 }) }
+    assert Note.parse(std.json.encode(n)) == .Some(n)
+    // As version 0.1.1 wrote it.
+    let old = "{\"taken_ms\":5,\"scale\":2,\"crop\":{\"x\":0,\"y\":0,\"w\":5,\"h\":5},\"marks\":[]}"
+    assert Note.parse(old) == .Some(Note { taken_ms: 5, scale: 2.0, crop: PxRect { x: 0, y: 0, w: 5, h: 5 } })
+}

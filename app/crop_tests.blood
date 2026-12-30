@@ -1,0 +1,113 @@
+namespace kliq
+
+priv fn px(x: u64, y: u64, w: u64, h: u64) -> kliq_core.PxRect { kliq_core.PxRect { x, y, w, h } }
+
+/// Drags between two image points while the whole picture shows.
+priv fn drag_frame(mut e: Editor, x0: f32, y0: f32, x1: f32, y1: f32, keep: bool) {
+    let g = e.placing()
+    let (a, b) = (g.at(kliq_core.Pos.new(x0, y0)), g.at(kliq_core.Pos.new(x1, y1)))
+    e.update(.Crop { m: .Press { p: kliq_core.Pos.new(a.x, a.y) } })
+    e.update(.Crop { m: .Point { p: kliq_core.Pos.new(b.x, b.y), keep } })
+    e.update(.Crop { m: .LetGo })
+}
+
+priv fn frame(e: Editor) -> kliq_core.PxRect { if e.cropping is .Some(c) { c.at } else { px(0, 0, 0, 0) } }
+
+test "a crop is drawn, moved and resized, and Done makes one undo step of it all" {
+    let e = editor()
+    e.update(.Tool { t: .Crop })
+    assert frame(e) == e.doc.image.bounds()
+    drag_frame(mut e, 100.0, 100.0, 500.0, 300.0, false)
+    assert frame(e) == px(100, 100, 400, 200) && e.doc.crop == e.doc.image.bounds()
+    drag_frame(mut e, 300.0, 200.0, 340.0, 190.0, false)
+    assert frame(e) == px(140, 90, 400, 200)
+    // No further than the picture.
+    drag_frame(mut e, 300.0, 200.0, 900.0, -900.0, false)
+    assert frame(e) == px(400, 0, 400, 200)
+    drag_frame(mut e, 400.0, 100.0, 300.0, 100.0, false)
+    assert frame(e) == px(300, 0, 500, 200)
+    drag_frame(mut e, 300.0, 200.0, 350.0, 250.0, false)
+    assert frame(e) == px(350, 0, 450, 250)
+    // An edge can't pass the other one.
+    drag_frame(mut e, 350.0, 100.0, 3000.0, 100.0, false)
+    assert frame(e) == px(792, 0, 8, 250)
+    e.update(.Undo)
+    assert frame(e) == e.doc.image.bounds()
+    drag_frame(mut e, 100.0, 100.0, 500.0, 300.0, false)
+    e.update(.Crop { m: .Done })
+    assert e.cropping is .None && e.tool == .Arrow && e.doc.crop == px(100, 100, 400, 200)
+    e.update(.Undo)
+    assert e.doc.crop == e.doc.image.bounds() && !e.doc.can_undo()
+}
+
+test "a crop can be made wider again, and Reset brings everything back" {
+    let e = editor()
+    e.doc.crop_to(px(200, 100, 200, 100))
+    e.update(.Tool { t: .Crop })
+    // The whole picture shows again, with the frame where it was.
+    assert e.page() == kliq_core.Area.of_px(e.doc.image.bounds()) && frame(e) == px(200, 100, 200, 100)
+    drag_frame(mut e, 400.0, 150.0, 700.0, 150.0, false)
+    e.update(.Crop { m: .Done })
+    assert e.doc.crop == px(200, 100, 500, 100)
+    e.update(.Tool { t: .Crop })
+    e.update(.Crop { m: .Reset })
+    assert frame(e) == e.doc.image.bounds()
+    e.update(.Crop { m: .Done })
+    assert e.doc.crop == e.doc.image.bounds()
+}
+
+test "Escape leaves the crop as it was; another tool and settling apply it" {
+    let e = editor()
+    e.update(.Tool { t: .Box })
+    e.update(.Tool { t: .Crop })
+    drag_frame(mut e, 100.0, 100.0, 500.0, 300.0, false)
+    e.update(.Escape)
+    assert e.cropping is .None && e.tool == .Box && !e.doc.can_undo()
+    e.update(.Tool { t: .Crop })
+    drag_frame(mut e, 100.0, 100.0, 500.0, 300.0, false)
+    e.update(.Tool { t: .Pen })
+    assert e.tool == .Pen && e.doc.crop == px(100, 100, 400, 200)
+    e.update(.Tool { t: .Crop })
+    drag_frame(mut e, 100.0, 200.0, 200.0, 200.0, false)
+    e.settle()
+    assert e.tool == .Pen && e.doc.crop == px(200, 100, 300, 200)
+}
+
+test "a click changes nothing, and a drag outside the frame draws a new one" {
+    let e = editor()
+    e.update(.Tool { t: .Crop })
+    drag_frame(mut e, 100.0, 100.0, 101.0, 101.0, false)
+    assert frame(e) == e.doc.image.bounds()
+    drag_frame(mut e, 100.0, 100.0, 300.0, 200.0, false)
+    drag_frame(mut e, 700.0, 350.0, 701.0, 350.0, false)
+    assert frame(e) == px(100, 100, 200, 100)
+    drag_frame(mut e, 700.0, 350.0, 500.0, 250.0, false)
+    assert frame(e) == px(500, 250, 200, 100)
+}
+
+test "Shift keeps the proportions from every handle and inside the picture" {
+    let was = px(200, 100, 200, 100)
+    assert resized(was, Sides { right: true, bottom: true }, kliq_core.Pos.new(600.0, 210.0), 2.0, 800, 400) == px(200, 100, 400, 200)
+    assert resized(was, Sides { left: true, top: true }, kliq_core.Pos.new(0.0, 90.0), 2.0, 800, 400) == px(0, 0, 400, 200)
+    assert resized(was, Sides { right: true }, kliq_core.Pos.new(500.0, 0.0), 2.0, 800, 400) == px(200, 75, 300, 150)
+    assert resized(was, Sides { bottom: true }, kliq_core.Pos.new(0.0, 250.0), 2.0, 800, 400) == px(150, 100, 300, 150)
+    // The top of the picture stops it.
+    assert resized(was, Sides { left: true, top: true }, kliq_core.Pos.new(-900.0, -900.0), 2.0, 800, 400) == px(0, 0, 400, 200)
+    assert resized(was, Sides { right: true, bottom: true }, kliq_core.Pos.new(9000.0, 9000.0), 2.0, 800, 400) == px(200, 100, 600, 300)
+    assert drawn(kliq_core.Pos.new(700.0, 100.0), kliq_core.Pos.new(500.0, 110.0), 2.0, 800, 400) == px(500, 100, 200, 100)
+    assert drawn(kliq_core.Pos.new(100.0, 100.0), kliq_core.Pos.new(9000.0, 9000.0), 2.0, 800, 400) == px(100, 100, 600, 300)
+}
+
+test "marks keep their places through a crop" {
+    let e = editor()
+    e.doc.add(kliq_core.Mark { shape: .Line { from: kliq_core.Pos.new(250.0, 150.0), to: kliq_core.Pos.new(300.0, 150.0) } })
+    let was = e.doc.marks.clone()
+    e.update(.Tool { t: .Crop })
+    drag_frame(mut e, 100.0, 100.0, 500.0, 300.0, false)
+    e.update(.Crop { m: .Done })
+    assert e.doc.marks == was
+}
+
+test "sizes are easy to read" {
+    assert size_label(px(0, 0, 3456, 1005)) == "3,456 × 1,005" && size_label(px(0, 0, 999, 20000)) == "999 × 20,000"
+}

@@ -135,7 +135,13 @@ pub struct Editor {
     pub lifted: Option<u64> = .None
     /// The mark being drawn, or the moved copy of the one being dragged.
     pub draft: Option<kliq_core.Mark> = .None
-    pub crop_draft: Option<kliq_core.PxRect> = .None
+    /// The crop being changed; the whole picture shows until it is applied.
+    pub cropping: Option<Cropping> = .None
+    /// The background's panel is open, the look it offers first, and the one a slider is trying out.
+    pub backing_open: bool = false
+    pub offer: kliq_core.Backdrop = kliq_core.Backdrop {}
+    pub trial: Option<kliq_core.Backdrop> = .None
+    pub backing: Backing = Backing {}
     pub entry: Entry = Entry {}
     /// The colours and widths are showing.
     pub styling: bool = false
@@ -182,6 +188,8 @@ pub enum EditMsg {
     Type { change: ui.FieldChange }
     Typed
     Room { size: ui.Size }
+    Crop { m: CropMsg }
+    Backdrop { m: BackdropMsg }
     Close
     Do { what: Output }
     /// The handle that drags the picture into another app.
@@ -222,7 +230,7 @@ priv fn Editor.free(e: Editor) -> ui.Size {
 /// a thin strip, so it gets its full width and starts at the top; a very wide one gets its full
 /// height and starts at the left.
 pub fn Editor.fit(mut e: Editor) {
-    let c = kliq_core.Area.of_px(e.doc.crop)
+    let c = e.page()
     let free = e.free()
     let most = 1.0 / e.scale
     let whole = kliq_core.fit_scale(c.w, c.h, free.w, free.h, most)
@@ -261,14 +269,14 @@ priv fn Editor.zoom_at(mut e: Editor, p: kliq_core.Pos, by: f32) {
 }
 
 /// A picture that fits stays in the middle; a larger one scrolls until its edge shows, no further.
-priv fn Editor.keep_in_view(mut e: Editor) {
-    let a = kliq_core.Area.of_px(e.doc.crop)
+fn Editor.keep_in_view(mut e: Editor) {
+    let a = e.page()
     let free = e.free()
     e.center = kliq_core.Pos.new(held(e.center.x, a.x, a.w, free.w / e.zoom), held(e.center.y, a.y, a.h, free.h / e.zoom))
 }
 
 /// Moves the view over the picture by points of the stage.
-priv fn Editor.slide(mut e: Editor, dx: f32, dy: f32) {
+fn Editor.slide(mut e: Editor, dx: f32, dy: f32) {
     let was = e.center
     e.center = kliq_core.Pos.new(was.x + dx / e.zoom, was.y + dy / e.zoom)
     e.keep_in_view()
@@ -317,6 +325,7 @@ priv const PEN_STEP: f32 = 2.0
 priv fn Editor.press(mut e: Editor, stage: kliq_core.Pos, pan: bool, hold: Hold) {
     e.styling = false
     e.hover = .Nothing
+    e.backing_open = false
     if e.entry.open {
         e.finish_text()
         if e.tool is .Text { return }
@@ -357,9 +366,7 @@ priv fn Editor.point(mut e: Editor, stage: kliq_core.Pos, hold: Hold) {
         }
         .Move { from, .. } | .Reshape { from, .. } => e.change(from, p, hold)
         .Draw { from } => {
-            if e.tool is .Crop {
-                e.crop_draft = .Some(e.pixels_between(from, p))
-            } else if e.tool is .Pen {
+            if e.tool is .Pen {
                 e.extend_pen(p)
             } else {
                 let (a, b) = e.span(from, p, hold)
@@ -391,20 +398,11 @@ priv fn Editor.release(mut e: Editor, stage: kliq_core.Pos, hold: Hold) {
     e.gesture = .None
     let draft = move e.draft
     e.draft = .None
-    let crop = e.crop_draft
-    e.crop_draft = .None
     match g {
         .None | .Pan { .. } => {}
         .Move { index, copy, .. } => e.put_down(index, copy, move draft)
         .Reshape { index, .. } => e.put_down(index, false, move draft)
         .Draw { from } => {
-            if crop is .Some(at) {
-                if from.dist(p) * e.zoom >= MIN_DRAG && at.w > 1 && at.h > 1 {
-                    e.doc.crop_to(at)
-                    e.fit()
-                }
-                return
-            }
             if !(e.tool is .Pen || e.tool is .Step) && from.dist(p) * e.zoom < MIN_DRAG { return }
             if move draft is .Some(m) {
                 if m.is_effect() {
@@ -445,11 +443,17 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
     if !(m is .Nudge { .. } || m is .Hover { .. } || m is .Room { .. }) { e.nudging = false }
     match move m {
         .Tool { t } => {
-            e.finish_text()
-            e.tool = t
             e.styling = false
+            e.backing_open = false
             e.selected = .None
             e.hover = .Nothing
+            if t is .Crop {
+                e.finish_text()
+                e.start_crop()
+            } else {
+                e.settle()
+                e.tool = t
+            }
         }
         .Color { c } => {
             e.color = c
@@ -492,10 +496,14 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
             }
         }
         .Escape => {
+            if e.backing_open {
+                e.backing_open = false
+                return
+            }
+            e.drop_crop()
             e.styling = false
             e.entry = Entry {}
             e.let_go()
-            e.crop_draft = .None
             e.selected = .None
         }
         .Type { change } => { let _ = e.entry.field.apply_change(change) }
@@ -504,6 +512,8 @@ pub fn Editor.update(mut e: Editor, move m: EditMsg) {
             e.room = size
             if e.fitted { e.fit() } else { e.keep_in_view() }
         }
+        .Crop { m: change } => e.crop_update(change)
+        .Backdrop { m: change } => e.backdrop_update(change)
         .Close => e.closing = true
         .Do { .. } => {}
         .Grip { p } => e.grip = .Some(p)
@@ -517,12 +527,19 @@ pub fn Editor.pulls(e: Editor, p: kliq_core.Pos) -> bool { e.grip is .Some(from)
 
 /// Undo or redo, then bring the pixels and the view up to date.
 priv fn Editor.travel(mut e: Editor, back: bool) {
+    if e.cropping is .Some(c) && c.at != e.doc.crop {
+        // First back to where the frame began.
+        if back { e.cropping = .Some(Cropping { at: e.doc.crop, was: e.doc.crop, tool: c.tool }) }
+        return
+    }
+    let page = e.page()
     let crop = e.doc.crop
     if back { e.doc.undo() } else { e.doc.redo() }
     e.selected = .None
     e.let_go()
     e.stale = true
-    if e.doc.crop != crop { e.fit() }
+    if e.cropping is .Some(c) { e.cropping = .Some(Cropping { at: e.doc.crop, was: e.doc.crop, tool: c.tool }) }
+    if e.doc.crop != crop || (e.fitted && e.page() != page) { e.fit() } else { e.keep_in_view() }
 }
 
 /// Gives the selected mark the current colour and width.

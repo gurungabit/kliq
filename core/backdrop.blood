@@ -1,0 +1,227 @@
+/// What a finished picture can sit on: a soft gradient or a plain colour, with room around the
+/// picture, round corners and a shadow.
+namespace kliq_core
+
+/// One background to choose. The colours run from the top left corner to the bottom right one.
+pub struct Fill {
+    pub name: str
+    pub from: u32
+    pub middle: u32
+    pub to: u32
+}
+
+/// Notes keep the place in this list, so new ones go to the end.
+pub const FILLS: [Fill; 11] = [
+    Fill { name: "Lagoon", from: 0xa6e3f2, middle: 0x6db5ee, to: 0x5b7fe6 }
+    Fill { name: "Iris", from: 0xd5c6ff, middle: 0xa48cf4, to: 0x6d5bd8 }
+    Fill { name: "Peach", from: 0xffe3cf, middle: 0xffc0ae, to: 0xf594b1 }
+    Fill { name: "Meadow", from: 0xdcf2b4, middle: 0x8fd8a8, to: 0x43aa95 }
+    Fill { name: "Sunset", from: 0xffcf85, middle: 0xfb8f7b, to: 0xc45c96 }
+    Fill { name: "Dusk", from: 0x3d3b77, middle: 0x7d4f96, to: 0xdc7a8e }
+    Fill { name: "Ocean", from: 0x11304f, middle: 0x1f5f8a, to: 0x45a9ab }
+    Fill { name: "Mist", from: 0xf0f3f8, middle: 0xd9e1ec, to: 0xb7c5d8 }
+    Fill { name: "Graphite", from: 0x55585f, middle: 0x34363c, to: 0x1c1d20 }
+    Fill { name: "Light", from: 0xf2f2f5, middle: 0xf2f2f5, to: 0xf2f2f5 }
+    Fill { name: "Dark", from: 0x1c1c1e, middle: 0x1c1c1e, to: 0x1c1c1e }
+]
+
+/// A chosen background. The three amounts go from 0 to 100 and follow the size of the picture, so
+/// the same choice looks alike on a small capture and on a large one.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Backdrop {
+    /// Its place in `FILLS`.
+    pub fill: u32 = 0
+    /// The room around the picture.
+    pub room: u32 = 40
+    /// How round the corners are.
+    pub round: u32 = 35
+    pub shadow: u32 = 50
+}
+
+/// The same with everything out of range brought back in; notes and settings are only text files.
+pub fn Backdrop.checked(b: Backdrop) -> Backdrop {
+    Backdrop {
+        fill: if b.fill.to_u64() < FILLS.len() { b.fill } else { 0 }
+        room: std.num.min(b.room, 100)
+        round: std.num.min(b.round, 100)
+        shadow: std.num.min(b.shadow, 100)
+    }
+}
+
+pub fn Backdrop.to_text(b: Backdrop) -> str { "${b.fill},${b.room},${b.round},${b.shadow}" }
+
+pub fn Backdrop.parse(text: str) -> Option<Backdrop> {
+    let n: Vec<u32> = []
+    for part in text.split(",") {
+        let one: Option<u64> = try std.num.parse_u64(part)
+        let .Some(v) = one else { return .None }
+        n.push(std.num.min(v, 1000).to_u32())
+    }
+    if n.len() != 4 { return .None }
+    .Some(Backdrop { fill: n[0], room: n[1], round: n[2], shadow: n[3] }.checked())
+}
+
+/// What the amounts are shares of: the size of the picture, but not much more than its short side,
+/// or a long strip would get a huge border.
+priv fn measure_of(w: u64, h: u64) -> f32 {
+    let (a, b) = (w.to_f32(), h.to_f32())
+    min_f(std.f32.sqrt(a * b), min_f(a, b) * 1.5)
+}
+
+/// The pixels on each side of a picture of `w` by `h`.
+pub fn Backdrop.margin(b: Backdrop, w: u64, h: u64) -> u64 { (measure_of(w, h) * 0.2 * b.room.to_f32() / 100.0 + 0.5).to_u64() }
+
+/// The radius of its corners, in pixels.
+pub fn Backdrop.radius(b: Backdrop, w: u64, h: u64) -> f32 {
+    min_f(measure_of(w, h) * 0.04 * b.round.to_f32() / 100.0, min_f(w.to_f32(), h.to_f32()) / 2.0)
+}
+
+/// Shades of a gradient between two of its colours.
+priv const SHADES: u64 = 1024
+
+/// A background worked out for one picture, drawn at any size. A pixel's colour is one of `shades`,
+/// darkened by the shadow, which is the product of one value per column and one per row.
+priv struct Wash {
+    shades: Vec<[f32; 3]>
+    across: Vec<u64>
+    down: Vec<u64>
+    dark_x: Vec<f32>
+    dark_y: Vec<f32>
+}
+
+/// How much of a soft edge `sigma` wide has come in at `d` pixels past it.
+priv fn soft(d: f32, sigma: f32) -> f32 {
+    // Close to the integral of the bell curve, to 0.0001.
+    let t = d / sigma
+    let a = if t < 0.0 { 0.0 - t } else { t }
+    if a > 5.0 { return if t < 0.0 { 0.0 } else { 1.0 } }
+    let k = 1.0 / (1.0 + 0.2316419 * a)
+    let tail = 0.3989423 * std.f32.exp(0.0 - a * a / 2.0) * k * (0.31938153 + k * (-0.35656378 + k * (1.7814779 + k * (-1.8212560 + k * 1.3302744))))
+    if t < 0.0 { tail } else { 1.0 - tail }
+}
+
+/// The shades and the shadow along one axis, for a picture `long` with `edge` around it. The shadow
+/// falls `drop` pixels lower than the picture.
+priv fn axis_of(long: u64, out: u64, edge: f32, sigma: f32, drop: f32, most: f32) -> (Vec<u64>, Vec<f32>) {
+    let place: Vec<u64> = Vec.with_capacity(out)
+    let dark: Vec<f32> = Vec.with_capacity(out)
+    let whole = long.to_f32() + edge * 2.0
+    for i in 0..out {
+        let t = (i.to_f32() + 0.5) / out.to_f32()
+        place.push((t * SHADES.to_f32()).to_u64())
+        let at = t * whole - edge - drop
+        dark.push(most * soft(at, sigma) * (1.0 - soft(at - long.to_f32(), sigma)))
+    }
+    (move place, move dark)
+}
+
+/// The background of a picture of `w` by `h`, spread over `out_w` by `out_h` pixels.
+priv fn wash_of(b: Backdrop, w: u64, h: u64, out_w: u64, out_h: u64) -> Wash {
+    let f = FILLS[b.checked().fill.to_u64()]
+    let shades: Vec<[f32; 3]> = Vec.with_capacity(SHADES * 2 + 1)
+    for i in 0..SHADES * 2 + 1 {
+        let (from, to) = if i < SHADES { (f.from, f.middle) } else { (f.middle, f.to) }
+        let t = (if i < SHADES { i } else { i - SHADES }).to_f32() / SHADES.to_f32()
+        let one: [f32; 3] = [0.0, 0.0, 0.0]
+        for c in 0..3u64 {
+            let bits = (16 - c * 8).to_u32()
+            let (x, y) = (((from >> bits) & 0xff).to_f32(), ((to >> bits) & 0xff).to_f32())
+            one[c] = x + (y - x) * t
+        }
+        shades.push(one)
+    }
+    let edge = b.margin(w, h).to_f32()
+    let size = measure_of(w, h)
+    let sigma = max_f(size * 0.024, 0.5)
+    let depth = 0.55 * b.shadow.to_f32() / 100.0
+    let (across, dark_x) = axis_of(w, out_w, edge, sigma, 0.0, depth)
+    let (down, dark_y) = axis_of(h, out_h, edge, sigma, size * 0.014, 1.0)
+    Wash { shades: move shades, across: move across, down: move down, dark_x: move dark_x, dark_y: move dark_y }
+}
+
+/// The colour at `x`, `y`, as three channels from 0 to 255.
+priv fn Wash.at(s: Wash, x: u64, y: u64) -> [f32; 3] {
+    let c = s.shades[s.across[x] + s.down[y]]
+    let light = 1.0 - s.dark_x[x] * s.dark_y[y]
+    [c[0] * light, c[1] * light, c[2] * light]
+}
+
+/// The background alone for a picture of `w` by `h`, with its shadow. It is soft everywhere, so a
+/// small copy, at most `most` pixels on a side, looks the same when it is stretched.
+pub fn Backdrop.sheet(b: Backdrop, w: u64, h: u64, most: u64) -> Raster {
+    let edge = b.margin(w, h) * 2
+    let long = std.num.max(w, h) + edge
+    let small = std.num.min(long, most)
+    let (out_w, out_h) = (std.num.max((w + edge) * small / long, 1), std.num.max((h + edge) * small / long, 1))
+    let s = wash_of(b, w, h, out_w, out_h)
+    let rgba: Vec<u8> = Vec.with_capacity(out_w * out_h * PX)
+    for y in 0..out_h {
+        for x in 0..out_w {
+            let c = s.at(x, y)
+            for i in 0..3u64 { rgba.push((c[i] + 0.5).to_u8()) }
+            rgba.push(255u8)
+        }
+    }
+    Raster { w: out_w, h: out_h, rgba: move rgba }
+}
+
+/// What the background covers of the picture's four corners: top left, top right, bottom left and
+/// bottom right, in that order. Each is `ceil(radius)` pixels wide and see-through where the
+/// picture shows. Empty without round corners.
+pub fn Backdrop.corners(b: Backdrop, w: u64, h: u64) -> Vec<Raster> {
+    let radius = b.radius(w, h)
+    let side = std.f32.ceil(radius).to_u64()
+    if side == 0 { return [] }
+    let edge = b.margin(w, h)
+    let s = wash_of(b, w, h, w + edge * 2, h + edge * 2)
+    let out: Vec<Raster> = []
+    for i in 0..4u64 {
+        let (left, top) = (if i % 2 == 0 { 0 } else { w - side }, if i < 2 { 0 } else { h - side })
+        let r = Raster { w: side, h: side, rgba: Vec.with_capacity(side * side * PX) }
+        for y in top..top + side {
+            for x in left..left + side {
+                let c = s.at(x + edge, y + edge)
+                for k in 0..3u64 { r.rgba.push((c[k] + 0.5).to_u8()) }
+                r.rgba.push(((1.0 - corner(x, w, y, h, radius)) * 255.0 + 0.5).to_u8())
+            }
+        }
+        out.push(move r)
+    }
+    out
+}
+
+/// The picture on its background, `margin` pixels larger on every side. Where the picture is solid
+/// its pixels are copied, not mixed.
+pub fn Backdrop.under(b: Backdrop, r: Raster) -> Raster {
+    if r.is_empty() { return Raster.empty() }
+    let edge = b.margin(r.w, r.h)
+    let radius = b.radius(r.w, r.h)
+    let side = std.f32.ceil(radius).to_u64()
+    let (out_w, out_h) = (r.w + edge * 2, r.h + edge * 2)
+    let s = wash_of(b, r.w, r.h, out_w, out_h)
+    let rgba: Vec<u8> = Vec.with_capacity(out_w * out_h * PX)
+    for y in 0..out_h {
+        let inside = y >= edge && y < edge + r.h
+        let py = if inside { y - edge } else { 0 }
+        let round = inside && (py < side || py >= r.h - side)
+        for x in 0..out_w {
+            let share: f32 = 0.0
+            let from: u64 = 0
+            if inside && x >= edge && x < edge + r.w {
+                let px = x - edge
+                from = (py * r.w + px) * PX
+                let alpha = r.rgba[from + 3]
+                let solid = alpha == 255 && !(round && (px < side || px >= r.w - side))
+                share = if solid { 1.0 } else { alpha.to_f32() / 255.0 * corner(px, r.w, py, r.h, radius) }
+            }
+            if share >= 1.0 {
+                for i in 0..3u64 { rgba.push(r.rgba[from + i]) }
+            } else {
+                let c = s.at(x, y)
+                for i in 0..3u64 { rgba.push((c[i] + (if share > 0.0 { (r.rgba[from + i].to_f32() - c[i]) * share } else { 0.0 }) + 0.5).to_u8()) }
+            }
+            rgba.push(255u8)
+        }
+    }
+    Raster { w: out_w, h: out_h, rgba: move rgba }
+}

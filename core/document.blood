@@ -37,12 +37,15 @@ pub struct Mark {
 priv struct Edits {
     crop: PxRect
     marks: Vec<Mark>
+    backdrop: Option<Backdrop>
 }
 
 pub struct Document {
     pub image: Raster
     pub crop: PxRect
     pub marks: Vec<Mark> = []
+    /// What the finished picture sits on.
+    pub backdrop: Option<Backdrop> = .None
     priv past: Vec<Edits> = []
     priv future: Vec<Edits> = []
 }
@@ -68,7 +71,7 @@ pub fn Document.next_step(d: Document) -> u32 {
     most + 1
 }
 
-priv fn edits_of(d: Document) -> Edits { Edits { crop: d.crop, marks: d.marks.clone() } }
+priv fn edits_of(d: Document) -> Edits { Edits { crop: d.crop, marks: d.marks.clone(), backdrop: d.backdrop } }
 
 /// Remembers the current state; any new edit ends the chance to redo.
 priv fn remember(mut d: Document) {
@@ -170,6 +173,13 @@ pub fn Document.crop_to(mut d: Document, at: PxRect) {
     d.crop = c
 }
 
+/// Puts the picture on a background, or takes it off one.
+pub fn Document.put_on(mut d: Document, b: Option<Backdrop>) {
+    if d.backdrop == b { return }
+    remember(mut d)
+    d.backdrop = b
+}
+
 pub fn Document.can_undo(d: Document) -> bool { !d.past.is_empty() }
 
 pub fn Document.can_redo(d: Document) -> bool { !d.future.is_empty() }
@@ -193,7 +203,8 @@ pub fn Document.redo(mut d: Document) {
 }
 
 priv fn restore(mut d: Document, move e: Edits) {
-    let Edits { crop, marks } = move e
+    let Edits { crop, marks, backdrop } = move e
+    d.backdrop = backdrop
     d.crop = crop
     d.marks = move marks
 }

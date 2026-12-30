@@ -225,6 +225,8 @@ priv fn upload_all(mut s: App, mut win: ui.Window) needs { ui.WindowHost } {
     for i in 0..s.editors.len() {
         let base = s.editors[i].base()
         s.editors[i].tiles = [Tile { at: base.bounds(), id: win.upload_image(base.rgba, base.w, base.h) }]
+        s.editors[i].backing = Backing {}
+        let _ = sync_backing(mut s.editors[i], mut win)
     }
     for i in 0..s.shelf.len() {
         let id = win.upload_image(s.shelf[i].small.rgba, s.shelf[i].small.w, s.shelf[i].small.h)
@@ -326,6 +328,34 @@ priv fn save_selected(dir: str, size: ui.Size) needs { ui.WindowHost, std.sys.Fs
     save(dir, "selected-bending", mut s, editor, size)
 }
 
+/// The editor with a background, and what a saved picture looks like on each of them.
+priv fn save_backdrops(dir: str, size: ui.Size) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
+    let editor: Win = .Editor { id: 1 }
+    let open = sample_editor(size)
+    open.update(.Backdrop { m: .Panel })
+    save(dir, "editor-backdrop-none", mut with_editor(move open), editor, size)
+    let on = sample_editor(size)
+    on.update(.Backdrop { m: .Panel })
+    on.update(.Backdrop { m: .Pick { fill: 0 } })
+    save(dir, "editor-backdrop", mut with_editor(move on), editor, size)
+    let small = sample_editor(EDITOR_MIN)
+    small.update(.Backdrop { m: .Panel })
+    small.update(.Backdrop { m: .Pick { fill: 5 } })
+    save(dir, "editor-backdrop-small", mut with_editor(move small), editor, EDITOR_MIN)
+    let near = sample_editor(size)
+    near.update(.Backdrop { m: .Pick { fill: 4 } })
+    near.update(.Wheel { p: at(60.0, 40.0), dx: 0.0, dy: -120.0, zoom: true })
+    save(dir, "editor-backdrop-zoomed", mut with_editor(move near), editor, size)
+    let tall = tall_editor(size, 0.0)
+    tall.update(.Backdrop { m: .Pick { fill: 1 } })
+    save(dir, "editor-backdrop-tall", mut with_editor(move tall), editor, size)
+    for i in 0..kliq_core.FILLS.len() {
+        let doc = kliq_core.Document.new(sample_page(900, 520))
+        doc.put_on(.Some(kliq_core.Backdrop { fill: i.to_u32() }))
+        write_screen(dir, "backdrop-${i}", (try flatten(doc)).ok())
+    }
+}
+
 fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } {
     let size = ui.Size { w: 1100.0, h: 660.0 }
     let editor: Win = .Editor { id: 1 }
@@ -346,9 +376,17 @@ fn save_screens(dir: str) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio
     save(dir, "editor-text", mut with_editor(move typing), editor, size)
     let cropping = sample_editor(size)
     cropping.update(.Tool { t: .Crop })
-    cropping.update(.Press { p: at(200.0, 100.0), pan: false })
-    cropping.update(.Point { p: at(800.0, 400.0) })
+    save(dir, "editor-crop-start", mut with_editor(move cropping), editor, size)
+    let cropping = sample_editor(size)
+    cropping.update(.Tool { t: .Crop })
+    cropping.update(.Crop { m: .Press { p: at(250.0, 60.0) } })
+    cropping.update(.Crop { m: .Point { p: at(860.0, 400.0), keep: false } })
     save(dir, "editor-crop", mut with_editor(move cropping), editor, size)
+    let cropping = tall_editor(EDITOR_MIN, 0.0)
+    cropping.doc.crop_to(box(200, 100, 900, 700))
+    cropping.update(.Tool { t: .Crop })
+    save(dir, "editor-crop-small", mut with_editor(move cropping), editor, EDITOR_MIN)
+    save_backdrops(dir, size)
     let marked = sample_editor(size)
     marked.doc.marks = []
     add(mut marked, .Spotlight { at: box(40, 110, 520, 80) }, 0, 0.0)

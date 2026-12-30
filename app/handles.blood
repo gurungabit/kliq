@@ -223,11 +223,11 @@ priv fn halo(mut v: ui.View<EditMsg>, m: kliq_core.Mark, g: Placing, size: ui.Si
     match m.shape {
         .Line { from, to } => v.canvas_static("halo", size) { mut c => c.line(g.at(from), g.at(to), pen) }
         .Arrow { from, to, bend } => v.canvas_static("halo", size) { mut c => c.quad_bezier(g.at(from), g.at(kliq_core.curve_control(from, to, bend)), g.at(to), pen) }
-        _ => frame(mut v, "halo", g.area(m.bounds()).grown(3.0), 2.0, OVER.accent().with_alpha(0.6))
+        _ => rim(mut v, "halo", g.area(m.bounds()).grown(3.0), 2.0, OVER.accent().with_alpha(0.6))
     }
 }
 
-priv fn frame(mut v: ui.View<EditMsg>, key: str, a: kliq_core.Area, line: f32, color: ui.Color) {
+priv fn rim(mut v: ui.View<EditMsg>, key: str, a: kliq_core.Area, line: f32, color: ui.Color) {
     v.stack(key, ui.Box { h: .Fill }) { mut v =>
         let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a.x, a.y, a.w, a.h), fill: ui.Color.clear(), radius: 3.0, border_w: line, border_color: color })
     }
@@ -243,7 +243,7 @@ priv fn handles_of(e: Editor, m: kliq_core.Mark, mut v: ui.View<EditMsg>) {
     if m.frame() is .Some(a) && !(m.shape is .Box { .. }) {
         let on = e.placing().area(a)
         let (px, py) = e.room_around(m)
-        frame(mut v, "frame", kliq_core.Area { x: on.x - px, y: on.y - py, w: on.w + px * 2.0, h: on.h + py * 2.0 }, 1.0, OVER.accent())
+        rim(mut v, "frame", kliq_core.Area { x: on.x - px, y: on.y - py, w: on.w + px * 2.0, h: on.h + py * 2.0 }, 1.0, OVER.accent())
     }
     v.stack("handles", ui.Box { h: .Fill }) { mut v =>
         for (grip, p, _) in spots {

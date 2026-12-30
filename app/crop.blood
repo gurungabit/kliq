@@ -1,0 +1,287 @@
+/// Cropping: the whole picture shows with a frame around what stays, until Done or Escape.
+namespace kliq
+
+/// Which edges of the frame a handle moves; a corner moves two.
+@derive(Copy, Eq, Show)
+pub struct Sides {
+    pub left: bool = false
+    pub top: bool = false
+    pub right: bool = false
+    pub bottom: bool = false
+}
+
+fn Sides.any(s: Sides) -> bool { s.left || s.top || s.right || s.bottom }
+
+@derive(Copy, Eq)
+pub enum CropGrip {
+    None
+    /// A new frame from this image point.
+    New { from: kliq_core.Pos }
+    Move { from: kliq_core.Pos }
+    /// A handle, held at `off` from its edges.
+    Edge { sides: Sides, off: kliq_core.Pos }
+}
+
+/// A crop that isn't applied yet.
+pub struct Cropping {
+    pub at: kliq_core.PxRect
+    pub grip: CropGrip = .None
+    /// The frame when the pointer went down.
+    pub was: kliq_core.PxRect
+    /// The tool to go back to.
+    pub tool: Tool
+}
+
+@derive(Copy)
+pub enum CropMsg {
+    Press { p: kliq_core.Pos }
+    /// `keep` holds the proportions.
+    Point { p: kliq_core.Pos, keep: bool }
+    LetGo
+    /// The whole picture.
+    Reset
+    Done
+}
+
+/// How far beside an edge the pointer still takes it, in points.
+priv const EDGE_REACH: f32 = 12.0
+
+/// The shortest side a handle can leave, in pixels.
+priv const LEAST: f32 = 8.0
+
+/// Shows the whole picture with the present crop as a frame.
+pub fn Editor.start_crop(mut e: Editor) {
+    if e.cropping is .Some(_) { return }
+    e.cropping = .Some(Cropping { at: e.doc.crop, was: e.doc.crop, tool: e.tool })
+    e.tool = .Crop
+    e.fit()
+}
+
+/// Leaves the crop as it was before.
+pub fn Editor.drop_crop(mut e: Editor) {
+    let .Some(c) = e.cropping else { return }
+    e.cropping = .None
+    e.tool = c.tool
+    e.fit()
+}
+
+/// Applies the frame, in one undo step, and goes back to the tool before.
+pub fn Editor.finish_crop(mut e: Editor) {
+    let .Some(c) = e.cropping else { return }
+    e.doc.crop_to(c.at)
+    e.drop_crop()
+}
+
+/// Everything unfinished becomes part of the picture, before it is copied, saved or closed.
+pub fn Editor.settle(mut e: Editor) {
+    e.finish_text()
+    e.finish_crop()
+}
+
+/// The handle under stage point `p`, for a frame at `a` on the stage.
+priv fn sides_at(a: kliq_core.Area, p: kliq_core.Pos) -> Sides {
+    if !a.grown(EDGE_REACH).contains(p) { return Sides {} }
+    let (l, r) = (std.f32.abs(p.x - a.x), std.f32.abs(p.x - a.right()))
+    let (t, b) = (std.f32.abs(p.y - a.y), std.f32.abs(p.y - a.bottom()))
+    // In a small frame the nearer edge wins, and half of it is left to move it by.
+    let across = p.x < a.x || p.x > a.right() || kliq_core.min_f(l, r) <= kliq_core.min_f(EDGE_REACH, a.w / 4.0)
+    let down = p.y < a.y || p.y > a.bottom() || kliq_core.min_f(t, b) <= kliq_core.min_f(EDGE_REACH, a.h / 4.0)
+    Sides { left: across && l <= r, right: across && r < l, top: down && t <= b, bottom: down && b < t }
+}
+
+/// Moves the edges `sides` of `was` to `to`, inside a picture of `w` by `h`. `ratio`, width by
+/// height, is kept when it is not 0: then the opposite corner stays, or the middle of the edge.
+pub fn resized(was: kliq_core.PxRect, sides: Sides, to: kliq_core.Pos, ratio: f32, w: u64, h: u64) -> kliq_core.PxRect {
+    let a = kliq_core.Area.of_px(was)
+    let (most_x, most_y) = (w.to_f32(), h.to_f32())
+    let (l, r) = along(a.x, a.right(), sides.left, sides.right, to.x, most_x)
+    let (t, b) = along(a.y, a.bottom(), sides.top, sides.bottom, to.y, most_y)
+    if ratio <= 0.0 { return kliq_core.to_pixels(kliq_core.Area { x: l, y: t, w: r - l, h: b - t }, 1.0, w, h) }
+    let by_width = sides.left || sides.right
+    let wide = if by_width && (sides.top || sides.bottom) { kliq_core.max_f(r - l, (b - t) * ratio) } else if by_width { r - l } else { (b - t) * ratio }
+    // As far as the picture goes from the place that stays.
+    let c = a.center()
+    let room_x = if sides.left { a.right() } else if sides.right { most_x - a.x } else { kliq_core.min_f(c.x, most_x - c.x) * 2.0 }
+    let room_y = if sides.top { a.bottom() } else if sides.bottom { most_y - a.y } else { kliq_core.min_f(c.y, most_y - c.y) * 2.0 }
+    let fit_w = kliq_core.min_f(wide, kliq_core.min_f(room_x, room_y * ratio))
+    let fit_h = fit_w / ratio
+    let x = if sides.left { a.right() - fit_w } else if sides.right { a.x } else { c.x - fit_w / 2.0 }
+    let y = if sides.top { a.bottom() - fit_h } else if sides.bottom { a.y } else { c.y - fit_h / 2.0 }
+    let out = kliq_core.to_pixels(kliq_core.Area { x, y, w: fit_w, h: fit_h }, 1.0, w, h)
+    if out.is_empty() { was } else { out }
+}
+
+/// One axis: the edge that is held goes to `to`, but not past the other one or out of the picture.
+priv fn along(lo: f32, hi: f32, first: bool, last: bool, to: f32, most: f32) -> (f32, f32) {
+    let least = kliq_core.min_f(LEAST, hi - lo)
+    if first { return (kliq_core.clamp_f(to, 0.0, hi - least), hi) }
+    if last { return (lo, kliq_core.clamp_f(to, lo + least, most)) }
+    (lo, hi)
+}
+
+/// A frame drawn from `from` to `to`, with proportions `ratio` unless that is 0.
+pub fn drawn(from: kliq_core.Pos, to: kliq_core.Pos, ratio: f32, w: u64, h: u64) -> kliq_core.PxRect {
+    let whole = kliq_core.Area { x: 0.0, y: 0.0, w: w.to_f32(), h: h.to_f32() }
+    let start = kliq_core.Pos.new(kliq_core.clamp_f(from.x, 0.0, whole.w), kliq_core.clamp_f(from.y, 0.0, whole.h))
+    let end = kliq_core.Pos.new(kliq_core.clamp_f(to.x, 0.0, whole.w), kliq_core.clamp_f(to.y, 0.0, whole.h))
+    if ratio <= 0.0 { return kliq_core.to_pixels(kliq_core.Area.between(start, end), 1.0, w, h) }
+    let (left, up) = (end.x < start.x, end.y < start.y)
+    let wide = kliq_core.max_f(std.f32.abs(end.x - start.x), std.f32.abs(end.y - start.y) * ratio)
+    let fit_w = kliq_core.min_f(wide, kliq_core.min_f(if left { start.x } else { whole.w - start.x }, (if up { start.y } else { whole.h - start.y }) * ratio))
+    let corner = kliq_core.Pos.new(if left { start.x - fit_w } else { start.x + fit_w }, if up { start.y - fit_w / ratio } else { start.y + fit_w / ratio })
+    kliq_core.to_pixels(kliq_core.Area.between(start, corner), 1.0, w, h)
+}
+
+/// Scrolls a picture that is larger than the window when the pointer goes past an edge with the frame.
+priv fn Editor.follow(mut e: Editor, p: kliq_core.Pos) {
+    e.slide(past(p.x, e.room.w) * 0.25, past(p.y, e.room.h - DOCK_SPACE) * 0.25)
+}
+
+/// How far `at` is past either end of the stage; negative at the start.
+priv fn past(at: f32, end: f32) -> f32 { if at < FOLLOW { at - FOLLOW } else { kliq_core.max_f(at - end + FOLLOW, 0.0) } }
+
+/// This close to an edge of the stage it scrolls.
+priv const FOLLOW: f32 = 10.0
+
+/// Width by height, or 0 when it may change.
+priv fn ratio_of(r: kliq_core.PxRect, keep: bool) -> f32 { if keep { r.w.to_f32() / kliq_core.max_f(r.h.to_f32(), 1.0) } else { 0.0 } }
+
+pub fn Editor.crop_update(mut e: Editor, m: CropMsg) {
+    let .Some(c) = e.cropping else { return }
+    let (w, h) = (e.doc.image.w, e.doc.image.h)
+    let whole = e.doc.image.bounds()
+    match m {
+        .Press { p } => {
+            let a = e.placing().area(kliq_core.Area.of_px(c.at))
+            let sides = sides_at(a, p)
+            let at = e.to_image(p)
+            c.was = c.at
+            c.grip = if sides.any() {
+                let f = kliq_core.Area.of_px(c.at)
+                .Edge { sides, off: kliq_core.Pos.new(at.x - (if sides.left { f.x } else { f.right() }), at.y - (if sides.top { f.y } else { f.bottom() })) }
+            } else if c.at != whole && a.contains(p) {
+                .Move { from: at }
+            } else {
+                // Nothing can be moved while everything stays, so a drag there draws too.
+                .New { from: at }
+            }
+        }
+        .Point { p, keep } => {
+            if !(c.grip is .None) { e.follow(p) }
+            let to = e.to_image(p)
+            match c.grip {
+                .None => {}
+                .New { from } => {
+                    let at = drawn(from, to, ratio_of(whole, keep), w, h)
+                    // A click, or a drag along one line, is no frame.
+                    c.at = if from.dist(to) * e.zoom < MIN_DRAG || at.w < 2 || at.h < 2 { c.was } else { at }
+                }
+                .Move { from } => {
+                    let x = kliq_core.clamp_f(std.f32.round(c.was.x.to_f32() + to.x - from.x), 0.0, (w - c.was.w).to_f32())
+                    let y = kliq_core.clamp_f(std.f32.round(c.was.y.to_f32() + to.y - from.y), 0.0, (h - c.was.h).to_f32())
+                    c.at = kliq_core.PxRect { x: x.to_u64(), y: y.to_u64(), ..c.was }
+                }
+                .Edge { sides, off } => c.at = resized(c.was, sides, to.moved(0.0 - off.x, 0.0 - off.y), ratio_of(c.was, keep), w, h)
+            }
+        }
+        .LetGo => c.grip = .None
+        .Reset => c = Cropping { at: whole, was: whole, tool: c.tool }
+        .Done => {
+            e.finish_crop()
+            return
+        }
+    }
+    e.cropping = .Some(c)
+}
+
+/// 3456 as 3,456.
+priv fn grouped(n: u64) -> str {
+    if n < 1000 { return "${n}" }
+    let rest = "${n % 1000}"
+    while rest.len() < 3 { rest = "0${rest}" }
+    "${n / 1000},${rest}"
+}
+
+pub fn size_label(at: kliq_core.PxRect) -> str { "${grouped(at.w)} × ${grouped(at.h)}" }
+
+/// Length and width of the marks on a frame's corners and edges.
+priv const MARK_LONG: f32 = 18.0
+priv const MARK_WIDE: f32 = 3.0
+
+/// The frame's handles, its thirds while it changes, and its size. The part of the picture that
+/// goes is dimmed on the page itself.
+pub fn draw_crop_frame(e: Editor, c: Cropping, mut v: ui.View<EditMsg>) {
+    let a = e.placing().area(kliq_core.Area.of_px(c.at))
+    let white = ui.Color.srgb(255, 255, 255, 1.0)
+    v.stack("crop frame", ui.Box { h: .Fill }) { mut v =>
+        if !(c.grip is .None) {
+            for i in 1..3u64 {
+                let t = i.to_f32() / 3.0
+                // A light line and a dark one beside it: one of them shows on any picture.
+                for (shift, fill) in [(-0.5f32, ui.Color.srgb(255, 255, 255, 0.6)), (0.5, ui.Color.srgb(0, 0, 0, 0.18))] {
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a.x + a.w * t + shift, a.y, 1.0, a.h), fill })
+                    let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(a.x, a.y + a.h * t + shift, a.w, 1.0), fill })
+                }
+            }
+        }
+        // A dark rim keeps the marks visible on a white page.
+        for rim in [true, false] {
+            let grow: f32 = if rim { 0.5 } else { 0.0 }
+            let fill = if rim { ui.Color.srgb(0, 0, 0, 0.55) } else { white }
+            for r in crop_marks(a) {
+                let _ = v.paint_rect(ui.PaintRect { at: ui.Rect.new(r.x - grow, r.y - grow, r.w + grow * 2.0, r.h + grow * 2.0), fill, radius: 1.0 })
+            }
+        }
+    }
+    v.decorative()
+    let label = size_label(c.at)
+    // Under the frame, or in it when there is no room left.
+    let under = a.bottom() + 10.0
+    let y = if under + 26.0 <= e.room.h - DOCK_SPACE + 4.0 { under } else { kliq_core.min_f(a.bottom(), e.room.h - DOCK_SPACE) - 40.0 }
+    tip(mut v, a.center().x, y, e.room.w, label, "")
+}
+
+/// Two bars for each corner and one for each edge that has room for it.
+priv fn crop_marks(a: kliq_core.Area) -> Vec<kliq_core.Area> {
+    let out: Vec<kliq_core.Area> = []
+    let (l, t) = (a.x - MARK_WIDE, a.y - MARK_WIDE)
+    let (long_x, long_y) = (kliq_core.min_f(MARK_LONG, a.w / 3.0 + MARK_WIDE), kliq_core.min_f(MARK_LONG, a.h / 3.0 + MARK_WIDE))
+    for right in [false, true] {
+        for low in [false, true] {
+            out.push(kliq_core.Area { x: if right { a.right() + MARK_WIDE - long_x } else { l }, y: if low { a.bottom() } else { t }, w: long_x, h: MARK_WIDE })
+            out.push(kliq_core.Area { x: if right { a.right() } else { l }, y: if low { a.bottom() + MARK_WIDE - long_y } else { t }, w: MARK_WIDE, h: long_y })
+        }
+    }
+    if a.w > MARK_LONG * 4.0 {
+        for y in [t, a.bottom()] { out.push(kliq_core.Area { x: a.center().x - MARK_LONG / 2.0, y, w: MARK_LONG, h: MARK_WIDE }) }
+    }
+    if a.h > MARK_LONG * 4.0 {
+        for x in [l, a.right()] { out.push(kliq_core.Area { x, y: a.center().y - MARK_LONG / 2.0, w: MARK_WIDE, h: MARK_LONG }) }
+    }
+    out
+}
+
+/// Reset and Done, in the place of the tools.
+pub fn crop_bar(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
+    let (w, h): (f32, f32) = (164.0, 44.0)
+    palette(mut v, look, "crop bar", (e.room.w - w) / 2.0, dock_y(e), w, h) { mut v =>
+        let whole = e.cropping is .Some(c) && c.at == e.doc.image.bounds()
+        let quiet = v.style(ui.Style {
+            font: ui.Font { size_pt: 13.0, align: .Center }
+            color: .Some(if whole { look.faint() } else { look.text() })
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(if whole { ui.Color.clear() } else { look.fill() })
+            corners: .Capsule
+        })
+        v.button_box("reset", "Reset", .Fixed { pt: 74.0 }, .Fixed { pt: 32.0 }, quiet, .Crop { m: .Reset })
+        v.space()
+        let fill = v.style(ui.Style {
+            font: ui.Font { size_pt: 13.0, face: ui.FACE_MEDIUM, align: .Center }
+            color: .Some(ui.Color.srgb(255, 255, 255, 1.0))
+            bg: .Some(look.accent())
+            hover_bg: .Some(ui.Color.srgb(40, 146, 255, 1.0))
+            corners: .Capsule
+        })
+        v.button_box("done", "Done", .Fixed { pt: 74.0 }, .Fixed { pt: 32.0 }, fill, .Crop { m: .Done })
+    }
+}

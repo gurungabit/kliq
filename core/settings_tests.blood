@@ -11,6 +11,7 @@ test "settings survive a round trip" {
     s.keep = .Month
     s.updates = .Auto
     s.skip = "0.2.0"
+    s.backdrop = Backdrop { fill: 3, room: 70, round: 0, shadow: 10 }
     s.last = .Some(Spot { display: 7, at: PxRect { x: 1, y: 2, w: 3, h: 4 } })
     assert s.set_hotkey(.Area, Hotkey.none()) is .None
     assert s.set_hotkey(.Text, Hotkey { key: FN_BASE + 6, mods: 0 }) is .None

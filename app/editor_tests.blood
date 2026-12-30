@@ -44,7 +44,10 @@ test "a click without a drag draws nothing" {
 test "crop keeps the dragged pixels and fits them; undo restores the view" {
     let e = editor()
     e.update(.Tool { t: .Crop })
-    drag(mut e, 74.0, 74.0, 174.0, 124.0)
+    e.update(.Crop { m: .Press { p: kliq_core.Pos.new(74.0, 74.0) } })
+    e.update(.Crop { m: .Point { p: kliq_core.Pos.new(174.0, 124.0), keep: false } })
+    e.update(.Crop { m: .LetGo })
+    e.update(.Crop { m: .Done })
     assert e.doc.crop == kliq_core.PxRect { x: 100, y: 100, w: 200, h: 100 }
     e.update(.Undo)
     assert e.doc.crop == e.doc.image.bounds() && e.zoom == 0.5
