@@ -1,0 +1,152 @@
+/// Text in a picture that the reader left out. Windows' reader says nothing about words it isn't
+/// sure of, and those are often keys and odd numbers: just what should be hidden.
+namespace kliq_core
+
+/// The text of a word that is there but could not be read.
+pub const UNREAD: str = "�"
+
+/// Neighbours in a row whose brightness differs by more than this are the edge of a letter.
+priv const LETTER_EDGE: u32 = 40
+/// Fewer strokes than this are an icon, a word cut in half, or a mark.
+priv const STROKES: u64 = 8
+
+/// Edges in a row of pixels with small gaps between them, and later all rows of one text.
+@derive(Copy)
+priv struct Smear {
+    x0: u64
+    x1: u64
+    y0: u64
+    y1: u64
+    /// The one this is a part of; its own place in the list when it is the whole.
+    into: u64
+}
+
+/// Everything in `r` that looks like a line of text and lies under none of `words`, as words of
+/// their own with the text `UNREAD`.
+pub fn unread_words(r: Raster, words: Vec<Word>) -> Vec<Word> {
+    if r.w < 2 || words.is_empty() { return [] }
+    let tall = usual_height(words)
+    let taken = under_words(r, words)
+    let smears: Vec<Smear> = []
+    let above: (u64, u64) = (0, 0)
+    for y in 0..r.h {
+        let first = smears.len()
+        smear_row(r, taken, y, tall * 6 / 10, mut smears)
+        // Both rows go from left to right.
+        let k = above.0
+        for i in first..smears.len() {
+            while k < above.1 && smears[k].x1 <= smears[i].x0 { k += 1 }
+            let j = k
+            while j < above.1 && smears[j].x0 < smears[i].x1 {
+                join(mut smears, i, j)
+                j += 1
+            }
+        }
+        above = (first, smears.len())
+    }
+    let line = words[words.len() - 1].line
+    for w in words { line = std.num.max(line, w.line) }
+    let out: Vec<Word> = []
+    for i in 0..smears.len() {
+        let s = smears[i]
+        if s.into != i { continue }
+        let at = PxRect { x: s.x0, y: s.y0, w: s.x1 - s.x0, h: s.y1 - s.y0 }
+        if at.h < 7 || at.h * 100 < tall * 45 || at.h * 10 > tall * 22 || at.w < at.h * 4 { continue }
+        if strokes(r, at) < STROKES { continue }
+        line += 1
+        out.push(Word { line, at, text: UNREAD.clone() })
+    }
+    out
+}
+
+/// Half of the words are at least this tall.
+priv fn usual_height(words: Vec<Word>) -> u64 {
+    let all: Vec<u64> = []
+    for w in words { all.push(w.at.h) }
+    all.sort()
+    std.num.max(all[all.len() / 2], 1)
+}
+
+/// Marks the pixels that belong to words, with a little around them for the rims of letters.
+priv fn under_words(r: Raster, words: Vec<Word>) -> Vec<bool> {
+    let out: Vec<bool> = Vec.filled(r.w * r.h, false)
+    for w in words {
+        let x = w.at.x - std.num.min(2, w.at.x)
+        let y = w.at.y - std.num.min(2, w.at.y)
+        let at = clip_px(PxRect { x, y, w: w.at.x + w.at.w + 2 - x, h: w.at.y + w.at.h + 2 - y }, r.w, r.h)
+        for j in at.y..at.y + at.h { for i in at.x..at.x + at.w { out[j * r.w + i] = true } }
+    }
+    out
+}
+
+/// Whether pixel `i` and the one right of it differ clearly.
+priv fn is_edge(r: Raster, i: u64) -> bool {
+    let a = i * 4
+    for c in 0..3u64 {
+        let p = r.rgba[a + c].to_u32()
+        let q = r.rgba[a + 4 + c].to_u32()
+        if (if p > q { p - q } else { q - p }) > LETTER_EDGE { return true }
+    }
+    false
+}
+
+/// Adds the edges of row `y`, joined over gaps up to `gap`, but never across a word.
+priv fn smear_row(r: Raster, taken: Vec<bool>, y: u64, gap: u64, mut out: Vec<Smear>) {
+    let open = false
+    let row = y * r.w
+    for x in 0..r.w - 1 {
+        if taken[row + x] {
+            open = false
+            continue
+        }
+        if !is_edge(r, row + x) { continue }
+        let last = out.len()
+        if open && x <= out[last - 1].x1 + gap {
+            out[last - 1].x1 = x + 2
+        } else {
+            out.push(Smear { x0: x, x1: x + 2, y0: y, y1: y + 1, into: last })
+            open = true
+        }
+    }
+}
+
+/// The whole that `i` is a part of.
+priv fn whole(mut all: Vec<Smear>, i: u64) -> u64 {
+    let at = i
+    while all[at].into != at {
+        all[at].into = all[all[at].into].into
+        at = all[at].into
+    }
+    at
+}
+
+priv fn join(mut all: Vec<Smear>, a: u64, b: u64) {
+    let i = whole(mut all, a)
+    let k = whole(mut all, b)
+    if i == k { return }
+    let one = all[i]
+    let two = all[k]
+    all[k] = Smear {
+        x0: std.num.min(one.x0, two.x0), x1: std.num.max(one.x1, two.x1)
+        y0: std.num.min(one.y0, two.y0), y1: std.num.max(one.y1, two.y1), into: k
+    }
+    all[i].into = k
+}
+
+/// How many upright strokes there are from left to right, about halfway up.
+priv fn strokes(r: Raster, at: PxRect) -> u64 {
+    let most: u64 = 0
+    for part in 3..8u64 {
+        let y = at.y + at.h * part / 10
+        let n: u64 = 0
+        let was = false
+        for x in at.x..std.num.min(at.x + at.w, r.w - 1) {
+            let edge = is_edge(r, y * r.w + x)
+            if edge && !was { n += 1 }
+            was = edge
+        }
+        most = std.num.max(most, n)
+    }
+    // Each stroke has two sides.
+    most / 2
+}

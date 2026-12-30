@@ -3,9 +3,11 @@
 // Hotkeys and the tray belong to a hidden window on a thread of their own, so they keep working
 // while the UI thread is busy or shows a dialog. Everything it learns goes through one queue.
 #include "kliq_win.h"
+#include <aclapi.h>
 #include <commdlg.h>
 #include <dwmapi.h>
 #include <shellapi.h>
+#include <sddl.h>
 #include <shlobj.h>
 #include <shobjidl.h>
 #include <wincodec.h>
@@ -142,21 +144,9 @@ static HICON red_icon(void) {
 static bool tray_icon(DWORD what) {
     NOTIFYICONDATAW n = { .cbSize = sizeof n, .hWnd = g_host, .uID = 1, .uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP,
         .uCallbackMessage = WM_KLIQ_TRAY };
-    // The icon is the program's own first icon; Windows' stock one stands in without it.
+    // The icon is the program's own first icon; Windows' stock one stands in should it fail to load.
     n.hIcon = LoadImageW(GetModuleHandleW(NULL), MAKEINTRESOURCEW(1), IMAGE_ICON,
         GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_SHARED);
-    if (!n.hIcon) {
-        // Built without resources: Kliq.ico next to the program.
-        wchar_t path[MAX_PATH];
-        DWORD len = GetModuleFileNameW(NULL, path, MAX_PATH);
-        wchar_t *cut = len > 0 && len < MAX_PATH ? wcsrchr(path, L'\\') : NULL;
-        if (cut && (size_t)(cut - path) + 10 < MAX_PATH) {
-            wcscpy(cut + 1, L"Kliq.ico");
-            static HICON file_icon;
-            if (!file_icon) file_icon = LoadImageW(NULL, path, IMAGE_ICON, GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_LOADFROMFILE);
-            n.hIcon = file_icon;
-        }
-    }
     if (!n.hIcon) n.hIcon = LoadIconW(NULL, IDI_APPLICATION);
     if (g_red && red_icon()) n.hIcon = red_icon();
     wcscpy(n.szTip, g_tip);
@@ -593,6 +583,30 @@ static size_t folder(const KNOWNFOLDERID *which, uint8_t *out, size_t cap) {
     CoTaskMemFree(base);
     return n;
 }
+uint32_t kliq_lock_folder(const uint8_t *path, size_t len) {
+    wchar_t *folder_path = kliq_win_wide_path(path, len), *sid = NULL, rights[256];
+    union { TOKEN_USER user; uint8_t room[256]; } me;
+    HANDLE token = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PACL acl = NULL;
+    BOOL there = FALSE, usual = FALSE, ok = FALSE;
+    DWORD n = 0;
+    if (folder_path && OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token) && GetTokenInformation(token, TokenUser, &me, sizeof me, &n)
+        && ConvertSidToStringSidW(me.user.User.Sid, &sid)) {
+        // Protected, so nothing comes from the folder above; all inside takes over just these two.
+        _snwprintf(rights, 255, L"D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;%ls)", sid);
+        rights[255] = 0;
+        ok = ConvertStringSecurityDescriptorToSecurityDescriptorW(rights, SDDL_REVISION_1, &sd, NULL)
+            && GetSecurityDescriptorDacl(sd, &there, &acl, &usual) && there
+            && SetNamedSecurityInfoW(folder_path, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, NULL, NULL, acl, NULL) == ERROR_SUCCESS;
+    }
+    if (sd) LocalFree(sd);
+    if (sid) LocalFree(sid);
+    if (token) CloseHandle(token);
+    free(folder_path);
+    return ok;
+}
+
 size_t kliq_config_dir(uint8_t *out, size_t cap) { return folder(&FOLDERID_RoamingAppData, out, cap); }
 size_t kliq_pictures_dir(uint8_t *out, size_t cap) { return folder(&FOLDERID_Pictures, out, cap); }
 

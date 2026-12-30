@@ -1,0 +1,70 @@
+namespace kliq_core
+
+/// Draws bars that are spaced like letters.
+priv fn scribble(mut r: Raster, x: u64, y: u64, letters: u64, tall: u64, color: u32) -> PxRect {
+    for i in 0..letters { r.fill_rect(PxRect { x: x + i * 10, y, w: 4, h: tall }, color) }
+    PxRect { x, y, w: letters * 10 - 6, h: tall }
+}
+
+priv fn word(line: u64, at: PxRect, text: str) -> Word { Word { line, at, text: text.clone() } }
+
+test "text no word covers is found, on light and on dark" {
+    for (paper, ink) in [(0xffffffffu32, 0x1d1d1fffu32), (0x1c1c1eff, 0xe5e5eaff)] {
+        let r = Raster.filled(600, 200, paper)
+        let a = scribble(mut r, 20, 20, 8, 20, ink)
+        // Two words with a normal space between them are one place.
+        let b = scribble(mut r, 110, 20, 12, 20, ink)
+        let c = scribble(mut r, 236, 20, 6, 20, ink)
+        let d = scribble(mut r, 20, 80, 20, 20, ink)
+        assert unread_words(r, [word(0, a, "a"), word(0, b, "b"), word(0, c, "c"), word(1, d, "d")]).is_empty()
+        let some = unread_words(r, [word(0, a, "a"), word(1, d, "d")])
+        assert some.len() == 1 && some[0].text == UNREAD && some[0].line == 2
+        let at = some[0].at
+        assert at.x + 1 >= b.x && at.x <= b.x && at.x + at.w >= c.x + c.w && at.y == 20 && at.h == 20
+    }
+}
+
+test "lines, icons, frames and pictures are no text" {
+    let r = Raster.filled(700, 400, 0xffffffff)
+    let a = scribble(mut r, 20, 20, 8, 20, 0x000000ff)
+    let words: Vec<Word> = [word(0, a, "a")]
+    r.fill_rect(PxRect { x: 20, y: 60, w: 500, h: 2 }, 0x000000ff)
+    r.fill_rect(PxRect { x: 20, y: 80, w: 200, h: 24 }, 0x0a84ffff)
+    let _ = scribble(mut r, 20, 120, 3, 20, 0x000000ff)
+    let _ = scribble(mut r, 20, 160, 40, 90, 0x000000ff)
+    let _ = scribble(mut r, 20, 300, 40, 5, 0x000000ff)
+    for i in 0..8u64 { r.fill_rect(PxRect { x: 300 + i * 40, y: 120, w: 20, h: 20 }, 0x444444ff) }
+    assert unread_words(r, words).is_empty()
+    assert unread_words(r, []).is_empty() && unread_words(Raster.empty(), words).is_empty()
+}
+
+test "what could not be read is hidden, with the word it runs into" {
+    let at = PxRect { x: 100, y: 10, w: 200, h: 20 }
+    let words: Vec<Word> = [
+        word(0, PxRect { x: 20, y: 10, w: 70, h: 20 }, "export")
+        word(0, PxRect { x: 302, y: 10, w: 90, h: 20 }, "L2m3N4o5")
+        word(0, PxRect { x: 402, y: 10, w: 40, h: 20 }, "now")
+        word(1, at, UNREAD)
+    ]
+    let all = find_private(words)
+    let covered = for f in all { if f.is is .Unread { break f.places.clone() } } else { [] }
+    for i in 0..words.len() {
+        let hidden = for p in covered { if !cut(words[i].at, p).is_empty() { break true } } else { false }
+        assert hidden == (i == 1 || i == 3)
+    }
+}
+
+priv fn row(y: u64, text: str) -> Word { word(y / 30, PxRect { x: 20, y, w: 200, h: 20 }, text) }
+
+/// How many places are hidden. A key that is one by itself is found as such.
+priv fn unread_places(words: Vec<Word>) -> u64 {
+    let n: u64 = 0
+    for f in find_private(words) { n += f.places.len() }
+    n
+}
+
+test "a key that goes on in the next row is hidden there too" {
+    assert unread_places([row(10, UNREAD), row(40, "i9J0k1L2m3N4o5P6"), row(70, "q7R8s9T0u1V2")]) == 3
+    assert unread_places([row(10, "i9J0k1L2m3N4o5P6"), row(40, UNREAD)]) == 2
+    assert unread_places([row(10, "Order-112"), row(40, UNREAD), row(70, "Members")]) == 1
+}

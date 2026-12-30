@@ -4,7 +4,7 @@
 namespace kliq_core
 
 @derive(Copy, Eq, Show)
-pub enum Detail { Email, Card, Phone, Social, Key }
+pub enum Detail { Email, Card, Phone, Social, Key, Unread }
 
 /// One private detail and the words it is in, as one area per line of text.
 @derive(Eq)
@@ -21,6 +21,7 @@ pub fn find_private(words: Vec<Word>) -> Vec<Find> {
     find_keys(page, mut hits)
     find_emails(page, mut hits)
     find_numbers(page, mut hits)
+    find_unread(page, words, mut hits)
     let taken: Vec<bool> = Vec.filled(words.len(), false)
     let out: Vec<Find> = []
     for h in hits {
@@ -37,6 +38,43 @@ pub fn find_private(words: Vec<Word>) -> Vec<Find> {
         if !places.is_empty() { out.push(Find { is: h.is, places: move places }) }
     }
     out
+}
+
+/// Text that could not be read, with the words it runs into: often the rest of the same key.
+priv fn find_unread(page: Page, words: Vec<Word>, mut hits: Vec<Hit>) {
+    for i in 0..words.len() {
+        if words[i].text != UNREAD { continue }
+        let at = words[i].at
+        let some: Vec<u64> = []
+        for k in 0..words.len() {
+            let b = words[k].at
+            let gap = if b.x >= at.x + at.w { b.x - at.x - at.w } else if at.x >= b.x + b.w { at.x - b.x - b.w } else { 0 }
+            if k == i || beside(at, b) && gap * 6 <= at.h { some.push(k) }
+        }
+        // A long key goes on in the next row, or began in the one before.
+        let row = page.rows[page.row_of[i]].words.view_of()
+        if row[row.len() - 1] == i {
+            let next = page.below[page.row_of[i]]
+            while next is .Some(n) && page.rows[n].words.len() == 1 && is_scrambled(page.rows[n].text) {
+                some.push(page.rows[n].words[0])
+                next = page.below[n]
+            }
+        }
+        if row.len() == 1 && page.above[page.row_of[i]] is .Some(up) {
+            let over = page.rows[up]
+            let last = over.words.len() - 1
+            let (from, to) = over.spans[last]
+            if is_scrambled(over.text.view_of()[from..to]) { some.push(over.words[last]) }
+        }
+        hits.push(Hit { is: .Unread, words: move some })
+    }
+}
+
+/// Letters and digits mixed as in a key, and not as in `item 12`.
+priv fn is_scrambled(text: [u32]) -> bool {
+    let turns: u64 = 0
+    for i in 1..text.len() { if is_digit(text[i]) != is_digit(text[i - 1]) { turns += 1 } }
+    text.len() >= 8 && turns >= 4
 }
 
 /// The area to cover for a place in a picture of `w` by `h` pixels: a little larger, so that no

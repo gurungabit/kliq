@@ -27,6 +27,7 @@ pub fn Look.track(l: Look) -> ui.Color { l.pick(0xcfcfd4, 0x59595d) }
 pub fn Look.theme(l: Look) -> ui.tokens.Theme { if l.dark { .Dark } else { .Light } }
 
 pub fn is_mac() -> bool { std.os.target() is .MacOs }
+pub fn is_windows() -> bool { std.os.target() is .Windows }
 pub fn is_linux() -> bool { std.os.target() is .Linux }
 
 @derive(Copy, Eq)

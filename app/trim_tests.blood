@@ -88,6 +88,7 @@ priv layer QuietDesktop: kliq_native.Desktop {
     fn ask_save(name: str, dir: str) -> Option<str> { .None }
     fn ask_folder(dir: str) -> Option<str> { .None }
     fn reveal(path: str) {}
+    fn lock_folder(path: str) -> bool { true }
     fn config_dir() -> str { "/config" }
     fn pictures_dir() -> str { "/rec" }
     fn file_stamp() -> str { "2026-01-09 at 10.00.00" }

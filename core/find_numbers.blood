@@ -23,7 +23,8 @@ priv struct Digits {
 priv fn digit_like(c: u32) -> Option<u32> {
     if is_digit(c) { return .Some(c - '0') }
     match c {
-        'O' | 'o' | 'Q' | 'D' => .Some(0)
+        // `e` is a zero with a line through it, as in fonts for code.
+        'O' | 'o' | 'Q' | 'D' | 'e' => .Some(0)
         'l' | 'I' | '|' => .Some(1)
         'Z' => .Some(2)
         'S' => .Some(5)
@@ -243,7 +244,7 @@ priv fn passes_luhn(all: Vec<u32>) -> bool {
 
 priv fn is_social(some: [Digits], label: Label) -> bool {
     let (all, sure) = flat(some)
-    if all.len() != 9 || sure < 8 || some[0].plus || some[0].boxed { return false }
+    if all.len() != 9 || sure < (if label is .Social { 5 } else { 8 }) || some[0].plus || some[0].boxed { return false }
     let shaped = sized(some, [3, 2, 4]) && (parted_by(some, "-") || label is .Social)
     if !shaped && !(label is .Social && some.len() == 1) || label is .Order { return false }
     let first = all[0] * 100 + all[1] * 10 + all[2]

@@ -7,13 +7,13 @@ A fast screenshot and screen recording app like Shottr, for macOS, Windows and L
 | Platform | State |
 |---|---|
 | macOS | All of version 1 is built. Checked on one Mac with one display; see [Measured](#measured) |
-| Windows | Written. Kliq's C code type-checks for x86-64 and ARM64 (text recognition against Microsoft's own headers, the rest against zig's), and Blood compiles the app for it. Trimming and reading words ran here only against a stand-in for Windows. **Never run** |
+| Windows | Runs on one Windows 11 Pro PC (build 26300, x86-64, one 3440 × 1440 display at 100%). The whole self-check passed there, with scrolling, recording, trimming and GIF, and so did all tests that are not for macOS only (113 in `core`, 85 in `app`, 24 in `native`). **Not tried there:** shortcuts, menus and dragging by hand, sound and the microphone, a scaled or second display, ARM64, Windows 10 |
 | Linux | Runs in a Debian 13 container on ARM64: X11 on a virtual screen, drawn in software. The self-check, both test suites and recording by mouse and keyboard passed; see [Measured](#measured). The self-check there covers the preview card, the live preview, the timer, the microphone, pausing, hiding, trimming and GIFs too. Sidebar removal, sideways capture, Auto-scroll, the circle and the spotlight have not run there. **Not run** on a real Linux computer, on Wayland, or on x86-64, where it only compiles and links |
 
 Work is on the local branch `v1`; nothing is pushed or published. README.md has the build steps and the self-check for each platform.
 
 **Next:**
-1. Build and run the self-check on a Windows PC, then fix what it finds. The same on a real Linux desktop, on Wayland above all.
+1. Use Kliq by hand on the Windows PC: shortcuts, the tray menu, dragging, sound, a display scaled to 150%. Run the self-check on a real Linux desktop, on Wayland above all.
 2. On the Mac, try hiding on real screenshots and trimming on real recordings, with the mouse. Try by hand what else a program couldn't press here: shortcuts, Escape, menus, dialogs, dragging a picture into another app from the editor and from the card, Auto-scroll in apps other than Chrome (`--check DIR X,Y,W,H auto` runs it on whatever window is in front there), a second display, and starting and stopping a recording. Above all the microphone, which only the user can allow (`--check DIR X,Y,W,H mic`), and changing it in the middle, such as by unplugging a headset. Not tried yet: a recording of several hours, a disk that really fills up, and closing the lid in the middle.
 3. Release work, under milestone 7.
 
@@ -134,6 +134,12 @@ Decisions:
 - The message counts what was hidden and always says to look again; it never says that this was all.
 - One picture is read at a time. A cover the user took away comes back when the button is pressed again.
 
+- Windows' reader leaves out words it isn't sure of without a word about it, often keys and odd numbers. So there `core/unread.blood` looks for ink that has the shape of a line of text and lies under no word, and covers it, with what it runs into and a key's next row. On 15 pictures of Kliq's own windows it marked the two secrets the reader had lost, a time it had lost too, and one line because the test used the reader's rough places. The reader also takes the zero of code fonts for an `e`; numbers allow for that. A card made only of 0, 1 and 5 in such a font can still be missed.
+
+**Icons**
+- One drawing, `assets/icon.m`. macOS takes `Kliq.icns` from the bundle; Windows takes `app/Kliq.ico`, which `app/package.blood` puts into the program for Explorer, the taskbar and the tray; on Linux `install.sh` installs the picture, and `StartupWMClass=kliq` ties the windows to the menu entry, because X11 names them after the program. Checked on macOS, on Windows and, with GTK's own lookup, in a Linux container.
+- On Windows the window's own buttons lie over the top right 138 points, so the title bar ends before them.
+
 **Trimming**
 - Nothing cut off may be in the new file, not even behind an edit list. So on macOS the pictures from the start to the first key frame are encoded again and the rest copied, and the sound is always encoded again from exactly its samples. Windows and Linux encode everything again. On Linux Kliq reads the index of the MP4 itself and hands GStreamer's commands only the pieces they need; the part is encoded at constant quality, which makes it about 1.6 times larger than the same stretch of the recording. An edge within 20 ms of a picture there takes the nearest one.
 - Save never touches the original and never overwrites: `… trimmed.mp4`, then `… trimmed 2.mp4`; a GIF is `….gif`. An unfinished file is called `.Kliq ….mp4.part`, also for a GIF, so that the clean-up before a recording finds what a crash left; it runs only while nothing is being saved.
@@ -145,6 +151,7 @@ Decisions:
 
 **Recent captures**
 - Each is the untouched picture and a small file with its marks and crop, in a folder only the user can read. That includes what was blurred or cut off, so README.md says so.
+- On Windows a new folder takes over its parent's rights, and on the test PC another program's group could read AppData. So Kliq closes its folder there to all but the user and the system each time it starts.
 - 20 at most, for a week unless Settings says a day, a month or not at all. A shorter time deletes only when Settings closes, so a wrong click does no harm.
 - The picture is written right after the editor opens, as QOI rather than PNG: 25 ms instead of several hundred for a full-screen photo.
 - A capture is written down again when its editor closes or Kliq quits. A crash loses the marks of open editors, not the pictures.
@@ -200,7 +207,7 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | GIF | 10 s of a mostly still editor 0.6 MB, of full-screen video 20 MB: smaller than every ffmpeg setting tried, at about the same quality. 60 s of video take 14 s |
 | Auto-scroll | On a real page in Chrome on which one line goes sideways: found by itself and followed to its end, 1,800 to 3,568 columns. On a long page with a fixed header and sidebar: to the end, 8,262 rows |
 | Playing a part of 2 seconds | In step with the clock to 3 ms, every picture the right one; in a still stretch the line moves at least every 51 ms. In the app it took 2.2 s from the click to the end. Playing sound has not been listened to |
-| Tests | 238 pass (108 in `core`, 105 in `app`, 25 in `native`), and the programs in `tests/` for the mixer, the GIF writer, trimming and reading words; `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
+| Tests | 244 pass (113 in `core`, 106 in `app`, 25 in `native`), and the programs in `tests/` for the mixer, the GIF writer, trimming and reading words; `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
 | Disk image | 2.3 MB |
 
 - One later run opened its first overlay in 119 ms, with a video playing and right after a new build; the middle was 47 ms.
@@ -208,6 +215,8 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 - The recording rows come from a copy of the app with a test driver, on made-up pictures and a quiet tone.
 - One early run took 186 ms with a macOS dialog open, before Kliq prepared the capture system at start.
 - The color difference comes from the display: a wide-gamut screen holds sRGB colors rounded to 8 bits in its own color space, and converting back can't undo that. On an sRGB display there should be none.
+
+**Windows 11** (24 threads, RTX 3070, 3440 × 1440): overlay up in 70 to 83 ms in the middle, 102 to 173 ms the first time; captured colours exact; hiding six details 0.15 s; a part of 2,000 ms saved as 2,005 ms.
 
 **Linux, in the container** (1600 × 1000, Openbox, GStreamer 1.26, no graphics card):
 

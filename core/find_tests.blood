@@ -362,3 +362,10 @@ test "a label the reader stuck to a secret does not save it" {
         ("Call:+14155550134", "Phone[Call:+14155550134]")
     ])
 }
+
+test "a zero with a line through it is still a zero" {
+    assert found("Card 5425 2334 3e1e 99e3") == "Card[5425 2334 3e1e 99e3]"
+    assert found("Call (212) 555-e187 today") == "Phone[(212) 555-e187]"
+    assert found("SSN e78-e5-112e") == "Social[e78-e5-112e]"
+    assert found("1e10 2e5 3e8") == ""
+}

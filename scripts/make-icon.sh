@@ -7,4 +7,5 @@ trap 'rm -rf "$tmp"' EXIT
 clang -fobjc-arc -framework AppKit assets/icon.m -o "$tmp/icon"
 "$tmp/icon" "$tmp"
 iconutil -c icns "$tmp/Kliq.iconset" -o assets/Kliq.icns
-cp "$tmp/Kliq.png" "$tmp/Kliq.ico" assets/
+cp "$tmp/Kliq.png" assets/
+cp "$tmp/Kliq.ico" app/

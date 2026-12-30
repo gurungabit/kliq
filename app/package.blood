@@ -2,6 +2,8 @@
 Package {
     name: "kliq"
     entry: "kliq.main"
+    // What Windows shows for Kliq.exe. The icon has to be in this folder.
+    windows: Windows { icon: "Kliq.ico", product: "Kliq", description: "Kliq" }
     deps: [
         Dep { name: "kliq_core" }
         Dep { name: "kliq_native", allow_ffi: true }

@@ -615,7 +615,10 @@ priv const LOOK_NS: u64 = 2_500_000_000
 priv fn hide_details(mut s: App, id: u32, words: Vec<kliq_core.Word>, from: kliq_core.PxRect) needs { ui.WindowHost, kliq_native.Capture } {
     let .Some(i) = stop_hiding(mut s, id) else { return }
     let covered = s.editors[i].doc.has_covers()
-    let n = s.editors[i].hide(words, from.x, from.y)
+    let all = words.clone()
+    // The other systems' readers leave nothing out that they saw.
+    if is_windows() { for w in kliq_core.unread_words(s.editors[i].doc.image.crop(from), words) { all.push(w.clone()) } }
+    let n = s.editors[i].hide(all, from.x, from.y)
     tell(mut s, hidden_text(n, covered))
     // Longer than other messages, so it takes longer to read.
     if s.notice is .Some(note) { s.notice = .Some(Notice { text: note.text.clone(), until_ns: note.until_ns + LOOK_NS, display: note.display }) }
@@ -709,7 +712,7 @@ priv fn drag_out(mut s: App, picture: kliq_core.Raster) needs { ui.WindowHost, k
     // The other app reads the file when it likes, so it stays until Kliq starts again.
     let dir = drag_folder()
     let path = "${dir}/Kliq ${kliq_native.Desktop.file_stamp()}.${s.settings.format.extension()}"
-    if !make_private(dir) || !write_picture(picture, path, s.settings.format) {
+    if !make_private(dir) || !kliq_native.Desktop.lock_folder(dir) || !write_picture(picture, path, s.settings.format) {
         tell(mut s, "The picture could not be prepared")
     } else {
         let _ = kliq_native.Desktop.drag_file(path)

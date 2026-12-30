@@ -20,7 +20,8 @@ test "a capture comes back after a restart with its pixels, crop and marks" {
         let s = app_in(t.path())
         let kept = keep_capture(mut s, marked(1), 2.0)
         assert kept > 0 && s.recent.len() == 1
-        assert std.sys.Fs.lstat(s.recent_dir)?.mode & 0o777 == 0o700
+        // On Windows the user's own AppData folder keeps others out; it has no such modes.
+        assert is_windows() || std.sys.Fs.lstat(s.recent_dir)?.mode & 0o777 == 0o700
         let changed = marked(1)
         changed.crop_to(kliq_core.PxRect { x: 10, y: 10, w: 60, h: 40 })
         changed.add(kliq_core.Mark { shape: .Pixelate { at: kliq_core.PxRect { x: 12, y: 12, w: 20, h: 20 } } })

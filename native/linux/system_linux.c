@@ -442,6 +442,7 @@ static size_t in_folder(const char *base, const char *name, uint8_t *out, size_t
     g_free(path);
     return n;
 }
+uint32_t kliq_lock_folder(const uint8_t *path, size_t len) { return 1; }
 size_t kliq_config_dir(uint8_t *out, size_t cap) { return in_folder(g_get_user_config_dir(), "kliq", out, cap); }
 size_t kliq_pictures_dir(uint8_t *out, size_t cap) {
     const char *pictures = g_get_user_special_dir(G_USER_DIRECTORY_PICTURES);

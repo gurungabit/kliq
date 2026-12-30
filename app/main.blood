@@ -45,6 +45,9 @@ priv fn run(timing: bool, at_login: bool, move check: Vec<Check>) needs { ui.Win
     s.checking = !check.is_empty()
     // A check has recent captures of its own, so the user's stay as they are.
     s.recent_dir = if check.is_empty() { "${kliq_native.Desktop.config_dir()}/Recent" } else { "${check[0].dir}/Recent" }
+    // Before anything is kept in it: the folder has the settings and the recent captures.
+    let home = kliq_native.Desktop.config_dir()
+    if (try std.sys.Fs.make_dir_all(home)) is .Err(_) || !kliq_native.Desktop.lock_folder(home) { std.sys.Stdio.eprintln("Kliq's own folder could not be closed to other users") }
     load_recent(mut s)
     if check.is_empty() { let _ = (try std.sys.Fs.remove_tree(drag_folder())).ok() }
     find_recordings(mut s)

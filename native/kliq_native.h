@@ -118,6 +118,9 @@ uint32_t kliq_clipboard_text(const uint8_t *text, size_t len);
 size_t kliq_save_dialog(const uint8_t *name, size_t name_len, const uint8_t *dir, size_t dir_len, uint8_t *out, size_t cap);
 size_t kliq_folder_dialog(const uint8_t *dir, size_t dir_len, uint8_t *out, size_t cap);
 void kliq_reveal(const uint8_t *path, size_t len);  // opens a folder, or shows a file in its folder
+// Shuts everyone but this user and the system out of a folder and all in it. Only Windows needs it:
+// there a folder takes over the rights of the one it is in. 0 when it failed.
+uint32_t kliq_lock_folder(const uint8_t *path, size_t len);
 size_t kliq_config_dir(uint8_t *out, size_t cap);
 size_t kliq_pictures_dir(uint8_t *out, size_t cap);
 size_t kliq_file_stamp(uint8_t *out, size_t cap);  // local time as 2026-01-31 at 14.05.09

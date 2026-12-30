@@ -7,6 +7,7 @@ Icon=app.kliq.Kliq
 Categories=Utility;Graphics;
 Keywords=screenshot;capture;record;video;ruler;color;
 StartupNotify=false
+StartupWMClass=kliq
 Actions=area;repeat;window;display;text;record;measure;
 
 [Desktop Action area]

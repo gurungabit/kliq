@@ -77,3 +77,29 @@ test "a scrolled or zoomed picture shows the pixels under its marks" {
         }
     }
 }
+
+@target(os: "macos")
+test "details the reader left out are still covered" {
+    provide { ui.WindowHost } {
+        let (page, words) = details_page()
+        assert kliq_core.unread_words(page, words).is_empty()
+        // As Windows reads this page: nothing of the card's line, and no key.
+        let some: Vec<kliq_core.Word> = []
+        let lost: Vec<kliq_core.PxRect> = []
+        for w in words {
+            // The second half of the key is read, but only says what it is with the first.
+            if w.line == 4 || w.line == 9 && w.text != "export" || w.line == 10 { lost.push(w.at) }
+            if w.line != 4 && (w.line != 9 || w.text == "export") { some.push(w.clone()) }
+        }
+        let all = kliq_core.unread_words(page, some)
+        assert all.len() == 2
+        for w in some { all.push(w.clone()) }
+        let d = kliq_core.Document.new(page.clone())
+        assert d.cover(kliq_core.find_private(all), 0, 0) >= 5
+        let hidden = d.base()
+        for at in lost {
+            let paper = page.at(at.x, at.y)
+            for y in at.y..at.y + at.h { for x in at.x..at.x + at.w { assert page.at(x, y) == paper || hidden.at(x, y) != page.at(x, y) } }
+        }
+    }
+}

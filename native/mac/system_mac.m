@@ -268,6 +268,7 @@ static size_t folder(NSSearchPathDirectory which, NSString *child, uint8_t *out,
         return kliq_mac_copy_text([base stringByAppendingPathComponent:child], out, cap);
     }
 }
+uint32_t kliq_lock_folder(const uint8_t *path, size_t len) { return 1; }
 size_t kliq_config_dir(uint8_t *out, size_t cap) { return folder(NSApplicationSupportDirectory, @"Kliq", out, cap); }
 size_t kliq_pictures_dir(uint8_t *out, size_t cap) { return folder(NSPicturesDirectory, @"Kliq", out, cap); }
 

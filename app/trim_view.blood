@@ -47,7 +47,7 @@ priv fn trim_message(mut v: ui.View<TrimMsg>, look: Look, title: str, detail: st
 
 /// The name, and the buttons or how far the save is.
 priv fn trim_bar(t: Trim, look: Look, mut v: ui.View<TrimMsg>) {
-    let style = v.style(ui.Style { pad: ui.Insets { left: bar_inset(), right: 12.0 } })
+    let style = v.style(ui.Style { pad: ui.Insets { left: bar_inset(), right: bar_end() } })
     v.row("bar", ui.Box { style, h: .Fixed { pt: BAR }, gap: 8.0, align: .Center }) { mut v =>
         // A long name is cut off rather than pushing the buttons out.
         v.stack("name", ui.Box { style: v.style(ui.Style { clip_children: true }) }) { mut v =>

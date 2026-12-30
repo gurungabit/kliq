@@ -144,6 +144,8 @@ pub service Desktop {
     fn ask_folder(dir: str) -> Option<str>
     /// Opens a folder, or shows a file in its folder.
     fn reveal(path: str)
+    /// Keeps other users out of a folder on Windows, where a new one takes over its parent's rights.
+    fn lock_folder(path: str) -> bool
     fn config_dir() -> str
     fn pictures_dir() -> str
     /// The local date and time in a form that suits a file name.
@@ -392,6 +394,7 @@ pub layer Desktop.Live: Desktop needs { Sys } {
         if n == 0 { .None } else { .Some(text_of(buf, n)) }
     }
     fn reveal(path: str) { Sys.reveal(path) }
+    fn lock_folder(path: str) -> bool { Sys.lock_folder(path) != 0 }
     fn config_dir() -> str {
         let buf: Vec<u8> = Vec.filled(TEXT_CAP, 0u8)
         let n = Sys.config_dir(mut buf)

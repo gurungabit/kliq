@@ -164,6 +164,7 @@ pub extern service Sys {
     fn save_dialog(name: [u8], dir: [u8], mut out: [u8]) -> u64 = "kliq_save_dialog"
     fn folder_dialog(dir: [u8], mut out: [u8]) -> u64 = "kliq_folder_dialog"
     fn reveal(path: [u8]) = "kliq_reveal"
+    fn lock_folder(path: [u8]) -> u32 = "kliq_lock_folder"
     fn config_dir(mut out: [u8]) -> u64 = "kliq_config_dir"
     fn pictures_dir(mut out: [u8]) -> u64 = "kliq_pictures_dir"
     fn file_stamp(mut out: [u8]) -> u64 = "kliq_file_stamp"
