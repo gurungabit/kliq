@@ -163,6 +163,7 @@ pub extern service Sys {
 
     fn clipboard_png(png: [u8]) -> u32 = "kliq_clipboard_png"
     fn clipboard_text(text: [u8]) -> u32 = "kliq_clipboard_text"
+    fn clipboard_file(path: [u8]) -> u32 = "kliq_clipboard_file"
     fn save_dialog(name: [u8], dir: [u8], mut out: [u8]) -> u64 = "kliq_save_dialog"
     fn folder_dialog(dir: [u8], mut out: [u8]) -> u64 = "kliq_folder_dialog"
     fn reveal(path: [u8]) = "kliq_reveal"

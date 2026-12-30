@@ -239,20 +239,21 @@ typedef struct Bytes { uint8_t *data; size_t len; } Bytes;
 typedef struct Drag { char *uri; xcb_window_t over; uint32_t version; bool asked, wanted; } Drag;
 static Drag g_drag;
 static bool g_dragging;
-static Bytes g_clip;  // guarded by g_mu, like g_clip_png
-static bool g_clip_png;
+typedef enum Clip { CLIP_TEXT, CLIP_PNG, CLIP_FILE } Clip;
+static Bytes g_clip;  // guarded by g_mu, like g_clip_is; for a file its address
+static Clip g_clip_is;
 
 // Data too long for one property goes in pieces: the reader deletes each before the next comes.
 typedef struct Transfer { xcb_window_t to; xcb_atom_t prop, type; Bytes all; size_t sent; bool on; } Transfer;
 static Transfer g_transfers[4];  // only the X11 thread touches these
 #define PIECE 65536u
 
-static Bytes clip_copy(bool *png) {
+static Bytes clip_copy(Clip *is) {
     pthread_mutex_lock(&g_mu);
     Bytes b = { .data = g_clip.len ? malloc(g_clip.len) : NULL, .len = g_clip.len };
     if (b.data) memcpy(b.data, g_clip.data, b.len);
     else b.len = 0;
-    *png = g_clip_png;
+    *is = g_clip_is;
     pthread_mutex_unlock(&g_mu);
     return b;
 }
@@ -274,10 +275,34 @@ static bool give_drag(const xcb_selection_request_event_t *e, xcb_atom_t prop) {
     return true;
 }
 
+// A copied file, as a list of addresses and in the form that file managers paste.
+static bool give_file(const xcb_selection_request_event_t *e, xcb_atom_t prop) {
+    xcb_atom_t targets = kliq_linux_atom("TARGETS"), uris = kliq_linux_atom("text/uri-list"), files = kliq_linux_atom("x-special/gnome-copied-files");
+    if (e->target == targets) {
+        xcb_atom_t can[3] = { targets, uris, files };
+        xcb_change_property(g_x, XCB_PROP_MODE_REPLACE, e->requestor, prop, XCB_ATOM_ATOM, 32, 3, can);
+        return true;
+    }
+    if (e->target != uris && e->target != files) return false;
+    Clip is;
+    Bytes b = clip_copy(&is);
+    char *text = b.data && is == CLIP_FILE ? malloc(b.len + 8) : NULL;
+    if (text) {
+        int n = sprintf(text, e->target == uris ? "%.*s\r\n" : "copy\n%.*s", (int)b.len, (const char *)b.data);
+        xcb_change_property(g_x, XCB_PROP_MODE_REPLACE, e->requestor, prop, e->target, 8, (uint32_t)n, text);
+    }
+    bool ok = text != NULL;
+    free(b.data);
+    free(text);
+    return ok;
+}
+
 static bool give(const xcb_selection_request_event_t *e, xcb_atom_t prop) {
     if (e->selection == kliq_linux_atom("XdndSelection")) return give_drag(e, prop);
-    bool png;
-    Bytes b = clip_copy(&png);
+    Clip is;
+    Bytes b = clip_copy(&is);
+    if (is == CLIP_FILE) { free(b.data); return give_file(e, prop); }
+    bool png = is == CLIP_PNG;
     xcb_atom_t targets = kliq_linux_atom("TARGETS"), utf8 = kliq_linux_atom("UTF8_STRING");
     xcb_atom_t plain = kliq_linux_atom("text/plain;charset=utf-8"), image = kliq_linux_atom("image/png");
     bool ok = false;
@@ -335,7 +360,7 @@ static void on_property(const xcb_property_notify_event_t *e) {
     }
 }
 
-static uint32_t own_clipboard(const uint8_t *bytes, size_t len, bool png) {
+static uint32_t own_clipboard(const uint8_t *bytes, size_t len, Clip is) {
     if (!g_x || !bytes || len == 0 || len > UINT32_MAX) return 0;
     uint8_t *copy = malloc(len);
     if (!copy) return 0;
@@ -343,7 +368,7 @@ static uint32_t own_clipboard(const uint8_t *bytes, size_t len, bool png) {
     pthread_mutex_lock(&g_mu);
     free(g_clip.data);
     g_clip = (Bytes){ copy, len };
-    g_clip_png = png;
+    g_clip_is = is;
     pthread_mutex_unlock(&g_mu);
     xcb_atom_t clipboard = kliq_linux_atom("CLIPBOARD");
     xcb_set_selection_owner(g_x, g_owner, clipboard, XCB_CURRENT_TIME);
@@ -352,8 +377,15 @@ static uint32_t own_clipboard(const uint8_t *bytes, size_t len, bool png) {
     free(r);
     return ok ? 1u : 0u;
 }
-uint32_t kliq_clipboard_png(const uint8_t *png, size_t len) { return own_clipboard(png, len, true); }
-uint32_t kliq_clipboard_text(const uint8_t *text, size_t len) { return own_clipboard(text, len, false); }
+uint32_t kliq_clipboard_png(const uint8_t *png, size_t len) { return own_clipboard(png, len, CLIP_PNG); }
+uint32_t kliq_clipboard_text(const uint8_t *text, size_t len) { return own_clipboard(text, len, CLIP_TEXT); }
+uint32_t kliq_clipboard_file(const uint8_t *path, size_t len) {
+    char *name = kliq_linux_text(path, len), *uri = name && access(name, R_OK) == 0 ? g_filename_to_uri(name, NULL, NULL) : NULL;
+    free(name);
+    uint32_t ok = uri ? own_clipboard((const uint8_t *)uri, strlen(uri), CLIP_FILE) : 0;
+    g_free(uri);
+    return ok;
+}
 
 // Whether the program under the pointer would take the file.
 static void on_message(const xcb_client_message_event_t *e) {

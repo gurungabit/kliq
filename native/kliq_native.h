@@ -118,6 +118,8 @@ void kliq_tray_recording(int64_t seconds, uint32_t paused);
 // Clipboard, files and login
 uint32_t kliq_clipboard_png(const uint8_t *png, size_t len);
 uint32_t kliq_clipboard_text(const uint8_t *text, size_t len);
+// Copies a file itself, to paste it into a folder or a message.
+uint32_t kliq_clipboard_file(const uint8_t *path, size_t len);
 // Shows the save dialog. Returns the chosen path's length, or 0 when cancelled.
 size_t kliq_save_dialog(const uint8_t *name, size_t name_len, const uint8_t *dir, size_t dir_len, uint8_t *out, size_t cap);
 size_t kliq_folder_dialog(const uint8_t *dir, size_t dir_len, uint8_t *out, size_t cap);

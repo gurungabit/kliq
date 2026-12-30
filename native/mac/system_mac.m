@@ -204,6 +204,16 @@ uint32_t kliq_clipboard_text(const uint8_t *text, size_t len) {
     }
 }
 
+uint32_t kliq_clipboard_file(const uint8_t *path, size_t len) {
+    @autoreleasepool {
+        NSURL *url = [NSURL fileURLWithPath:kliq_mac_text(path, len)];
+        if (![url checkResourceIsReachableAndReturnError:nil]) return 0;
+        NSPasteboard *board = NSPasteboard.generalPasteboard;
+        [board clearContents];
+        return [board writeObjects:@[ url ]] ? 1u : 0u;
+    }
+}
+
 uint32_t kliq_dark(void) {
     @autoreleasepool {
         // The setting itself: NSApp's appearance can lag behind the notification.
@@ -354,8 +364,11 @@ uint32_t kliq_drag_file(const uint8_t *path, size_t len) {
         static KliqDrag *source;
         NSWindow *w = pressed_window();
         NSURL *url = [NSURL fileURLWithPath:kliq_mac_text(path, len)];
+        if (![url checkResourceIsReachableAndReturnError:nil]) return 0;
+        // A video has no picture of its own, so its icon goes along.
         NSImage *picture = [[NSImage alloc] initWithContentsOfURL:url];
-        if (!w.contentView || !picture || (NSEvent.pressedMouseButtons & 1u) == 0) return 0;
+        if (!picture) picture = [NSWorkspace.sharedWorkspace iconForFile:url.path];
+        if (!w.contentView || (NSEvent.pressedMouseButtons & 1u) == 0) return 0;
         if (!source) source = [KliqDrag new];
         source.window = w;
         NSPoint at = w.mouseLocationOutsideOfEventStream;

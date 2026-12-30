@@ -212,6 +212,7 @@ priv layer FakeDesktop: kliq_native.Desktop {
     fn show_tray(items: [kliq_native.MenuItem]) -> bool { true }
     fn copy_png(png: [u8]) -> bool { true }
     fn copy_text(text: str) -> bool { true }
+    fn copy_file(text: str) -> bool { true }
     fn ask_save(name: str, dir: str) -> Option<str> { .None }
     fn ask_folder(dir: str) -> Option<str> { .None }
     fn reveal(path: str) {}

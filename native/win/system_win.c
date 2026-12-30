@@ -510,6 +510,26 @@ uint32_t kliq_clipboard_text(const uint8_t *text, size_t len) {
     return ok ? 1u : 0u;
 }
 
+uint32_t kliq_clipboard_file(const uint8_t *path, size_t len) {
+    wchar_t *w = kliq_win_wide_path(path, len);
+    if (!w || GetFileAttributesW(w) == INVALID_FILE_ATTRIBUTES) { free(w); return 0; }
+    // The list of files ends with an empty name.
+    size_t chars = wcslen(w) + 2;
+    HGLOBAL data = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(DROPFILES) + chars * sizeof(wchar_t));
+    DROPFILES *drop = data ? GlobalLock(data) : NULL;
+    if (drop) {
+        *drop = (DROPFILES){ .pFiles = sizeof *drop, .fWide = TRUE };
+        memcpy(drop + 1, w, (chars - 1) * sizeof(wchar_t));
+        GlobalUnlock(data);
+    }
+    free(w);
+    if (!drop || !open_clipboard()) { if (data) GlobalFree(data); return 0; }
+    EmptyClipboard();
+    bool ok = put(CF_HDROP, data);
+    CloseClipboard();
+    return ok ? 1u : 0u;
+}
+
 // Dialogs and folders
 
 static void start_in(IFileDialog *dlg, const uint8_t *dir, size_t dir_len) {

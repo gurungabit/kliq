@@ -155,6 +155,8 @@ pub service Desktop {
     fn show_tray(items: [MenuItem]) -> bool
     fn copy_png(png: [u8]) -> bool
     fn copy_text(text: str) -> bool
+    /// Copies a file itself, to paste it into a folder or a message.
+    fn copy_file(path: str) -> bool
     fn ask_save(name: str, dir: str) -> Option<str>
     fn ask_folder(dir: str) -> Option<str>
     /// Opens a folder, or shows a file in its folder.
@@ -422,6 +424,7 @@ pub layer Desktop.Live: Desktop needs { Sys } {
     }
     fn copy_png(png: [u8]) -> bool { Sys.clipboard_png(png) != 0 }
     fn copy_text(text: str) -> bool { Sys.clipboard_text(text) != 0 }
+    fn copy_file(path: str) -> bool { Sys.clipboard_file(path) != 0 }
     fn ask_save(name: str, dir: str) -> Option<str> {
         let buf: Vec<u8> = Vec.filled(TEXT_CAP, 0u8)
         let n = Sys.save_dialog(name, dir, mut buf)
