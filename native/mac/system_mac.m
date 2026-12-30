@@ -367,6 +367,10 @@ uint32_t kliq_window_overlay(const uint8_t *title, size_t len) {
 uint32_t kliq_window_panel(const uint8_t *title, size_t len) {
     @autoreleasepool {
         NSWindow *w = raise_window(title, len, NSStatusWindowLevel);
+        // The toolkit puts a plain dark view behind what a panel draws, which would show around the
+        // round corners as a black box.
+        for (NSView *v in w.contentView.subviews)
+            if ([v isMemberOfClass:NSView.class]) v.hidden = YES;
         [w makeKeyAndOrderFront:nil];
         return w != nil;
     }

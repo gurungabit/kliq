@@ -2,6 +2,10 @@
 
 Each version's section becomes the text of its release, and Kliq shows its lines to people who are offered the update. Keep each line short and about what changed for them.
 
+## 0.2.2
+
+- macOS: no more black box around the capture history.
+
 ## 0.2.1
 
 - The capture history opens at the top of the screen.

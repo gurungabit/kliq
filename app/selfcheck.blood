@@ -134,6 +134,14 @@ priv fn card_showing(s: App) -> bool needs { kliq_native.Capture } {
     most <= 12
 }
 
+/// The screen in the outermost corner of the history's window, where only its faint shadow is, and
+/// below that a piece of the panel itself. The same places when it is closed.
+priv fn history_corner(s: App) -> kliq_core.Raster needs { kliq_native.Capture } {
+    let d = s.history.display ?? s.pointer_display()
+    let at = History { display: .Some(d) }.place()
+    on_screen(d, kliq_core.Area { x: at.x + 1.0, y: at.y + 1.0, w: 80.0, h: 60.0 })
+}
+
 /// Where the timer has its words.
 priv fn timer_text(d: kliq_native.Display) -> kliq_core.Area {
     let p = timer_at(d)
@@ -355,6 +363,7 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
         }
         .Panel => {
             if !s.shelf.is_empty() { s.unshelve(s.shelf[0].id) }
+            c.timer = history_corner(s)
             s.jobs.push(.History { what: .Toggle })
             c.go(.Panelled, 700)
         }
@@ -378,6 +387,16 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
                 kliq_native.Capture.leave_out(LEFT_OUT)
                 let (off, _) = difference(without, with)
                 c.say("history left out of captures", off > 1000, "${off} of ${with.w * with.h} pixels differ with it")
+            }
+            if s.see_through {
+                kliq_native.Capture.leave_out("no such window")
+                let now_there = history_corner(s)
+                kliq_native.Capture.leave_out(LEFT_OUT)
+                let part = kliq_core.PxRect { x: 0, y: 0, w: 8, h: 8 }
+                let (_, most) = difference(now_there.crop(part), c.timer.crop(part))
+                let (_, inside) = difference(now_there, c.timer)
+                let behind = c.timer.at(4, 4) >> 8
+                c.say("nothing around the round corners", most <= 12 && inside > 12, "beside them the screen differs by at most ${most} of 255, in the panel by ${inside}; behind it is ${behind}")
             }
             let id = s.history.lead
             s.jobs.push(.History { what: .Delete })
