@@ -127,25 +127,24 @@ SCShareableContent *kliq_mac_shareable(bool fresh, int32_t *err) {
     return got;
 }
 
-// Kliq's own window that no frozen screen shows.
-static NSString *g_left_out;
+// The titles of Kliq's own windows that no frozen screen shows.
+static NSArray<NSString *> *g_left_out;
 
-static NSWindow *left_out_window(void) {
-    if (!g_left_out) return nil;
-    for (NSWindow *w in NSApp.windows) if (w.visible && [w.title isEqualToString:g_left_out]) return w;
-    return nil;
-}
-
+// Those of them that are open; nil when the list is too old to have them all.
 static NSArray<SCWindow *> *left_out_in(SCShareableContent *content) {
-    NSWindow *own = left_out_window();
-    if (!own) return @[];
-    for (SCWindow *w in content.windows) if (w.windowID == (CGWindowID)own.windowNumber) return @[ w ];
-    return nil;
+    NSMutableArray<SCWindow *> *out = [NSMutableArray array];
+    for (NSWindow *own in NSApp.windows) {
+        if (!own.visible || ![g_left_out containsObject:own.title]) continue;
+        NSUInteger before = out.count;
+        for (SCWindow *w in content.windows) if (w.windowID == (CGWindowID)own.windowNumber) [out addObject:w];
+        if (out.count == before) return nil;
+    }
+    return out;
 }
 
-void kliq_leave_out(const uint8_t *title, size_t len) {
+void kliq_leave_out(const uint8_t *titles, size_t len) {
     @autoreleasepool {
-        g_left_out = kliq_mac_text(title, len);
+        g_left_out = [kliq_mac_text(titles, len) componentsSeparatedByString:@"\n"];
         // The next capture needs the window in its list, and fetching that then would delay it.
         if (!kliq_capture_allowed()) return;
         NSString *key = screens_key();

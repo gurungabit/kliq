@@ -204,6 +204,9 @@ uint32_t kliq_clipboard_text(const uint8_t *text, size_t len) {
     }
 }
 
+// Not written yet.
+uint32_t kliq_clipboard_file(const uint8_t *path, size_t len) { (void)path; (void)len; return 0; }
+
 uint32_t kliq_dark(void) {
     @autoreleasepool {
         // The setting itself: NSApp's appearance can lag behind the notification.
@@ -295,6 +298,40 @@ size_t kliq_time_text(uint64_t ms, uint8_t *out, size_t cap) {
     }
 }
 
+// Kept, because the history asks for hundreds of these at once.
+static NSDateFormatter *formatter(NSDateFormatterStyle day, NSDateFormatterStyle clock) {
+    NSDateFormatter *f = [NSDateFormatter new];
+    f.locale = NSLocale.autoupdatingCurrentLocale;
+    f.dateStyle = day;
+    f.timeStyle = clock;
+    f.doesRelativeDateFormatting = clock == NSDateFormatterNoStyle;
+    return f;
+}
+
+size_t kliq_day_text(uint64_t ms, uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        static NSDateFormatter *near, *far;
+        if (!near) {
+            near = formatter(NSDateFormatterMediumStyle, NSDateFormatterNoStyle);
+            far = [NSDateFormatter new];
+            far.locale = NSLocale.autoupdatingCurrentLocale;
+            [far setLocalizedDateFormatFromTemplate:@"EEEMMMd"];
+        }
+        NSDate *when = [NSDate dateWithTimeIntervalSince1970:(double)ms / 1000.0];
+        NSCalendar *days = NSCalendar.currentCalendar;
+        bool relative = [days isDateInToday:when] || [days isDateInYesterday:when];
+        return kliq_mac_copy_text([relative ? near : far stringFromDate:when], out, cap);
+    }
+}
+
+size_t kliq_clock_text(uint64_t ms, uint8_t *out, size_t cap) {
+    @autoreleasepool {
+        static NSDateFormatter *f;
+        if (!f) f = formatter(NSDateFormatterNoStyle, NSDateFormatterShortStyle);
+        return kliq_mac_copy_text([f stringFromDate:[NSDate dateWithTimeIntervalSince1970:(double)ms / 1000.0]], out, cap);
+    }
+}
+
 uint32_t kliq_login_item(void) { return SMAppService.mainAppService.status == SMAppServiceStatusEnabled; }
 uint32_t kliq_login_item_set(uint32_t on) {
     @autoreleasepool {
@@ -304,17 +341,27 @@ uint32_t kliq_login_item_set(uint32_t on) {
     }
 }
 
+static NSWindow *raise_window(const uint8_t *title, size_t len, NSWindowLevel level) {
+    NSString *want = kliq_mac_text(title, len);
+    for (NSWindow *w in NSApp.windows) {
+        if (![w.title isEqualToString:want]) continue;
+        w.level = level;
+        w.hasShadow = NO;
+        w.animationBehavior = NSWindowAnimationBehaviorNone;
+        return w;
+    }
+    return nil;
+}
+
 uint32_t kliq_window_overlay(const uint8_t *title, size_t len) {
+    @autoreleasepool { return raise_window(title, len, NSScreenSaverWindowLevel) != nil; }
+}
+
+uint32_t kliq_window_panel(const uint8_t *title, size_t len) {
     @autoreleasepool {
-        NSString *want = kliq_mac_text(title, len);
-        for (NSWindow *w in NSApp.windows) {
-            if (![w.title isEqualToString:want]) continue;
-            w.level = NSScreenSaverWindowLevel;
-            w.hasShadow = NO;
-            w.animationBehavior = NSWindowAnimationBehaviorNone;
-            return 1;
-        }
-        return 0;
+        NSWindow *w = raise_window(title, len, NSStatusWindowLevel);
+        [w makeKeyAndOrderFront:nil];
+        return w != nil;
     }
 }
 
@@ -355,6 +402,8 @@ uint32_t kliq_drag_file(const uint8_t *path, size_t len) {
         NSWindow *w = pressed_window();
         NSURL *url = [NSURL fileURLWithPath:kliq_mac_text(path, len)];
         NSImage *picture = [[NSImage alloc] initWithContentsOfURL:url];
+        // A recording has no picture of its own to carry.
+        if (!picture && url.path) picture = [NSWorkspace.sharedWorkspace iconForFile:url.path];
         if (!w.contentView || !picture || (NSEvent.pressedMouseButtons & 1u) == 0) return 0;
         if (!source) source = [KliqDrag new];
         source.window = w;

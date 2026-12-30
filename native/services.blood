@@ -25,8 +25,9 @@ pub service Capture {
     fn displays() -> Vec<Display>
     /// Whether windows can be see-through; some small Linux desktops draw them solid.
     fn see_through() -> bool
-    /// Keeps the app's window called `title` out of `freeze`, where the system can do that.
-    fn leave_out(title: str)
+    /// Keeps the app's windows with these titles, one per line, out of `freeze`, where the system can
+    /// do that.
+    fn leave_out(titles: str)
     fn windows() -> Vec<DesktopWindow>
     /// Every display, frozen at the same moment.
     fn freeze() -> Vec<Shot> fails { CaptureError }
@@ -155,6 +156,8 @@ pub service Desktop {
     fn show_tray(items: [MenuItem]) -> bool
     fn copy_png(png: [u8]) -> bool
     fn copy_text(text: str) -> bool
+    /// Copies a file, to be pasted into a folder or a message.
+    fn copy_file(path: str) -> bool
     fn ask_save(name: str, dir: str) -> Option<str>
     fn ask_folder(dir: str) -> Option<str>
     /// Opens a folder, or shows a file in its folder.
@@ -167,10 +170,15 @@ pub service Desktop {
     fn file_stamp() -> str
     /// When something happened, as the system writes it; `ms` counts from 1970.
     fn time_text(ms: u64) -> str
+    /// “Today”, “Yesterday”, or the day in a short form; and only the time of day.
+    fn day_text(ms: u64) -> str
+    fn clock_text(ms: u64) -> str
     fn opens_at_login() -> bool
     fn set_opens_at_login(on: bool) -> bool
     /// Raises the app's window called `title` above everything, menu bar included.
     fn raise_overlay(title: str) -> bool
+    /// The same for a window that is not as large as the display, and gives it the keyboard.
+    fn raise_panel(title: str) -> bool
     /// Whether the app's window called `title` gets what is typed.
     fn has_keyboard(title: str) -> bool
     fn activate()
@@ -288,7 +296,7 @@ priv fn read_frame(index: u32) -> Option<(FrameInfo, kliq_core.Raster)> needs { 
 pub layer Capture.Live: Capture needs { Sys } {
     fn allowed() -> bool { Sys.capture_allowed() != 0 }
     fn see_through() -> bool { Sys.see_through() != 0 }
-    fn leave_out(title: str) { Sys.leave_out(title) }
+    fn leave_out(titles: str) { Sys.leave_out(titles) }
     fn request() { Sys.capture_request() }
     fn open_settings() { Sys.capture_open_settings() }
     fn displays() -> Vec<Display> { list_displays() }
@@ -340,7 +348,7 @@ pub layer Capture.Live: Capture needs { Sys } {
 pub layer Capture.Demo: Capture needs { Sys } {
     fn allowed() -> bool { true }
     fn see_through() -> bool { true }
-    fn leave_out(_title: str) {}
+    fn leave_out(_titles: str) {}
     fn request() {}
     fn open_settings() {}
     fn displays() -> Vec<Display> { list_displays() }
@@ -422,6 +430,7 @@ pub layer Desktop.Live: Desktop needs { Sys } {
     }
     fn copy_png(png: [u8]) -> bool { Sys.clipboard_png(png) != 0 }
     fn copy_text(text: str) -> bool { Sys.clipboard_text(text) != 0 }
+    fn copy_file(path: str) -> bool { Sys.clipboard_file(path) != 0 }
     fn ask_save(name: str, dir: str) -> Option<str> {
         let buf: Vec<u8> = Vec.filled(TEXT_CAP, 0u8)
         let n = Sys.save_dialog(name, dir, mut buf)
@@ -454,9 +463,20 @@ pub layer Desktop.Live: Desktop needs { Sys } {
         let n = Sys.time_text(ms, mut buf)
         text_of(buf, n)
     }
+    fn day_text(ms: u64) -> str {
+        let buf: Vec<u8> = Vec.filled(128, 0u8)
+        let n = Sys.day_text(ms, mut buf)
+        text_of(buf, n)
+    }
+    fn clock_text(ms: u64) -> str {
+        let buf: Vec<u8> = Vec.filled(128, 0u8)
+        let n = Sys.clock_text(ms, mut buf)
+        text_of(buf, n)
+    }
     fn opens_at_login() -> bool { Sys.login_item() != 0 }
     fn set_opens_at_login(on: bool) -> bool { Sys.login_item_set(if on { 1 } else { 0 }) != 0 }
     fn raise_overlay(title: str) -> bool { Sys.window_overlay(title) != 0 }
+    fn raise_panel(title: str) -> bool { Sys.window_panel(title) != 0 }
     fn has_keyboard(title: str) -> bool { Sys.window_keyboard(title) != 0 }
     fn activate() { Sys.app_activate() }
     fn drag_file(path: str) -> bool { Sys.drag_file(path) != 0 }

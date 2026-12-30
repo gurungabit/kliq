@@ -498,6 +498,9 @@ uint32_t kliq_clipboard_png(const uint8_t *png, size_t len) {
     return ok ? 1u : 0u;
 }
 
+// Not written yet.
+uint32_t kliq_clipboard_file(const uint8_t *path, size_t len) { (void)path; (void)len; return 0; }
+
 uint32_t kliq_clipboard_text(const uint8_t *text, size_t len) {
     wchar_t *w = kliq_win_wide(text, len);
     if (!w) return 0;
@@ -639,6 +642,41 @@ size_t kliq_time_text(uint64_t ms, uint8_t *out, size_t cap) {
     return kliq_win_copy_text(all, out, cap);
 }
 
+static bool local_time(uint64_t ms, SYSTEMTIME *out) {
+    ULARGE_INTEGER ticks = { .QuadPart = ms * 10000u + 116444736000000000u };
+    FILETIME ft = { ticks.LowPart, ticks.HighPart };
+    SYSTEMTIME utc;
+    return FileTimeToSystemTime(&ft, &utc) && SystemTimeToTzSpecificLocalTime(NULL, &utc, out);
+}
+
+static bool same_day(const SYSTEMTIME *a, const SYSTEMTIME *b) { return a->wYear == b->wYear && a->wMonth == b->wMonth && a->wDay == b->wDay; }
+
+size_t kliq_day_text(uint64_t ms, uint8_t *out, size_t cap) {
+    SYSTEMTIME t, now, before;
+    wchar_t day[96] = L"";
+    if (!local_time(ms, &t)) return 0;
+    GetLocalTime(&now);
+    // Noon less a day is yesterday, also when the clocks change.
+    now.wHour = 12;
+    FILETIME ft;
+    if (!SystemTimeToFileTime(&now, &ft)) return 0;
+    ULARGE_INTEGER ticks = { .LowPart = ft.dwLowDateTime, .HighPart = ft.dwHighDateTime };
+    ticks.QuadPart -= 864000000000u;
+    ft = (FILETIME){ ticks.LowPart, ticks.HighPart };
+    if (same_day(&t, &now)) return kliq_win_copy_text(L"Today", out, cap);
+    if (FileTimeToSystemTime(&ft, &before) && same_day(&t, &before)) return kliq_win_copy_text(L"Yesterday", out, cap);
+    GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &t, L"ddd, MMM d", day, 96, NULL);
+    return kliq_win_copy_text(day, out, cap);
+}
+
+size_t kliq_clock_text(uint64_t ms, uint8_t *out, size_t cap) {
+    SYSTEMTIME t;
+    wchar_t hour[64] = L"";
+    if (!local_time(ms, &t)) return 0;
+    GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &t, NULL, hour, 64);
+    return kliq_win_copy_text(hour, out, cap);
+}
+
 // Login item and appearance, both in the user's own part of the registry
 
 static const wchar_t *RUN_KEY = L"Software\\Microsoft\\Windows\\CurrentVersion\\Run";
@@ -714,6 +752,15 @@ uint32_t kliq_window_overlay(const uint8_t *title, size_t len) {
     DWORD square = 1;  // DWMWCP_DONOTROUND
     DwmSetWindowAttribute(hwnd, 33 /* DWMWA_WINDOW_CORNER_PREFERENCE */, &square, sizeof square);
     SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    return 1;
+}
+
+uint32_t kliq_window_panel(const uint8_t *title, size_t len) {
+    if (!kliq_window_overlay(title, len)) return 0;
+    // It is on the screen already, so nothing else gives it the keyboard.
+    HWND hwnd = titled(title, len);
+    SetForegroundWindow(hwnd);
+    SetFocus(hwnd);
     return 1;
 }
 

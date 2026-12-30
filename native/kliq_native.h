@@ -81,7 +81,7 @@ size_t kliq_windows(KliqWindow *out, size_t cap);  // front to back, on the curr
 uint32_t kliq_see_through(void);
 // Names a window of Kliq's own that kliq_capture leaves out. Does nothing where the system can't
 // do that; the window then has to be closed first.
-void kliq_leave_out(const uint8_t *title, size_t len);
+void kliq_leave_out(const uint8_t *titles, size_t len);  // one per line
 
 uint32_t kliq_capture_allowed(void);
 void kliq_capture_request(void);
@@ -118,6 +118,8 @@ void kliq_tray_recording(int64_t seconds, uint32_t paused);
 // Clipboard, files and login
 uint32_t kliq_clipboard_png(const uint8_t *png, size_t len);
 uint32_t kliq_clipboard_text(const uint8_t *text, size_t len);
+// Copies a file as Finder or Explorer would, to be pasted into a folder or a message.
+uint32_t kliq_clipboard_file(const uint8_t *path, size_t len);
 // Shows the save dialog. Returns the chosen path's length, or 0 when cancelled.
 size_t kliq_save_dialog(const uint8_t *name, size_t name_len, const uint8_t *dir, size_t dir_len, uint8_t *out, size_t cap);
 size_t kliq_folder_dialog(const uint8_t *dir, size_t dir_len, uint8_t *out, size_t cap);
@@ -130,6 +132,8 @@ size_t kliq_pictures_dir(uint8_t *out, size_t cap);
 size_t kliq_file_stamp(uint8_t *out, size_t cap);  // local time as 2026-01-31 at 14.05.09
 // A moment, in milliseconds since 1970, as the user's system writes it: a time for today, else with the day.
 size_t kliq_time_text(uint64_t ms, uint8_t *out, size_t cap);
+size_t kliq_day_text(uint64_t ms, uint8_t *out, size_t cap);    // “Today”, “Yesterday”, or the day in a short form
+size_t kliq_clock_text(uint64_t ms, uint8_t *out, size_t cap);  // only the time of day
 uint32_t kliq_login_item(void);
 uint32_t kliq_login_item_set(uint32_t on);
 
@@ -270,6 +274,8 @@ uint32_t kliq_scroll(int32_t dx, int32_t dy);
 
 // Window touches the UI toolkit has no call for. `title` names one of this app's windows.
 uint32_t kliq_window_overlay(const uint8_t *title, size_t len);
+// The same for one that is not as large as the display: above the Dock, and it gets the keyboard.
+uint32_t kliq_window_panel(const uint8_t *title, size_t len);
 uint32_t kliq_window_keyboard(const uint8_t *title, size_t len);  // 1 when it gets what is typed
 void kliq_app_activate(void);
 // Drags a file out of the app's front window, for the mouse button that is already down. Returns 0
