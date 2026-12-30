@@ -91,7 +91,7 @@ What differs by desktop:
 ## Checking a build
 
 ```sh
-blood check && blood lint && blood test kliq_core && blood test kliq
+blood check && blood lint && blood test kliq_core && blood test kliq_native && blood test kliq
 cc -std=c23 -Inative tests/mix_test.c native/mix.c -lm -o /tmp/mix && /tmp/mix    # the sound mixer
 cc -std=c23 -Inative tests/gif_test.c native/gif.c -lm -o /tmp/gif && /tmp/gif    # the GIF writer
 ```

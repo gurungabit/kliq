@@ -8,13 +8,13 @@ A fast screenshot and screen recording app like Shottr, for macOS, Windows and L
 |---|---|
 | macOS | All of version 1 is built. Checked on one Mac with one display; see [Measured](#measured) |
 | Windows | Written. Kliq's C code type-checks for x86-64 and ARM64 (text recognition against Microsoft's own headers, the rest against zig's), and Blood compiles the app for it. Trimming and reading words ran here only against a stand-in for Windows. **Never run** |
-| Linux | Runs in a Debian 13 container on ARM64: X11 on a virtual screen, drawn in software. The self-check, both test suites and recording by mouse and keyboard passed; see [Measured](#measured). The self-check there covers the preview card, the live preview, the timer, the microphone and pausing too. Sidebar removal, sideways capture, Auto-scroll, the circle and the spotlight have not run there. **Not run** on a real Linux computer, on Wayland, or on x86-64, where it only compiles and links |
+| Linux | Runs in a Debian 13 container on ARM64: X11 on a virtual screen, drawn in software. The self-check, both test suites and recording by mouse and keyboard passed; see [Measured](#measured). The self-check there covers the preview card, the live preview, the timer, the microphone, pausing, hiding, trimming and GIFs too. Sidebar removal, sideways capture, Auto-scroll, the circle and the spotlight have not run there. **Not run** on a real Linux computer, on Wayland, or on x86-64, where it only compiles and links |
 
 Work is on the local branch `v1`; nothing is pushed or published. README.md has the build steps and the self-check for each platform.
 
 **Next:**
 1. Build and run the self-check on a Windows PC, then fix what it finds. The same on a real Linux desktop, on Wayland above all.
-2. On the Mac, try by hand what a program couldn't press here: shortcuts, Escape, menus, dialogs, dragging a picture into another app from the editor and from the card, Auto-scroll in apps other than Chrome (`--check DIR X,Y,W,H auto` runs it on whatever window is in front there), a second display, and starting and stopping a recording. Above all the microphone, which only the user can allow (`--check DIR X,Y,W,H mic`), and changing it in the middle, such as by unplugging a headset. Not tried yet: a recording of several hours, a disk that really fills up, and closing the lid in the middle.
+2. On the Mac, try hiding on real screenshots and trimming on real recordings, with the mouse. Try by hand what else a program couldn't press here: shortcuts, Escape, menus, dialogs, dragging a picture into another app from the editor and from the card, Auto-scroll in apps other than Chrome (`--check DIR X,Y,W,H auto` runs it on whatever window is in front there), a second display, and starting and stopping a recording. Above all the microphone, which only the user can allow (`--check DIR X,Y,W,H mic`), and changing it in the middle, such as by unplugging a headset. Not tried yet: a recording of several hours, a disk that really fills up, and closing the lid in the middle.
 3. Release work, under milestone 7.
 
 ## How it works for the user
@@ -130,12 +130,12 @@ Decisions:
 - Covers are solid. Digits under a blur or coarse pixels can be worked out by trying them all, so text already under one gets a cover too. A cover replaces the pixels before any other effect runs.
 - Whole words are covered, never parts, and each place read is first grown to the ink around it: Vision's own places cut up to 12 pixels off many words.
 - Git hashes, checksums, UUIDs, file paths and random parts of web addresses stay visible unless a label such as "API key:" stands before them. So does an unlabelled number of ten digits. Cards need a right check digit or four groups of four.
-- For this the picture is read in overlapping parts and small text twice, because Vision reads nothing in a very tall picture as a whole. "Copy text" still reads it whole.
+- For this the picture is read in overlapping parts and small text twice, because Vision reads nothing in a very tall picture as a whole. "Copy text" still reads it whole. On Linux Tesseract first gets dark text on white, small text enlarged.
 - The message counts what was hidden and always says to look again; it never says that this was all.
 - One picture is read at a time. A cover the user took away comes back when the button is pressed again.
 
 **Trimming**
-- Nothing cut off may be in the new file, not even behind an edit list. So on macOS the pictures from the start to the first key frame are encoded again and the rest copied, and the sound is always encoded again from exactly its samples. Windows and Linux encode everything again.
+- Nothing cut off may be in the new file, not even behind an edit list. So on macOS the pictures from the start to the first key frame are encoded again and the rest copied, and the sound is always encoded again from exactly its samples. Windows and Linux encode everything again. On Linux Kliq reads the index of the MP4 itself and hands GStreamer's commands only the pieces they need; the part is encoded at constant quality, which makes it about 1.6 times larger than the same stretch of the recording. An edge within 20 ms of a picture there takes the nearest one.
 - Save never touches the original and never overwrites: `… trimmed.mp4`, then `… trimmed 2.mp4`; a GIF is `….gif`. An unfinished file is called `.Kliq ….mp4.part`, also for a GIF, so that the clean-up before a recording finds what a crash left; it runs only while nothing is being saved.
 - The shortest part is half a second. Save is dimmed until something is cut; a GIF can be made of the whole recording.
 - There is no playback. Clicking the film strip shows a moment.
@@ -197,7 +197,7 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | Trimming, speed | 58 s of 1440p in about 1 s; an hour in 32 s with memory level at 45 MB; a picture while dragging in 5 to 6 ms at 1440p, 35 ms in 4K |
 | GIF | 10 s of a mostly still editor 0.6 MB, of full-screen video 20 MB: smaller than every ffmpeg setting tried, at about the same quality. 60 s of video take 14 s |
 | Auto-scroll | On a real page in Chrome on which one line goes sideways: found by itself and followed to its end, 1,800 to 3,568 columns. On a long page with a fixed header and sidebar: to the end, 8,262 rows |
-| Tests | 210 pass (108 in `core`, 102 in `app`), and the programs in `tests/` for the mixer, the GIF writer, trimming and reading words; `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
+| Tests | 234 pass (108 in `core`, 102 in `app`, 24 in `native`), and the programs in `tests/` for the mixer, the GIF writer, trimming and reading words; `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
 | Disk image | 2.3 MB |
 
 - One later run opened its first overlay in 119 ms, with a video playing and right after a new build; the middle was 47 ms.
@@ -217,6 +217,9 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | Tray (Xfce panel) | The icon turns red while recording, and its tooltip has the time |
 | Kliq killed while recording | The file is complete, and each stretch between pauses is a file |
 | Computer sound, microphone and pause | Switches and buttons by mouse; both sounds there from the first 50 ms; picture and sound equally long to 0.02 s, and to 0.08 s with all processors busy, which also leaves short holes in the sound |
+
+| Hiding | The same page as on macOS: all six details covered, no ink left, 0.53 s. Of 1,400 made-up secrets in generated pictures about 99% found, 76% with the settings for ordinary text |
+| Trimming | 40 random parts begin and end at the nearest picture, sound in step within 0.1 ms, and nothing else in the files. A picture while dragging in 33 ms at 1080p; 58 minutes of 720p in 105 s |
 
 It found four faults that compiling could not: the build script stopped on Blood's own compiler flags, killing Kliq cut the last seconds off a recording, the outline was a solid black box without a compositor, and a label in the recording bar wrapped with Linux's font. All are fixed.
 
