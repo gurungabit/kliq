@@ -314,7 +314,7 @@ static bool read_movie(int fd, Movie *m) {
         v->order = g_new(uint32_t, v->count);
         v->rank = g_new(uint32_t, v->count);
         for (uint32_t i = 0; i < v->count; i++) v->order[i] = i;
-        g_sort_array(v->order, v->count, sizeof(uint32_t), by_pts, v->all);
+        qsort_r(v->order, v->count, sizeof(uint32_t), by_pts, v->all);
         for (uint32_t i = 0; i < v->count; i++) v->rank[v->order[i]] = i;
     }
     m->length = MAX(end_of(v), m->sound.count ? end_of(&m->sound) : 0);
