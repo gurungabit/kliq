@@ -23,6 +23,40 @@ test "a note keeps every kind of mark exactly" {
     assert Note.parse(std.json.encode(n)) == .Some(n)
 }
 
+test "the note of an older Kliq has no text and has not been read" {
+    let old = Note.parse("{\"taken_ms\":5,\"scale\":2.0,\"crop\":{\"x\":0,\"y\":0,\"w\":5,\"h\":5},\"marks\":[]}")
+    assert old == .Some(Note { taken_ms: 5, scale: 2.0, crop: PxRect { x: 0, y: 0, w: 5, h: 5 } })
+}
+
+test "the text of a capture is kept as one line of limited length" {
+    assert note_text(" Total \n\n 12  Euro\n") == "Total 12 Euro" && note_text("\n").is_empty()
+    let long = ""
+    for _ in 0..4000u64 { long.push("straße ") }
+    let kept = note_text(long)
+    assert kept.len() <= 12_000 && kept.len() > 11_900 && kept.ends_with("straße")
+}
+
+test "a card keeps the proportions of its picture, but shows only part of a very long one" {
+    let r = PxRect { x: 10, y: 20, w: 1600, h: 1000 }
+    assert card_part(r) == r && card_scale(1600, 1000) == 0.3
+    let tall = card_part(PxRect { x: 10, y: 20, w: 450, h: 90000 })
+    assert tall.y == 20 && tall.w == 450 && tall.h > 990 && tall.h < 1010
+    let wide = card_part(PxRect { x: 0, y: 0, w: 5000, h: 100 })
+    assert wide.h == 100 && wide.w == 320 && wide.x == 2340
+    // A small picture is not blown up.
+    assert card_scale(40, 30) == 1.0
+}
+
+test "shrinking averages what falls into a pixel" {
+    let r = Raster.filled(8, 4, 0x000000ff)
+    r.fill_rect(PxRect { x: 4, y: 0, w: 4, h: 4 }, 0xffffffff)
+    r.fill_rect(PxRect { x: 0, y: 0, w: 2, h: 4 }, 0xc80000ff)
+    let s = r.shrunk(r.bounds(), 2, 1)
+    assert s.w == 2 && s.h == 1 && s.at(0, 0) == 0x640000ff && s.at(1, 0) == 0xffffffff
+    assert r.shrunk(PxRect { x: 4, y: 0, w: 4, h: 4 }, 4, 4) == Raster.filled(4, 4, 0xffffffff)
+    assert r.shrunk(PxRect { x: 90, y: 0, w: 4, h: 4 }, 4, 4).is_empty()
+}
+
 test "a damaged note is refused" {
     let n = Note { taken_ms: 1, scale: 2.0, crop: PxRect { x: 0, y: 0, w: 5, h: 5 }, marks: [Mark { shape: .Pen { points: [] } }] }
     assert Note.parse(std.json.encode(n)) is .None

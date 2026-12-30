@@ -1,0 +1,214 @@
+/// The history of captures and recordings: what is shown of it, where, and how the arrow keys walk
+/// over it.
+namespace kliq_core
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Shot, Film, Gif }
+
+/// Which kinds are shown.
+@derive(Copy, Eq, Show)
+pub enum Only { All, Shots, Films }
+
+pub const ONLYS: [Only; 3] = [.All, .Shots, .Films]
+
+pub fn Only.title(o: Only) -> str {
+    match o {
+        .All => "All"
+        .Shots => "Screenshots"
+        .Films => "Recordings"
+    }
+}
+
+/// One capture or recording.
+@derive(Eq)
+pub struct Item {
+    /// Never 0, and the same for as long as Kliq runs.
+    pub id: u64
+    /// When it was made, in milliseconds since 1970, and that in words.
+    pub ms: u64
+    pub day: str
+    pub clock: str
+    pub kind: Kind
+    /// Its size in pixels; 0 while it isn't known.
+    pub w: u64 = 0
+    pub h: u64 = 0
+    /// What the search looks through.
+    pub words: str = ""
+    /// The file of a recording, how long it plays, and its picture's file.
+    pub path: str = ""
+    pub long_ms: u64 = 0
+    pub card: str = ""
+}
+
+pub fn Item.is_shot(i: Item) -> bool { i.kind is .Shot }
+
+/// Whether every word of `query` is somewhere in the item. Capitals don't matter.
+pub fn Item.has(i: Item, query: str) -> bool {
+    for word in query.split(" ") {
+        if word.is_empty() { continue }
+        if (try std.text.find_fold_from(i.words, word, 0)) is .Err(_) { return false }
+    }
+    true
+}
+
+/// The places in `items` of what is shown.
+pub fn shown_of(items: Vec<Item>, only: Only, query: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..items.len() {
+        if only is .Shots && !items[i].is_shot() || only is .Films && items[i].is_shot() { continue }
+        if items[i].has(query) { out.push(i) }
+    }
+    out
+}
+
+/// Where one item is. `at` counts from where the first one starts.
+@derive(Copy, Eq, Show)
+pub struct Cell {
+    pub item: u64
+    pub at: Area
+}
+
+/// The name of a day over its items.
+@derive(Eq)
+pub struct Heading {
+    pub y: f32
+    pub text: str
+}
+
+pub struct Layout {
+    pub cells: Vec<Cell> = []
+    pub headings: Vec<Heading> = []
+    /// How long all of it is, in the direction it scrolls.
+    pub long: f32 = 0.0
+}
+
+/// The height of a picture in the row and in the grid, and of the words under it.
+pub const ROW_H: f32 = 136.0
+pub const WORDS_H: f32 = 24.0
+pub const HEADING_H: f32 = 34.0
+priv const GAP: f32 = 14.0
+priv const LINE_GAP: f32 = 12.0
+/// A picture in the grid is about this wide.
+priv const GRID_W: f32 = 200.0
+/// The narrowest one in the row still has room for its buttons.
+priv const ROW_NARROW: f32 = 112.0
+priv const ROW_BROAD: f32 = 280.0
+
+/// How wide a picture is for its height; most screens until it is known.
+pub fn Item.shape(i: Item) -> f32 { if i.w == 0 || i.h == 0 { 1.6 } else { i.w.to_f32() / i.h.to_f32() } }
+
+/// One row, newest first; every picture has its own width.
+pub fn row_layout(items: Vec<Item>, shown: Vec<u64>) -> Layout {
+    let out = Layout {}
+    let x: f32 = 0.0
+    for i in shown {
+        // Whole points, so that no picture is smeared over half a pixel.
+        let w = clamp_f(items[i].shape() * ROW_H, ROW_NARROW, ROW_BROAD).to_u64().to_f32()
+        out.cells.push(Cell { item: i, at: Area { x, y: 0.0, w, h: ROW_H } })
+        x += w + GAP
+    }
+    out.long = max_f(x - GAP, 0.0)
+    out
+}
+
+/// Days under each other, each with its name and rows of equal places in a width of `room`.
+pub fn grid_layout(items: Vec<Item>, shown: Vec<u64>, room: f32) -> Layout {
+    let out = Layout {}
+    let across = std.num.max(((room + GAP) / (GRID_W + GAP)).to_u64(), 1)
+    let w = ((room - GAP * (across - 1).to_f32()) / across.to_f32()).to_u64().to_f32()
+    let h = (w * 0.625).to_u64().to_f32()
+    let y: f32 = 0.0
+    let column: u64 = 0
+    let day = ""
+    for n in 0..shown.len() {
+        let i = shown[n]
+        if n == 0 || items[i].day != day {
+            if n > 0 { y += h + WORDS_H + LINE_GAP }
+            day = items[i].day.clone()
+            out.headings.push(Heading { y, text: day.clone() })
+            y += HEADING_H
+            column = 0
+        } else if column == across {
+            y += h + WORDS_H + LINE_GAP
+            column = 0
+        }
+        out.cells.push(Cell { item: i, at: Area { x: column.to_f32() * (w + GAP), y, w, h } })
+        column += 1
+    }
+    out.long = if shown.is_empty() { 0.0 } else { y + h + WORDS_H }
+    out
+}
+
+@derive(Copy, Eq, Show)
+pub enum Way { Left, Right, Up, Down }
+
+/// The cell an arrow key goes to from cell `from`; the same one at the edge.
+pub fn Layout.step(l: Layout, from: u64, way: Way) -> u64 {
+    match way {
+        .Left => return if from == 0 { 0 } else { from - 1 }
+        .Right => return std.num.min(from + 1, std.num.max(l.cells.len(), 1) - 1)
+        _ => {}
+    }
+    let best = from
+    // The nearest row that way, and in it the place nearest to being straight above or below.
+    let here = l.cells[from].at
+    let (row, off): (f32, f32) = (1.0e9, 1.0e9)
+    for i in 0..l.cells.len() {
+        let a = l.cells[i].at
+        let away = if way is .Up { here.y - a.y } else { a.y - here.y }
+        let aside = std.f32.abs(a.x - here.x)
+        if away <= 0.0 || away > row || away == row && aside >= off { continue }
+        best = i
+        row = away
+        off = aside
+    }
+    best
+}
+
+/// The scroll offset, near `offset`, at which `from` to `to` is in a view of `room`, with something
+/// of what comes next.
+pub fn reveal(offset: f32, from: f32, to: f32, room: f32, long: f32) -> f32 {
+    let peek: f32 = 40.0
+    let least = to + peek - room
+    let most = max_f(from - peek, 0.0)
+    let at = if least > most { most } else { clamp_f(offset, least, most) }
+    clamp_f(at, 0.0, max_f(long - room, 0.0))
+}
+
+/// The file with a recording's picture: which recording it belongs to and what is known about it.
+@derive(Copy, Eq, Show)
+pub struct FilmCard {
+    pub ms: u64
+    pub bytes: u64
+    pub long_ms: u64
+    pub w: u64
+    pub h: u64
+}
+
+pub fn FilmCard.name(c: FilmCard) -> str { "${c.ms}-${c.bytes}-${c.long_ms}-${c.w}-${c.h}.qoi" }
+
+pub fn FilmCard.parse(name: str) -> Option<FilmCard> {
+    if !name.ends_with(".qoi") { return .None }
+    let n: Vec<u64> = []
+    let stem = name[0..name.len() - 4].clone()
+    for part in stem.split("-") {
+        let one: Option<u64> = try std.num.parse_u64(part)
+        if one is .Some(v) { n.push(v) } else { return .None }
+    }
+    if n.len() != 5 { return .None }
+    .Some(FilmCard { ms: n[0], bytes: n[1], long_ms: n[2], w: n[3], h: n[4] })
+}
+
+/// The names of Kliq's recordings and GIFs among `names`, newest first, `most` at most.
+pub fn films_in(names: Vec<str>, most: u64) -> Vec<str> {
+    let all: Vec<str> = []
+    for name in names { if name.starts_with("Kliq ") && (name.ends_with(".mp4") || name.ends_with(".gif")) { all.push(name.clone()) } }
+    all.sort()
+    let out: Vec<str> = []
+    let i = all.len()
+    while i > 0 && out.len() < most {
+        i -= 1
+        out.push(all[i].clone())
+    }
+    out
+}

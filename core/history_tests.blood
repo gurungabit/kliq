@@ -1,0 +1,78 @@
+namespace kliq_core
+
+priv fn item(id: u64, day: str, kind: Kind, w: u64, h: u64, words: str) -> Item { Item { id, ms: id, day: day.clone(), clock: "10:00", kind, w, h, words: words.clone() } }
+
+priv fn some_items() -> Vec<Item> {
+    [
+        item(9, "Today", .Shot, 1600, 1000, "Invoice for Ann, total 12 Euro")
+        item(8, "Today", .Film, 1920, 1080, "Kliq 2026-12-30 at 09.00.00.mp4")
+        item(7, "Today", .Shot, 100, 4000, "error at port 8080")
+        item(6, "Today", .Shot, 4000, 100, "")
+        item(5, "Today", .Gif, 0, 0, "Kliq 2026-12-30 at 08.00.00.gif")
+        item(4, "Yesterday", .Shot, 1000, 1000, "Straße nach Köln")
+        item(3, "Mon", .Shot, 1000, 1000, "invoice")
+    ]
+}
+
+test "filters tell screenshots from recordings, and a search needs every word" {
+    let all = some_items()
+    assert shown_of(all, .All, "").len() == 7 && shown_of(all, .Shots, "") == [0, 2, 3, 5, 6] && shown_of(all, .Films, "") == [1, 4]
+    assert shown_of(all, .All, "INVOICE") == [0, 6] && shown_of(all, .All, "  ann invoice ") == [0]
+    assert shown_of(all, .All, "köln") == [5] && shown_of(all, .All, "nothing like it").is_empty()
+    // A recording is found by its name.
+    assert shown_of(all, .All, "08.00") == [4] && shown_of(all, .Shots, "08.00").is_empty()
+}
+
+test "the row gives each picture its own width, within limits" {
+    let all = some_items()
+    let l = row_layout(all, [0, 1, 2, 3])
+    assert l.cells.len() == 4 && l.headings.is_empty()
+    assert l.cells[0].at.w == 217.0 && l.cells[2].at.w == 112.0 && l.cells[3].at.w == 280.0
+    for i in 1..4u64 { assert l.cells[i].at.x > l.cells[i - 1].at.right() && l.cells[i].at.h == ROW_H }
+    assert l.long == l.cells[3].at.right()
+    assert row_layout(all, []).long == 0.0
+}
+
+test "the grid starts a row for each day and names it" {
+    let all = some_items()
+    let l = grid_layout(all, shown_of(all, .All, ""), 944.0)
+    assert l.headings.len() == 3 && l.headings[0].text == "Today" && l.headings[2].text == "Mon"
+    // Four in a row, the fifth under the first.
+    assert l.cells[3].at.y == l.cells[0].at.y && l.cells[3].at.right() <= 944.0
+    assert l.cells[4].at.x == 0.0 && l.cells[4].at.y > l.cells[0].at.bottom() + WORDS_H
+    assert l.headings[1].y > l.cells[4].at.bottom() + WORDS_H && l.cells[5].at.y == l.headings[1].y + HEADING_H
+    assert l.long == l.cells[6].at.bottom() + WORDS_H
+    // Even the narrowest room shows one a row.
+    let thin = grid_layout(all, [0, 1], 120.0)
+    assert thin.cells[1].at.x == 0.0 && thin.cells[0].at.w == 120.0
+}
+
+test "the arrow keys walk over the rows and stop at the edges" {
+    let all = some_items()
+    let l = grid_layout(all, shown_of(all, .All, ""), 944.0)
+    assert l.step(0, .Left) == 0 && l.step(0, .Right) == 1 && l.step(3, .Right) == 4 && l.step(6, .Right) == 6
+    assert l.step(0, .Down) == 4 && l.step(2, .Down) == 4 && l.step(4, .Down) == 5 && l.step(5, .Down) == 6 && l.step(6, .Down) == 6
+    assert l.step(6, .Up) == 5 && l.step(4, .Up) == 0 && l.step(0, .Up) == 0
+    let row = row_layout(all, [0, 1, 2])
+    assert row.step(1, .Down) == 1 && row.step(1, .Up) == 1 && Layout {}.step(0, .Right) == 0
+}
+
+test "a view scrolls no further than it must" {
+    assert reveal(0.0, 100.0, 200.0, 500.0, 2000.0) == 0.0
+    assert reveal(0.0, 600.0, 700.0, 500.0, 2000.0) == 240.0
+    assert reveal(900.0, 600.0, 700.0, 500.0, 2000.0) == 560.0
+    assert reveal(0.0, 1900.0, 2000.0, 500.0, 2000.0) == 1500.0
+    assert reveal(50.0, 0.0, 100.0, 500.0, 300.0) == 0.0
+}
+
+test "the file of a recording's picture says what is known about the recording" {
+    let c = FilmCard { ms: 1798550000123, bytes: 77, long_ms: 42000, w: 1920, h: 1080 }
+    assert FilmCard.parse(c.name()) == .Some(c)
+    for bad in ["", "1-2-3-4.qoi", "1-2-3-4-5-6.qoi", "1-2-x-4-5.qoi", "1-2-3-4-5.png"] { assert FilmCard.parse(bad) is .None }
+}
+
+test "only Kliq's own recordings count, newest first" {
+    let names: Vec<str> = ["Kliq 2026-12-01 at 10.00.00.mp4", "holiday.mp4", "Kliq 2026-12-30 at 10.00.00.gif", "Kliq 2026-12-30 at 10.00.00.png", "Kliq 2026-12-12 at 10.00.00 trimmed.mp4"]
+    assert films_in(names, 9) == ["Kliq 2026-12-30 at 10.00.00.gif", "Kliq 2026-12-12 at 10.00.00 trimmed.mp4", "Kliq 2026-12-01 at 10.00.00.mp4"]
+    assert films_in(names, 1).len() == 1
+}
