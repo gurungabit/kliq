@@ -1,0 +1,416 @@
+/// The history: a panel over the screen with the captures and recordings so far, as one row of large
+/// pictures or as a grid by days with a search.
+namespace kliq
+
+/// A picture of the history; `picture` only holds pixels until they are a texture.
+pub struct Shown {
+    pub id: u64
+    pub picture: kliq_core.Raster = kliq_core.Raster.empty()
+    pub texture: ui.ImageId = ui.ImageId.none()
+}
+
+pub struct History {
+    /// The display it is on; `None` while it is closed.
+    pub display: Option<kliq_native.Display> = .None
+    pub grid: bool = false
+    /// Stays when another app is used.
+    pub pinned: bool = false
+    pub only: kliq_core.Only = .All
+    pub field: ui.TextField = ui.TextField {}
+    /// What is typed goes into the search.
+    pub searching: bool = false
+    /// Everything there is, newest first, and the places in it of what is shown.
+    pub items: Vec<kliq_core.Item> = []
+    pub shown: Vec<u64> = []
+    /// The picked items; the arrow keys go on from `lead`, and Shift picks from `anchor` to there.
+    pub picked: Vec<u64> = []
+    pub lead: u64 = 0
+    pub anchor: u64 = 0
+    /// Where the pointer is on the pictures, and the item it holds.
+    pub pointer: Option<kliq_core.Pos> = .None
+    pub grip: Option<(u64, kliq_core.Pos)> = .None
+    /// How far it is scrolled.
+    pub offset: f32 = 0.0
+    /// Deleted captures, one entry for each time. Their files go when the panel closes.
+    pub gone: Vec<Vec<Recent>> = []
+    pub pictures: Vec<Shown> = []
+    /// Items whose picture can't be had.
+    pub bad: Vec<u64> = []
+    /// It had the keyboard, so losing it means that another app is used.
+    pub typed: bool = false
+    /// Something is being dragged out of it, until the pointer is back.
+    pub dragging: bool = false
+    /// The word for today, as the items have it.
+    pub today: str = ""
+    /// The files of recordings; an id counts places in it.
+    pub paths: Vec<str> = []
+    /// The recording whose picture is being fetched.
+    pub filming: u64 = 0
+    /// Captures that have not been read for the search yet.
+    pub unread: u64 = 0
+    pub touched_ns: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum CardAct { Copy, Save, Delete, Open, Reveal }
+
+pub enum HistoryMsg {
+    Grid
+    Pin
+    Close
+    Only { o: kliq_core.Only }
+    Search
+    Type { change: ui.FieldChange }
+    /// Enter or the down arrow in the search: on to what was found.
+    Found
+    Escape
+    Step { way: kliq_core.Way, more: bool }
+    All
+    Undo
+    Press { p: kliq_core.Pos, twice: bool, one: bool, range: bool }
+    Point { p: kliq_core.Pos }
+    LetGo
+    Leave
+    Wheel { by: f32 }
+    /// With the picked item, or the one whose button was pressed.
+    Lead { act: CardAct }
+    Act { id: u64, act: CardAct }
+    Watch
+}
+
+/// What only the operating system can do for the history.
+@derive(Copy, Eq)
+pub enum HistoryJob {
+    Toggle
+    /// Puts the open panel in front and gives it the keyboard.
+    Front
+    Watch
+    /// Fetches the pictures that are missing.
+    Fill
+    Act { id: u64, act: CardAct }
+    Delete
+    Undo
+    Drag { id: u64 }
+    Close
+}
+
+pub const HISTORY_TITLE: str = "Kliq history"
+/// The windows that a capture leaves out, where the system can do that.
+pub const LEFT_OUT: str = "${SHELF_TITLE}\n${HISTORY_TITLE}"
+
+/// Ids of recordings start here; those of captures are their moments.
+pub const FILM_ID: u64 = 1 << 62
+
+/// Room around the panel for its shadow, and inside beside the pictures.
+priv const HISTORY_EDGE: f32 = 24.0
+const HISTORY_PAD: f32 = 18.0
+const HISTORY_BAR: f32 = 50.0
+/// Above the row, for the ring around a picked picture.
+priv const HISTORY_TOP: f32 = 4.0
+priv const HISTORY_FOOT: f32 = 10.0
+
+pub fn App.history_open(s: App) -> bool { s.history.display is .Some(_) }
+
+/// Whether the panel is on the screen: not under the overlay, and not while it would end up in a
+/// scrolling capture or a recording.
+pub fn App.history_shown(s: App) -> bool {
+    if !s.history_open() || s.overlay.is_open() || s.waiting is .Some(_) { return false }
+    !is_linux() || (s.scrolling.is_empty() && s.recording.is_empty())
+}
+
+/// The size of the panel itself.
+pub fn History.panel(h: History) -> ui.Size {
+    let .Some(d) = h.display else { return ui.Size { w: 1.0, h: 1.0 } }
+    let w = kliq_core.min_f(d.w - HISTORY_EDGE * 2.0, 1016.0).to_u64().to_f32()
+    let row = HISTORY_BAR + HISTORY_TOP + kliq_core.ROW_H + kliq_core.WORDS_H + HISTORY_FOOT
+    ui.Size { w, h: if h.grid { kliq_core.max_f(kliq_core.min_f(d.h - 180.0, 640.0).to_u64().to_f32(), row) } else { row } }
+}
+
+pub fn History.size(h: History) -> ui.Size {
+    let p = h.panel()
+    ui.Size { w: p.w + HISTORY_EDGE * 2.0, h: p.h + HISTORY_EDGE * 2.0 }
+}
+
+/// Above the Dock or the taskbar, in the middle of the display.
+pub fn History.place(h: History) -> kliq_core.Pos {
+    let .Some(d) = h.display else { return kliq_core.Pos.new(0.0, 0.0) }
+    let size = h.size()
+    let up: f32 = if is_mac() { 96.0 } else { 64.0 }
+    kliq_core.Pos.new(((d.w - size.w) / 2.0).to_i64().to_f32(), kliq_core.max_f(d.h - size.h - up + HISTORY_EDGE, 0.0).to_u64().to_f32())
+}
+
+/// Where the pictures are in the panel.
+pub fn History.view(h: History) -> kliq_core.Area {
+    let p = h.panel()
+    kliq_core.Area { x: 0.0, y: HISTORY_BAR, w: p.w, h: p.h - HISTORY_BAR - (if h.grid { 0.0 } else { HISTORY_FOOT }) }
+}
+
+pub fn History.layout(h: History) -> kliq_core.Layout {
+    if h.grid { kliq_core.grid_layout(h.items, h.shown, h.panel().w - HISTORY_PAD * 2.0) } else { kliq_core.row_layout(h.items, h.shown) }
+}
+
+/// How much of the layout is seen at once, and how long it is with some room at its end.
+priv fn History.room(h: History) -> f32 { if h.grid { h.view().h - HISTORY_PAD } else { h.view().w - HISTORY_PAD * 2.0 } }
+
+pub fn History.most(h: History, l: kliq_core.Layout) -> f32 { kliq_core.max_f(l.long - h.room(), 0.0) }
+
+/// Where a cell is now, counted from the corner of `view`.
+pub fn History.on_view(h: History, a: kliq_core.Area) -> kliq_core.Area {
+    if h.grid { a.moved(HISTORY_PAD, 0.0 - h.offset) } else { a.moved(HISTORY_PAD - h.offset, HISTORY_TOP) }
+}
+
+/// The places in the layout's cells that are on the view, or within `beside` of it.
+pub fn History.seen(h: History, l: kliq_core.Layout, beside: f32) -> Vec<u64> {
+    let v = h.view()
+    let out: Vec<u64> = []
+    for i in 0..l.cells.len() {
+        let a = h.on_view(l.cells[i].at)
+        let (from, to, long) = if h.grid { (a.y, a.bottom() + kliq_core.WORDS_H, v.h) } else { (a.x, a.right(), v.w) }
+        if to > 0.0 - beside && from < long + beside { out.push(i) }
+    }
+    out
+}
+
+/// A picture's place together with the words under it.
+fn with_words(a: kliq_core.Area) -> kliq_core.Area { kliq_core.Area { h: a.h + kliq_core.WORDS_H, ..a } }
+
+/// The item under a point of the view; 0 when there is none. The words under a picture are part of it.
+pub fn History.item_at(h: History, p: kliq_core.Pos) -> u64 {
+    let l = h.layout()
+    for i in h.seen(l, 0.0) {
+        let a = h.on_view(l.cells[i].at)
+        if with_words(a).contains(p) { return h.items[l.cells[i].item].id }
+    }
+    0
+}
+
+/// The item with the pointer on it; 0 when there is none.
+pub fn History.over(h: History) -> u64 { if h.pointer is .Some(p) { h.item_at(p) } else { 0 } }
+
+pub fn History.find(h: History, id: u64) -> Option<u64> {
+    for i in 0..h.items.len() { if h.items[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The place of item `id` among those shown.
+fn History.rank(h: History, id: u64) -> Option<u64> {
+    for i in 0..h.shown.len() { if h.items[h.shown[i]].id == id { return .Some(i) } }
+    .None
+}
+
+fn History.id_of(h: History, rank: u64) -> u64 { h.items[h.shown[rank]].id }
+
+/// Works out what is shown after the items, the filter or the search changed.
+pub fn History.sort_out(mut h: History) {
+    h.shown = kliq_core.shown_of(h.items, h.only, if h.grid { h.field.value } else { "" })
+    let left: Vec<u64> = []
+    for id in h.picked { if h.rank(id) is .Some(_) { left.push(id) } }
+    h.picked = move left
+    if h.rank(h.lead) is .None { h.lead = if h.picked.is_empty() { 0 } else { h.picked[0] } }
+    if h.rank(h.anchor) is .None { h.anchor = h.lead }
+    h.offset = kliq_core.clamp_f(h.offset, 0.0, h.most(h.layout()))
+}
+
+fn History.pick(mut h: History, id: u64) {
+    h.picked = if id == 0 { [] } else { [id] }
+    h.lead = id
+    h.anchor = id
+}
+
+/// Picks everything from the anchor to `id`.
+priv fn History.pick_to(mut h: History, id: u64) {
+    let .Some(to) = h.rank(id) else { return }
+    let .Some(from) = h.rank(h.anchor) else {
+        h.pick(id)
+        return
+    }
+    let all: Vec<u64> = []
+    for i in std.num.min(from, to)..std.num.max(from, to) + 1 { all.push(h.id_of(i)) }
+    h.picked = move all
+    h.lead = id
+}
+
+/// Scrolls until the item the keys are on is seen.
+fn History.follow(mut h: History) {
+    let .Some(i) = h.rank(h.lead) else { return }
+    let l = h.layout()
+    let a = l.cells[i].at
+    let (from, to) = if h.grid { (a.y, a.bottom() + kliq_core.WORDS_H) } else { (a.x, a.right()) }
+    h.offset = kliq_core.reveal(h.offset, from, to, h.room(), l.long)
+}
+
+fn History.step(mut h: History, way: kliq_core.Way, more: bool) {
+    if h.shown.is_empty() { return }
+    let to = if h.rank(h.lead) is .Some(i) { h.id_of(h.layout().step(i, way)) } else { h.id_of(0) }
+    if more { h.pick_to(to) } else { h.pick(to) }
+    h.follow()
+}
+
+priv fn History.press(mut h: History, p: kliq_core.Pos, one: bool, range: bool) {
+    h.searching = false
+    let id = h.item_at(p)
+    if id == 0 {
+        if !one && !range { h.pick(0) }
+        return
+    }
+    if range {
+        h.pick_to(id)
+    } else if one {
+        let was = h.picked.contains(id)
+        let rest: Vec<u64> = []
+        for other in h.picked { if other != id { rest.push(other) } }
+        if !was { rest.push(id) }
+        h.picked = move rest
+        h.lead = if !was { id } else if h.picked.is_empty() { 0 } else { h.picked[h.picked.len() - 1] }
+        h.anchor = h.lead
+    } else {
+        h.pick(id)
+        h.grip = .Some((id, p))
+    }
+}
+
+/// The place of the search field, for the keyboard.
+pub fn search_id() -> ui.Id { ui.key("history").child("place").child("panel").child("bar").child("search").child("field") }
+
+/// Switches between the row and the grid. Both begin with the picked item in sight.
+fn History.turn(mut h: History, grid: bool) {
+    h.grid = grid
+    h.searching = false
+    h.pointer = .None
+    h.offset = 0.0
+    h.sort_out()
+    h.follow()
+}
+
+pub fn update_history(mut s: App, move m: HistoryMsg, mut cmds: ui.Cmds<Msg>) {
+    if !s.history_open() { return }
+    if !(m is .Watch) { s.history.touched_ns = 0 }
+    if m is .Point { .. } || m is .Press { .. } { s.history.dragging = false }
+    match move m {
+        .Grid => s.history.turn(!s.history.grid)
+        .Pin => s.history.pinned = !s.history.pinned
+        .Close => s.jobs.push(.History { what: .Close })
+        .Only { o } => {
+            s.history.only = o
+            s.history.offset = 0.0
+            s.history.sort_out()
+        }
+        .Search => {
+            if !s.history.grid { s.history.turn(true) }
+            s.history.searching = true
+            cmds.focus(search_id())
+        }
+        .Type { change } => {
+            let _ = s.history.field.apply_change(change)
+            s.history.offset = 0.0
+            s.history.sort_out()
+        }
+        .Found => {
+            s.history.searching = false
+            if s.history.picked.is_empty() && !s.history.shown.is_empty() { s.history.step(.Right, false) }
+        }
+        .Escape => {
+            if s.history.searching || !s.history.field.value.is_empty() {
+                s.history.field = ui.TextField {}
+                s.history.searching = false
+                s.history.sort_out()
+            } else {
+                s.jobs.push(.History { what: .Close })
+            }
+        }
+        .Step { way, more } => s.history.step(way, more)
+        .All => {
+            let all: Vec<u64> = []
+            for i in s.history.shown { all.push(s.history.items[i].id) }
+            s.history.picked = move all
+        }
+        .Undo => s.jobs.push(.History { what: .Undo })
+        .Press { p, twice, one, range } => {
+            s.history.pointer = .Some(p)
+            let id = s.history.item_at(p)
+            if twice && id != 0 && !one && !range {
+                s.jobs.push(.History { what: .Act { id, act: .Open } })
+            } else {
+                s.history.press(p, one, range)
+            }
+        }
+        .Point { p } => {
+            s.history.pointer = .Some(p)
+            if s.history.grip is .Some((id, from)) && from.dist(p) >= MIN_DRAG {
+                s.history.grip = .None
+                s.jobs.push(.History { what: .Drag { id } })
+            }
+        }
+        .LetGo => s.history.grip = .None
+        .Leave => {
+            s.history.pointer = .None
+            s.history.grip = .None
+        }
+        .Wheel { by } => s.history.offset = kliq_core.clamp_f(s.history.offset + by, 0.0, s.history.most(s.history.layout()))
+        .Lead { act } => {
+            if act is .Delete {
+                if !s.history.picked.is_empty() { s.jobs.push(.History { what: .Delete }) }
+            } else if s.history.lead != 0 {
+                s.jobs.push(.History { what: .Act { id: s.history.lead, act } })
+            }
+        }
+        .Act { id, act } => {
+            s.history.pick(id)
+            s.jobs.push(.History { what: if act is .Delete { .Delete } else { .Act { id, act } } })
+        }
+        .Watch => s.jobs.push(.History { what: .Watch })
+    }
+}
+
+/// Declares the panel and the look at who has the keyboard.
+pub fn history_window(s: App, mut sh: ui.app.Shell<Win, Msg>) {
+    if !s.history_shown() { return }
+    let .Some(d) = s.history.display else { return }
+    let at = s.history.place()
+    let size = s.history.size()
+    sh.window_with(.History, HISTORY_TITLE, ui.app.WindowSpec {
+        kind: .FloatingPanel { size, origin: .Some(window_origin(d, at.moved(d.x, d.y), size, is_mac())), focus: typed_into(true) }
+        motion: .Instant
+        capacity: 1024
+    })
+    sh.every("history", std.time.millis(200), .History { m: .Watch })
+}
+
+/// The item whose picture is to be fetched next; 0 when all that are seen have one.
+pub fn History.wish(h: History, films: bool) -> u64 {
+    let l = h.layout()
+    for i in h.seen(l, 0.0) {
+        let it = h.items[l.cells[i].item]
+        if h.bad.contains(it.id) || h.has_picture(it.id) { continue }
+        // Another program has to open it, one at a time.
+        if it.kind is .Film && it.card.is_empty() && !films { continue }
+        return it.id
+    }
+    0
+}
+
+pub fn History.has_picture(h: History, id: u64) -> bool {
+    for p in h.pictures { if p.id == id { return true } }
+    false
+}
+
+pub fn History.texture(h: History, id: u64) -> ui.ImageId {
+    for p in h.pictures { if p.id == id { return p.texture } }
+    ui.ImageId.none()
+}
+
+/// Forgets the pictures of items that are far from the view, and returns their textures.
+pub fn History.let_go(mut h: History) -> Vec<ui.ImageId> {
+    let l = h.layout()
+    let near: Vec<u64> = []
+    for i in h.seen(l, h.room()) { near.push(h.items[l.cells[i].item].id) }
+    let out: Vec<ui.ImageId> = []
+    let kept: Vec<Shown> = []
+    let all = move h.pictures
+    h.pictures = []
+    for p in move all {
+        if near.contains(p.id) { kept.push(move p) } else if !p.texture.is_none() { out.push(p.texture) }
+    }
+    h.pictures = move kept
+    out
+}

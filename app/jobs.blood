@@ -5,13 +5,10 @@ priv const MENU_ACTIONS: u32 = 1
 priv const MENU_SETTINGS: u32 = 20
 priv const MENU_FOLDER: u32 = 21
 priv const MENU_QUIT: u32 = 22
-priv const MENU_DELETE_RECENT: u32 = 23
 priv const MENU_PAUSE: u32 = 24
 priv const MENU_UPDATE: u32 = 25
 /// The timer's choices count up from here.
 priv const MENU_TIMER: u32 = 30
-/// The recent captures count up from here.
-priv const MENU_RECENT: u32 = 100
 /// The older recordings count up from here.
 priv const MENU_CLIP: u32 = 200
 
@@ -28,10 +25,9 @@ pub fn queue_event(mut s: App, e: kliq_native.Event) {
             MENU_FOLDER => s.jobs.push(.ShowFolder)
             MENU_QUIT => s.jobs.push(.Quit)
             MENU_UPDATE => s.jobs.push(.Update { what: if s.updates.found is .Some(_) { .Offer } else { .Check { shown: false } } })
-            MENU_DELETE_RECENT => s.jobs.push(.DeleteRecent)
             MENU_PAUSE => if !s.recording.is_empty() { s.jobs.push(.PauseRecording { on: !(s.recording[0].phase is .Paused) }) }
             _ if id >= MENU_CLIP => s.jobs.push(.Trim { what: .Old { index: (id - MENU_CLIP).to_u64() } })
-            _ => if id >= MENU_TIMER && id < MENU_TIMER + WAITS.len().to_u32() { s.jobs.push(.StartTimer { seconds: WAITS[(id - MENU_TIMER).to_u64()] }) } else if id >= MENU_RECENT { s.jobs.push(.Reopen { index: (id - MENU_RECENT).to_u64() }) } else if id >= MENU_ACTIONS { start_action(mut s, id - MENU_ACTIONS, 0) }
+            _ => if id >= MENU_TIMER && id < MENU_TIMER + WAITS.len().to_u32() { s.jobs.push(.StartTimer { seconds: WAITS[(id - MENU_TIMER).to_u64()] }) } else if id >= MENU_ACTIONS { start_action(mut s, id - MENU_ACTIONS, 0) }
         }
         .DisplaysChanged => s.jobs.push(.Rearrange)
         .TextReady { ticket } => s.jobs.push(.TextReady { ticket })
@@ -82,28 +78,27 @@ pub fn run_job(mut s: App, mut r: ui.app.Runner<Win, Msg>, move job: Job) needs 
                 if s.editors[i].id != id || s.editors[i].kept != 0 { continue }
                 let kept = keep_or_tell(mut s, s.editors[i].doc.clone(), s.editors[i].scale)
                 s.editors[i].kept = kept
-                show_menu(mut s)
+                refresh_history(mut s)
             }
         }
         .Leave => write_down(mut s)
         .Deliver => deliver(mut s)
         .Reopen { index } => open_recent(mut s, index)
-        .DeleteRecent => {
-            delete_recent(mut s)
-            show_menu(mut s)
-        }
+        .History { what } => history_job(mut s, what)
+        .ReadCapture => read_capture_text(mut s)
+        .KeepTexts => keep_texts(mut s)
         .Tidy => {
             // Even without a change: “today” in the menu may have become “yesterday”.
-            let _ = drop_old(mut s)
+            if drop_old(mut s) { refresh_history(mut s) }
             show_menu(mut s)
         }
         .WatchScroll => watch_scroll(mut s)
         .KeepCard { id } => {
             let .Some(i) = s.card(id) else { return }
-            kliq_native.Capture.leave_out(SHELF_TITLE)
+            kliq_native.Capture.leave_out(LEFT_OUT)
             let kept = keep_or_tell(mut s, kliq_core.Document.new(s.shelf[i].image.crop(s.shelf[i].image.bounds())), s.shelf[i].display.scale)
             s.shelf[i].kept = kept
-            show_menu(mut s)
+            refresh_history(mut s)
             time_card(mut s, i, CARD_NS)
         }
         .TimeCard { id, for_ns } => if s.card(id) is .Some(i) { time_card(mut s, i, for_ns) }
@@ -205,17 +200,18 @@ priv fn write_file(path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.
 }
 
 /// Everything that has to be written before Kliq ends.
-pub fn finish(mut s: App) needs { std.sys.Fs, std.sys.Clock, kliq_native.Clips, kliq_native.Desktop, kliq_native.Recorder } {
+pub fn finish(mut s: App) needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, kliq_native.Clips, kliq_native.Desktop, kliq_native.Recorder } {
     // Also ends a save, and waits until its unfinished file is gone.
     if !s.trim.is_empty() { kliq_native.Clips.close() }
     stop_recording(mut s, "")
     if !s.recording.is_empty() && s.recording[0].phase is .Stopping { kliq_native.Recorder.wait() }
     while !s.editors.is_empty() { s.leave(0) }
     write_down(mut s)
+    close_history(mut s)
 }
 
-/// Keeps the marks of closed editors with their recent captures.
-priv fn write_down(mut s: App) needs { std.sys.Fs, std.sys.Clock, kliq_native.Desktop } {
+/// Keeps the marks of closed editors with their captures.
+priv fn write_down(mut s: App) needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, kliq_native.Desktop } {
     let gone = move s.leaving
     s.leaving = []
     let changed = false
@@ -225,16 +221,19 @@ priv fn write_down(mut s: App) needs { std.sys.Fs, std.sys.Clock, kliq_native.De
             // Closed before the job that keeps it ran.
             changed = keep_capture(mut s, e.doc, e.scale) != 0 || changed
         } else {
-            changed = note_changes(mut s, e.kept, e.doc) || changed
+            if note_changes(mut s, e.kept, e.doc) {
+                forget_picture(mut s, e.kept)
+                changed = true
+            }
         }
     }
-    if changed { show_menu(mut s) }
+    if changed { refresh_history(mut s) }
 }
 
 /// `keep_capture`, with a message when captures should be kept but this one can't be.
 priv fn keep_or_tell(mut s: App, doc: kliq_core.Document, scale: f32) -> u64 needs { ui.WindowHost, kliq_native.Capture, std.sys.Fs, std.sys.Clock } {
     let kept = keep_capture(mut s, doc, scale)
-    if kept == 0 && !(s.settings.keep is .Off) { tell(mut s, "Could not add this to the recent captures") }
+    if kept == 0 && !(s.settings.keep is .Off) { tell(mut s, "Could not add this to the history") }
     kept
 }
 
@@ -256,27 +255,8 @@ priv fn open_recent(mut s: App, index: u64) needs { ui.WindowHost, kliq_native.C
     if reopen(mut s, index) {
         kliq_native.Desktop.activate()
     } else {
-        show_menu(mut s)
         tell(mut s, "This capture could not be read")
     }
-}
-
-/// The recent captures as one line of the menu.
-priv fn recent_line(s: App) -> kliq_native.MenuItem needs { kliq_native.Desktop } {
-    let items: Vec<kliq_native.MenuItem> = []
-    for i in 0..s.recent.len() {
-        let r = s.recent[i]
-        items.push(kliq_native.MenuItem {
-            id: MENU_RECENT + i.to_u32()
-            label: kliq_native.Desktop.time_text(r.note.taken_ms)
-            picture: r.small.crop(r.small.bounds())
-        })
-    }
-    if !items.is_empty() {
-        items.push(kliq_native.MenuItem {})
-        items.push(kliq_native.MenuItem { id: MENU_DELETE_RECENT, label: "Delete all recent captures" })
-    }
-    kliq_native.MenuItem { label: "Recent captures", items: move items }
 }
 
 /// Registers every hotkey again and rebuilds the tray menu, which shows them.
@@ -296,6 +276,8 @@ pub fn show_menu(mut s: App) needs { kliq_native.Desktop } {
     let paused = !s.recording.is_empty() && s.recording[0].phase is .Paused
     let running = paused || !s.recording.is_empty() && s.recording[0].phase is .Running
     for a in kliq_core.ACTIONS {
+        // It is no capture, so it comes further down.
+        if a is .History { continue }
         let label = if running && a is .Record { "Stop recording" } else { a.title() }
         items.push(kliq_native.MenuItem { id: MENU_ACTIONS + a.index().to_u32(), label, keys: s.settings.hotkey(a) })
         if running && a is .Record { items.push(kliq_native.MenuItem { id: MENU_PAUSE, label: if paused { "Resume recording" } else { "Pause recording" } }) }
@@ -304,7 +286,8 @@ pub fn show_menu(mut s: App) needs { kliq_native.Desktop } {
     for i in 0..WAITS.len() { waits.push(kliq_native.MenuItem { id: MENU_TIMER + i.to_u32(), label: "${WAITS[i]} seconds" }) }
     items.push(kliq_native.MenuItem { label: "Capture with a timer", items: move waits })
     items.push(kliq_native.MenuItem {})
-    if !(s.settings.keep is .Off) || !s.recent.is_empty() { items.push(recent_line(s)) }
+    let history: kliq_core.Action = .History
+    items.push(kliq_native.MenuItem { id: MENU_ACTIONS + history.index().to_u32(), label: "${history.title()}…", keys: s.settings.hotkey(history) })
     if !s.old_clips.is_empty() { items.push(kliq_native.MenuItem { label: "Trim a recording", items: old_clip_lines(s, MENU_CLIP) }) }
     items.push(kliq_native.MenuItem { id: MENU_FOLDER, label: "Open save folder" })
     items.push(kliq_native.MenuItem { id: MENU_SETTINGS, label: "Settings…" })
@@ -326,7 +309,17 @@ priv fn count_down(mut s: App) needs { ui.WindowHost } {
     s.waiting = .Some((.Area, ui.WindowHost.now_ns() + CLEAR_NS))
 }
 
-priv fn start(mut s: App, mut r: ui.app.Runner<Win, Msg>, a: kliq_core.Action) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Recorder } {
+priv fn start(mut s: App, mut r: ui.app.Runner<Win, Msg>, a: kliq_core.Action) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, kliq_native.Recorder, std.sys.Fs } {
+    if a is .History {
+        // Not over a frozen screen, and not where it would be in the picture.
+        if s.overlay.is_open() || s.waiting is .Some(_) { return }
+        if is_linux() && !(s.scrolling.is_empty() && s.recording.is_empty()) {
+            tell(mut s, "Stop the recording first")
+        } else {
+            s.jobs.push(.History { what: .Toggle })
+        }
+        return
+    }
     let cleared = s.waiting is .Some(_)
     s.waiting = .None
     s.countdown = .None
@@ -339,8 +332,10 @@ priv fn start(mut s: App, mut r: ui.app.Runner<Win, Msg>, a: kliq_core.Action) n
         return
     }
     if !s.scrolling.is_empty() { return }
-    // macOS leaves the cards out of a capture; elsewhere they have to be off the screen first.
-    if !is_mac() && (!s.shelf.is_empty() || s.update_card() is .Some(_)) && !cleared {
+    // macOS leaves the cards and the history out of a capture; elsewhere they have to be off the screen first.
+    let history = s.history_open()
+    if !s.history.pinned { close_history(mut s) }
+    if !is_mac() && (history || !s.shelf.is_empty() || s.update_card() is .Some(_)) && !cleared {
         s.waiting = .Some((a, ui.WindowHost.now_ns() + CLEAR_NS))
         return
     }
@@ -361,7 +356,7 @@ priv fn start(mut s: App, mut r: ui.app.Runner<Win, Msg>, a: kliq_core.Action) n
         tell(mut s, "Close a screenshot first")
         return
     }
-    let done = match a {
+    let done: std.Result<(), kliq_native.CaptureError> = match a {
         .Area => try open_overlay(mut s, mut r, .Shot)
         .Repeat => try repeat_area(mut s, mut r)
         .Window => try open_overlay(mut s, mut r, .Window)
@@ -370,6 +365,7 @@ priv fn start(mut s: App, mut r: ui.app.Runner<Win, Msg>, a: kliq_core.Action) n
         .Record => try open_overlay(mut s, mut r, .Record)
         .Measure => try open_overlay(mut s, mut r, .Measure)
         .Display => try edit_display(mut s)
+        .History => .Ok(())
     }
     if done is .Err(e) { tell(mut s, capture_problem(e)) }
 }
@@ -468,7 +464,7 @@ priv fn deliver(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_nat
             let message = if name.is_empty() { "Copied" } else if s.settings.after.copies() { "Copied and saved" } else { "Saved ${name}" }
             tell(mut s, message)
             let _ = keep_or_tell(mut s, kliq_core.Document.new(move image), display.scale)
-            show_menu(mut s)
+            refresh_history(mut s)
         } else {
             tell(mut s, if copied { "Could not save to that folder" } else { "Could not copy the picture" })
             edit(mut s, move image, display)
@@ -554,10 +550,18 @@ pub struct Read {
     /// The editor whose private details it is for, and where in its image the picture starts.
     /// `None` copies the text.
     pub hide: Option<(u32, kliq_core.PxRect)> = .None
+    /// The capture whose text it is, for the search. Everybody else goes first.
+    pub capture: u64 = 0
 }
 
 /// Starts reading the first picture that waits, unless one is being read.
 priv fn read_next(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Ocr } {
+    if s.reads.len() > 1 && s.reads[0].capture != 0 {
+        // Somebody waits for theirs. The capture gets another turn later.
+        if s.reads[0].ticket != 0 { s.unwanted.push(s.reads[0].ticket) }
+        let _ = (try s.reads.remove(0)).ok()
+        s.read_ns = ui.WindowHost.now_ns() + READ_NEW_NS
+    }
     if s.reads.is_empty() || s.reads[0].ticket != 0 { return }
     let hide = s.reads[0].hide
     let closed = for e in s.editors { if hide is .Some((id, _)) && e.id == id { break false } } else { hide is .Some(_) }
@@ -569,7 +573,7 @@ priv fn read_next(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_n
             return
         }
         if hide is .Some((id, _)) { let _ = stop_hiding(mut s, id) }
-        tell(mut s, "Text recognition is not available")
+        if s.reads[0].capture != 0 { s.cant_read = true } else { tell(mut s, "Text recognition is not available") }
     }
     let _ = (try s.reads.remove(0)).ok()
     read_next(mut s)
@@ -577,13 +581,24 @@ priv fn read_next(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_n
 
 /// The text of the picture with this ticket can be fetched.
 priv fn text_ready(mut s: App, ticket: u32) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr } {
+    for i in 0..s.unwanted.len() {
+        if s.unwanted[i] != ticket { continue }
+        let _ = (try s.unwanted.remove(i)).ok()
+        let _ = kliq_native.Ocr.text()
+        return
+    }
     let hide: Option<(u32, kliq_core.PxRect)> = .None
+    let capture: u64 = 0
     if !s.reads.is_empty() && s.reads[0].ticket == ticket {
         hide = s.reads[0].hide
+        capture = s.reads[0].capture
         let _ = (try s.reads.remove(0)).ok()
     }
     if hide is .Some((id, from)) {
         hide_details(mut s, id, kliq_native.Ocr.words(), from)
+    } else if capture != 0 {
+        s.heard.push((capture, kliq_native.Ocr.text()))
+        s.jobs.push(.KeepTexts)
     } else {
         let text = kliq_native.Ocr.text()
         tell(mut s, if text.trim().is_empty() { "No text found" } else if kliq_native.Desktop.copy_text(text) { "Text copied" } else { "Could not copy the text" })
@@ -828,6 +843,7 @@ pub fn sync_textures(mut s: App, mut r: ui.app.Runner<Win, Msg>) -> bool needs {
     }
     s.unused.clear()
     if sync_trim(mut s, mut r) { changed = true }
+    if sync_history(mut s, mut r) { changed = true }
     for i in 0..s.editors.len() {
         if !s.editors[i].stale { continue }
         let win: Win = .Editor { id: s.editors[i].id }

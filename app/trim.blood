@@ -486,6 +486,8 @@ pub fn trim_job(mut s: App, what: TrimJob) needs { ui.WindowHost, kliq_native.Ca
         }
         .Old { index } => if index < s.old_clips.len() { let _ = open_trim(mut s, s.old_clips[index].path.clone()) }
         .Close => close_trim(mut s)
+        // Without this window it is about a recording in the history.
+        .News { is } => if s.trim.is_empty() { film_news(mut s, is) }
         _ => {}
     }
     if s.trim.is_empty() { return }
@@ -560,6 +562,8 @@ priv fn open_trim(mut s: App, path: str) -> bool needs { ui.WindowHost, kliq_nat
         drop_trim(mut s)
     }
     s.trim.push(move t)
+    // The history has to wait with the picture it was fetching.
+    s.history.filming = 0
     kliq_native.Clips.open(path)
     true
 }

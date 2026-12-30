@@ -59,7 +59,10 @@ priv fn run(timing: bool, at_login: bool, move check: Vec<Check>) needs { ui.Win
         // Nothing else would show that Kliq is running.
         show_settings(mut s)
     }
-    if check.is_empty() { start_updates(mut s) }
+    if check.is_empty() {
+        start_updates(mut s)
+        s.read_ns = ui.WindowHost.now_ns() + READ_FIRST_NS
+    }
     if timing { std.sys.Stdio.eprintln("screen recording allowed: ${kliq_native.Capture.allowed()}") }
     let r = ui.app.Runner.open<Win, Msg>()
     defer r.close()

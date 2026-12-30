@@ -1,0 +1,407 @@
+namespace kliq
+
+/// The made-up history, open on the display.
+priv fn past() -> App {
+    let s = sample_app()
+    s.history = sample_history()
+    s
+}
+
+priv fn tell_history(mut s: App, move m: HistoryMsg) {
+    let cmds = ui.Cmds.new<Msg>()
+    update_history(mut s, move m, mut cmds)
+}
+
+/// The search after somebody typed this into it.
+priv fn type_in(mut s: App, text: str) {
+    s.history.field.set(text)
+    s.history.sort_out()
+}
+
+/// A place on the picture at `rank`.
+priv fn on_item(s: App, rank: u64) -> kliq_core.Pos {
+    let a = s.history.on_view(s.history.layout().cells[rank].at)
+    kliq_core.Pos.new(a.x + 5.0, a.y + 5.0)
+}
+
+priv fn press_item(mut s: App, rank: u64, one: bool, range: bool) {
+    let p = on_item(s, rank)
+    tell_history(mut s, .Press { p, twice: false, one, range })
+    tell_history(mut s, .LetGo)
+}
+
+test "the arrow keys pick, Shift picks several, and the view follows" {
+    let s = past()
+    tell_history(mut s, .Step { way: .Right, more: false })
+    assert s.history.picked == [1000]
+    for _ in 0..7u64 { tell_history(mut s, .Step { way: .Right, more: false }) }
+    let at = s.history.on_view(s.history.layout().cells[7].at)
+    assert s.history.lead == 1000 - 7 && s.history.picked.len() == 1 && s.history.offset > 0.0 && at.x >= 0.0 && at.right() <= s.history.view().w
+    tell_history(mut s, .Step { way: .Left, more: true })
+    tell_history(mut s, .Step { way: .Left, more: true })
+    assert s.history.picked == [995, 994, 993] && s.history.lead == 995
+    tell_history(mut s, .Step { way: .Right, more: true })
+    assert s.history.picked == [994, 993]
+    tell_history(mut s, .All)
+    assert s.history.picked.len() == 19
+    tell_history(mut s, .Lead { act: .Open })
+    assert s.jobs.len() == 1 && s.jobs[0] is .History { what: .Act { id: 994, act: .Open } }
+}
+
+test "clicks pick one, add one, or pick up to one, and a double click opens" {
+    let s = past()
+    press_item(mut s, 0, false, false)
+    press_item(mut s, 2, true, false)
+    assert s.history.picked == [1000, 998]
+    press_item(mut s, 0, true, false)
+    assert s.history.picked == [998] && s.history.lead == 998
+    press_item(mut s, 0, false, true)
+    assert s.history.picked == [1000, 999, 998]
+    // Beside the pictures.
+    tell_history(mut s, .Press { p: kliq_core.Pos.new(2.0, 2.0), twice: false, one: false, range: false })
+    assert s.history.picked.is_empty() && s.jobs.is_empty()
+    let p = on_item(s, 1)
+    tell_history(mut s, .Press { p, twice: true, one: false, range: false })
+    assert s.jobs.len() == 1 && s.jobs[0] is .History { what: .Act { id: 999, act: .Open } }
+}
+
+test "only a pointer that moves away with a picture drags it" {
+    let s = past()
+    let p = on_item(s, 1)
+    tell_history(mut s, .Press { p, twice: false, one: false, range: false })
+    tell_history(mut s, .Point { p: p.moved(1.0, 1.0) })
+    assert s.jobs.is_empty() && s.history.over() == 999
+    tell_history(mut s, .Point { p: p.moved(9.0, 0.0) })
+    tell_history(mut s, .Point { p: p.moved(20.0, 0.0) })
+    assert s.jobs.len() == 1 && s.jobs[0] is .History { what: .Drag { id: 999 } }
+    tell_history(mut s, .Leave)
+    assert s.history.over() == 0
+}
+
+test "filters and the search keep what is still shown picked" {
+    let s = past()
+    tell_history(mut s, .All)
+    tell_history(mut s, .Only { o: .Films })
+    assert s.history.shown.len() == 3 && s.history.picked.len() == 3 && s.history.picked[0] >= FILM_ID
+    tell_history(mut s, .Only { o: .Shots })
+    assert s.history.shown.len() == 16 && s.history.picked.is_empty()
+    tell_history(mut s, .Search)
+    assert s.history.grid && s.history.searching
+    type_in(mut s, "EURO")
+    assert s.history.shown.len() == 3
+    tell_history(mut s, .Found)
+    assert !s.history.searching && s.history.picked.len() == 1
+    // In the row there is no search, so it shows everything.
+    tell_history(mut s, .Grid)
+    assert s.history.shown.len() == 16 && !s.history.grid
+}
+
+test "Escape clears the search first and then closes" {
+    let s = past()
+    tell_history(mut s, .Search)
+    type_in(mut s, "nowhere")
+    assert s.history.shown.is_empty() && empty_words(s.history, .Week, "").0 == "Nothing found"
+    tell_history(mut s, .Escape)
+    assert s.history.shown.len() == 19 && s.jobs.is_empty() && !s.history.searching
+    tell_history(mut s, .Escape)
+    assert s.jobs.len() == 1 && s.jobs[0] is .History { what: .Close }
+}
+
+test "scrolling ends at both ends, and only pictures near the view are kept" {
+    let s = past()
+    tell_history(mut s, .Wheel { by: -500.0 })
+    assert s.history.offset == 0.0
+    let l = s.history.layout()
+    assert s.history.seen(l, 0.0) == [0, 1, 2, 3, 4]
+    let _ = s.history.let_go()
+    assert s.history.pictures.len() < 12 && s.history.pictures.len() > 5 && s.history.wish(true) == 0
+    tell_history(mut s, .Wheel { by: 99999.0 })
+    assert s.history.offset == s.history.most(l) && s.history.on_view(l.cells[18].at).right() <= s.history.view().w
+    assert s.history.wish(true) != 0
+    let _ = s.history.let_go()
+    assert !s.history.has_picture(1000)
+}
+
+test "the panel fits small displays and stays out of captures" {
+    let s = past()
+    let small = kliq_native.Display { id: 1, flags: 3, w: 800.0, h: 500.0, scale: 1.0, px_w: 800, px_h: 500 }
+    s.history.display = .Some(small)
+    s.history.grid = true
+    let (at, size) = (s.history.place(), s.history.size())
+    assert at.x >= 0.0 && at.y >= 0.0 && at.x + size.w <= 800.0 && at.y + size.h <= 500.0
+    assert s.history_shown() && s.notice_y(small) < at.y + HISTORY_EDGE && !s.is_idle()
+    s.waiting = .Some((.Area, 5))
+    assert !s.history_shown()
+}
+
+test "words under a picture name the day only where nothing else does" {
+    let h = sample_history()
+    assert item_words(h, h.items[0], 200.0) == "18:20" && item_words(h, h.items[8], 200.0) == "Yesterday, ${h.items[8].clock}" && item_words(h, h.items[8], 120.0) == "Yesterday"
+    h.grid = true
+    assert item_words(h, h.items[8], 200.0) == h.items[8].clock
+    assert item_label(h.items[0], true) == "Screenshot, Today, 18:20, selected" && item_label(h.items[3], false) == "Recording, 1:09, Today, 15:59"
+}
+
+/// What the desktop in these tests does and was asked.
+priv struct Desk {
+    pub folder: str
+    pub typed: bool = true
+    pub copied: str = ""
+}
+
+priv service DeskSide {
+    /// Whether the panel gets what is typed.
+    fn type_into(on: bool)
+    fn copied() -> str
+}
+
+priv fn desk_in(folder: str) -> std.sync.Shared<std.sync.Mutex<Desk>> { std.sync.Shared.new_mutex<Desk>(Desk { folder: folder.clone() }) }
+
+priv layer HistoryDesk(folder: str): kliq_native.Desktop, DeskSide {
+    let state: std.sync.Shared<std.sync.Mutex<Desk>> = desk_in(folder)
+    fn type_into(on: bool) { state.with_mutex<Desk, ()> { mut d => d.typed = on } }
+    fn copied() -> str { state.with_mutex<Desk, str> { mut d => d.copied.clone() } }
+    fn start() -> bool { true }
+    fn next_event() -> Option<kliq_native.Event> { .None }
+    fn wake_fd() -> Option<i32> { .None }
+    fn wake_drain() {}
+    fn now_ns() -> u64 { 0 }
+    fn hotkeys_elsewhere() -> bool { false }
+    fn set_hotkey(id: u32, keys: kliq_core.Hotkey) -> bool { true }
+    fn clear_hotkey(id: u32) {}
+    fn show_tray(items: [kliq_native.MenuItem]) -> bool { true }
+    fn copy_png(png: [u8]) -> bool { true }
+    fn copy_text(text: str) -> bool { true }
+    fn copy_file(path: str) -> bool { state.with_mutex<Desk, bool> { mut d =>
+        d.copied = path.clone()
+        true
+    } }
+    fn ask_save(name: str, dir: str) -> Option<str> { .None }
+    fn ask_folder(dir: str) -> Option<str> { .None }
+    fn reveal(path: str) {}
+    fn lock_folder(path: str) -> bool { true }
+    fn config_dir() -> str { state.with_mutex<Desk, str> { mut d => "${d.folder}/Kliq" } }
+    fn pictures_dir() -> str { state.with_mutex<Desk, str> { mut d => "${d.folder}/Pictures" } }
+    fn file_stamp() -> str { "2026-12-30 at 10.00.00" }
+    fn time_text(ms: u64) -> str { "${ms}" }
+    fn day_text(ms: u64) -> str { "Today" }
+    fn clock_text(ms: u64) -> str { "10:00" }
+    fn opens_at_login() -> bool { false }
+    fn set_opens_at_login(on: bool) -> bool { false }
+    fn raise_overlay(title: str) -> bool { true }
+    fn raise_panel(title: str) -> bool { true }
+    fn has_keyboard(title: str) -> bool { state.with_mutex<Desk, bool> { mut d => d.typed && title == HISTORY_TITLE } }
+    fn activate() {}
+    fn drag_file(path: str) -> bool { true }
+    fn scroll_access() -> kliq_native.ScrollAccess { .Never }
+    fn ask_to_scroll() {}
+    fn scroll_at(display: u32, x: u64, y: u64) {}
+    fn scroll(dx: i32, dy: i32) -> bool { false }
+    fn show_in_dock(on: bool) {}
+    fn is_dark() -> bool { true }
+}
+
+/// An app with three captures and two recordings in folders of its own.
+priv fn app_with_past(dir: str) -> App needs { ui.WindowHost, std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let s = sample_app()
+    s.recent_dir = "${dir}/Kliq/Recent"
+    for n in 1..4u64 { let _ = keep_capture(mut s, kliq_core.Document.new(kliq_core.test_card(120 + n, 80)), 1.0) }
+    std.sys.Fs.make_dir_all("${dir}/Pictures")?
+    std.sys.Fs.write_atomic("${dir}/Pictures/Kliq 2026-12-29 at 10.00.00.mp4", "a film")?
+    std.sys.Fs.write_atomic("${dir}/Pictures/Kliq 2026-12-28 at 10.00.00.gif", "not a gif")?
+    std.sys.Fs.write_atomic("${dir}/Pictures/holiday.mp4", "somebody's")?
+    s
+}
+
+/// Runs the jobs for the history that wait, as the loop would.
+priv fn run_history(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_native.Clips, kliq_native.Desktop, std.sys.Fs, std.sys.Clock } {
+    let jobs = move s.jobs
+    s.jobs = []
+    for job in move jobs { if job is .History { what } { history_job(mut s, what) } }
+}
+
+test "deleted captures come back with undo and are gone for good when the panel closes" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("kliq")?
+        defer t.close_quiet()
+        provide { ui.WindowHost, OneDisplay, FakeStudio(), HistoryDesk(t.path()) } {
+            let s = app_with_past(t.path())?
+            history_job(mut s, .Toggle)
+            assert s.history.items.len() == 5 && s.history.shown.len() == 5 && s.history.picked.len() == 1
+            tell_history(mut s, .Only { o: .Shots })
+            let newest = s.recent[0].note.taken_ms
+            let files = std.sys.Fs.list(s.recent_dir)?.len()
+            tell_history(mut s, .Act { id: newest, act: .Delete })
+            run_history(mut s)
+            assert s.recent.len() == 2 && s.history.shown.len() == 2 && s.history.picked == [s.recent[0].note.taken_ms]
+            tell_history(mut s, .All)
+            tell_history(mut s, .Lead { act: .Delete })
+            run_history(mut s)
+            assert s.recent.is_empty() && s.history.gone.len() == 2 && std.sys.Fs.list(s.recent_dir)?.len() == files
+            tell_history(mut s, .Undo)
+            run_history(mut s)
+            assert s.recent.len() == 2 && s.history.picked.len() == 2
+            tell_history(mut s, .Undo)
+            run_history(mut s)
+            assert s.recent.len() == 3 && s.recent[0].note.taken_ms == newest && s.history.gone.is_empty()
+            // Nothing left to undo.
+            tell_history(mut s, .Undo)
+            run_history(mut s)
+            tell_history(mut s, .Act { id: newest, act: .Delete })
+            tell_history(mut s, .Close)
+            run_history(mut s)
+            assert !s.history_open() && s.recent.len() == 2 && std.sys.Fs.list(s.recent_dir)?.len() == files - 3
+            let again = sample_app()
+            again.recent_dir = s.recent_dir.clone()
+            load_recent(mut again)
+            assert again.recent.len() == 2
+        }
+    }
+}
+
+test "recordings are copied as files and never deleted" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("kliq")?
+        defer t.close_quiet()
+        provide { ui.WindowHost, OneDisplay, FakeStudio(), HistoryDesk(t.path()) } {
+            let s = app_with_past(t.path())?
+            history_job(mut s, .Toggle)
+            tell_history(mut s, .Only { o: .Films })
+            tell_history(mut s, .All)
+            tell_history(mut s, .Lead { act: .Delete })
+            run_history(mut s)
+            assert s.history.items.len() == 5 && s.history.gone.is_empty() && std.sys.Fs.list("${t.path()}/Pictures")?.len() == 3
+            for i in s.history.items.clone() { if i.kind is .Film { history_job(mut s, .Act { id: i.id, act: .Copy }) } }
+            assert DeskSide.copied().ends_with("Kliq 2026-12-29 at 10.00.00.mp4")
+        }
+    }
+}
+
+test "using another app closes the panel, unless it is pinned or something is dragged out of it" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("kliq")?
+        defer t.close_quiet()
+        provide { ui.WindowHost, OneDisplay, FakeStudio(), HistoryDesk(t.path()) } {
+            let s = app_with_past(t.path())?
+            history_job(mut s, .Toggle)
+            // Until it has had the keyboard, not having it means nothing.
+            DeskSide.type_into(false)
+            history_job(mut s, .Watch)
+            assert s.history_open()
+            DeskSide.type_into(true)
+            history_job(mut s, .Watch)
+            s.history.pinned = true
+            DeskSide.type_into(false)
+            history_job(mut s, .Watch)
+            assert s.history_open()
+            s.history.pinned = false
+            history_job(mut s, .Drag { id: s.recent[0].note.taken_ms })
+            history_job(mut s, .Watch)
+            assert s.history_open() && s.history.dragging
+            tell_history(mut s, .Point { p: kliq_core.Pos.new(50.0, 50.0) })
+            DeskSide.type_into(true)
+            history_job(mut s, .Watch)
+            DeskSide.type_into(false)
+            history_job(mut s, .Watch)
+            assert !s.history_open()
+        }
+    }
+}
+
+test "pictures of recordings are fetched one at a time, kept in files, and wait for the trim window" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("kliq")?
+        defer t.close_quiet()
+        provide { ui.WindowHost, OneDisplay, FakeStudio(), HistoryDesk(t.path()) } {
+            let s = app_with_past(t.path())?
+            history_job(mut s, .Toggle)
+            for _ in 0..4u64 { history_job(mut s, .Fill) }
+            // The three captures, and the GIF that is none.
+            assert s.history.pictures.len() == 3 && s.history.bad.len() == 1 && s.history.filming != 0
+            film_news(mut s, .Opened)
+            let wants = Studio.wants()
+            assert wants.len() == 1 && wants[0].slot == 1 && wants[0].ms == 1000
+            Studio.draw(wants[0])
+            film_news(mut s, .Picture)
+            let calls = Studio.calls()
+            assert calls.len() == 2 && calls[1] == "close" && s.history.filming == 0 && s.history.pictures.len() == 4
+            let i = s.history.find(s.history.pictures[3].id) ?? 9
+            assert s.history.items[i].long_ms == 60_000 && s.history.items[i].w == 1600 && s.history.wish(true) == 0
+            history_job(mut s, .Close)
+            // The next time its picture is read from the file.
+            history_job(mut s, .Toggle)
+            for _ in 0..4u64 { history_job(mut s, .Fill) }
+            assert s.history.pictures.len() == 4 && Studio.calls().is_empty()
+            // Without its file it has to be made again, but not now.
+            for f in std.sys.Fs.list("${s.recent_dir}/Recordings")? { std.sys.Fs.remove("${s.recent_dir}/Recordings/${f.name}")? }
+            history_job(mut s, .Close)
+            history_job(mut s, .Toggle)
+            for _ in 0..4u64 { history_job(mut s, .Fill) }
+            assert s.history.filming != 0
+            let path = "${t.path()}/Pictures/Kliq 2026-12-29 at 10.00.00.mp4"
+            assert open_trim(mut s, path) && s.history.filming == 0
+            film_news(mut s, .Broken)
+            history_job(mut s, .Fill)
+            assert s.history.filming == 0 && s.history.bad.len() == 1
+        }
+    }
+}
+
+test "captures are read one at a time, and whoever waits for a text goes first" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("kliq")?
+        defer t.close_quiet()
+        provide { ui.WindowHost, OneDisplay, FakeStudio(), HistoryDesk(t.path()), FakeOcr } {
+            let s = app_with_past(t.path())?
+            history_job(mut s, .Toggle)
+            assert s.history.unread == 3 && s.read_ns > 0
+            s.history.touched_ns = 1
+            read_capture_text(mut s)
+            // The newest first; the ticket is the width.
+            assert s.reads.len() == 1 && s.reads[0].ticket == 123
+            read_text(mut s, kliq_core.Raster.filled(50, 9, 0xffffffff))
+            assert s.reads.len() == 1 && s.reads[0].ticket == 50 && s.unwanted == [123]
+            text_ready(mut s, 123)
+            assert s.unwanted.is_empty() && s.notice is .None && !s.recent[0].note.read
+            text_ready(mut s, 50)
+            assert s.reads.is_empty() && s.notice is .Some(n) && n.text == "Text copied"
+            s.notice = .None
+            read_capture_text(mut s)
+            text_ready(mut s, 123)
+            keep_texts(mut s)
+            assert s.recent[0].note.read && s.recent[0].note.text == "ann@example.com" && s.history.unread == 2 && s.notice is .None
+            tell_history(mut s, .Search)
+            type_in(mut s, "Ann@")
+            assert s.history.shown.len() == 1
+            // Typing pushes it off.
+            read_capture_text(mut s)
+            assert s.reads.is_empty() && s.read_ns > 0
+            s.history.touched_ns = 1
+            read_capture_text(mut s)
+            assert s.reads.len() == 1 && s.reads[0].ticket == 122
+            // Its marks changed while it was read, so what comes is out of date.
+            let doc = kliq_core.Document.new(kliq_core.test_card(122, 80))
+            doc.crop_to(kliq_core.PxRect { x: 0, y: 0, w: 20, h: 20 })
+            assert note_changes(mut s, s.recent[1].note.taken_ms, doc)
+            text_ready(mut s, 122)
+            keep_texts(mut s)
+            assert !s.recent[1].note.read
+        }
+    }
+}
+
+test "a system that can't read is asked once" {
+    provide { std.sys.Host } {
+        let t = std.r#test.TempDir.with_prefix("kliq")?
+        defer t.close_quiet()
+        provide { ui.WindowHost, OneDisplay, FakeStudio(), HistoryDesk(t.path()), NoOcr } {
+            let s = app_with_past(t.path())?
+            read_capture_text(mut s)
+            assert s.cant_read && s.reads.is_empty() && s.notice is .None
+            read_capture_text(mut s)
+            assert s.read_ns == 0 && !s.recent[0].note.read
+            history_job(mut s, .Toggle)
+            assert s.history.unread == 0
+        }
+    }
+}

@@ -1,0 +1,369 @@
+/// How the history looks: a bar with the filters, and the pictures under it. Dark, as everything over
+/// the screen.
+namespace kliq
+
+/// Behind the panel; nearly solid, because pictures lie on it.
+priv const PANEL_ALPHA: f32 = 0.97
+
+pub fn draw_history(h: History, keep: kliq_core.Keep, area_keys: str, mut v: ui.View<HistoryMsg>) {
+    let p = h.panel()
+    let back = v.style(ui.Style {
+        bg: .Some(ui.Color.srgb(28, 28, 30, PANEL_ALPHA)), radius: 18.0, clip_children: true
+        border_w: 0.5, border: .Some(ui.Color.srgb(255, 255, 255, 0.18))
+        shadow_blur: 22.0, shadow_dy: 6.0, shadow_alpha: 0.4
+    })
+    v.stack("place", ui.Box { pad: ui.Insets.xy(HISTORY_EDGE, HISTORY_EDGE) }) { mut v =>
+        v.stack("panel", ui.Box { w: .Fixed { pt: p.w }, h: .Fixed { pt: p.h }, style: back }) { mut v =>
+            history_bar(h, mut v)
+            history_pictures(h, keep, area_keys, mut v)
+            history_tips(h, mut v)
+        }
+    }
+    history_keys(h, mut v)
+}
+
+priv fn history_keys(h: History, mut v: ui.View<HistoryMsg>) {
+    let (none, shift, cmd) = (ui.Mods {}, ui.Mods { shift: true }, ui.Mods { cmd: true })
+    v.key(.Escape, none, .Escape)
+    v.key(letter("w"), cmd, .Close)
+    v.key(letter("e"), cmd, .Grid)
+    v.key(letter("f"), cmd, .Search)
+    v.key(.Enter, none, if h.searching { .Found } else { .Lead { act: .Open } })
+    // The search field uses these itself.
+    if h.searching { return }
+    v.key(.Left, none, .Step { way: .Left, more: false })
+    v.key(.Right, none, .Step { way: .Right, more: false })
+    v.key(.Up, none, .Step { way: .Up, more: false })
+    v.key(.Down, none, .Step { way: .Down, more: false })
+    v.key(.Left, shift, .Step { way: .Left, more: true })
+    v.key(.Right, shift, .Step { way: .Right, more: true })
+    v.key(.Up, shift, .Step { way: .Up, more: true })
+    v.key(.Down, shift, .Step { way: .Down, more: true })
+    v.key(letter("c"), cmd, .Lead { act: .Copy })
+    v.key(letter("a"), cmd, .All)
+    v.key(letter("z"), cmd, .Undo)
+    v.key(.Backspace, none, .Lead { act: .Delete })
+    v.key(.Delete, none, .Lead { act: .Delete })
+}
+
+priv fn history_bar(h: History, mut v: ui.View<HistoryMsg>) {
+    v.row("bar", ui.Box { h: .Fixed { pt: HISTORY_BAR }, align: .Center, gap: 2.0, pad: ui.Insets { left: 12.0, right: 12.0 } }) { mut v =>
+        for o in kliq_core.ONLYS { only_button(mut v, o, h.only == o) }
+        v.space()
+        history_state(h, mut v)
+        if h.grid { search_field(h, mut v) } else {
+            icon_button(mut v, OVER, "find", "Search", "magnifyingglass", .Idle, { mut c, st => paint_find(mut c, st) }, .Search)
+        }
+        if h.grid {
+            icon_button(mut v, OVER, "grid", "Show one row", "rectangle.bottomthird.inset.filled", .Idle, { mut c, st => paint_row(mut c, st) }, .Grid)
+        } else {
+            icon_button(mut v, OVER, "grid", "Show all days", "square.grid.2x2", .Idle, { mut c, st => paint_grid(mut c, st) }, .Grid)
+        }
+        icon_button(mut v, OVER, "pin", if h.pinned { "Don’t keep open" } else { "Keep open" }, if h.pinned { "pin.fill" } else { "pin" }, if h.pinned { .On } else { .Idle }, { mut c, st => paint_pin(mut c, st) }, .Pin)
+        icon_button(mut v, OVER, "close", "Close", "xmark", .Idle, { mut c, st => paint_cross(mut c, st) }, .Close)
+    }
+}
+
+priv fn only_button(mut v: ui.View<HistoryMsg>, o: kliq_core.Only, on: bool) {
+    let style = v.style(ui.Style {
+        font: ui.Font { size_pt: 13.0, face: if on { ui.FACE_MEDIUM } else { ui.FACE_REGULAR }, align: .Center }
+        color: .Some(if on { OVER.text() } else { OVER.muted() })
+        bg: .Some(if on { OVER.fill() } else { ui.Color.clear() })
+        hover_bg: .Some(if on { OVER.fill() } else { OVER.card() })
+        corners: .Capsule
+        pad: ui.Insets.xy(12.0, 4.0)
+    })
+    v.button_box(o.title(), o.title(), .Hug, .Fixed { pt: 28.0 }, style, .Only { o })
+    v.describe_radio(on)
+}
+
+/// What just happened, or what is going on.
+priv fn history_state(h: History, mut v: ui.View<HistoryMsg>) {
+    if !h.gone.is_empty() {
+        let n = h.gone[h.gone.len() - 1].len()
+        v.row("deleted", ui.Box { w: .Hug, align: .Center, gap: 8.0, pad: ui.Insets { right: 8.0 } }) { mut v =>
+            v.text("text", if n == 1 { "Deleted" } else { "${n} deleted" }, text_style(mut v, 12.0, OVER.muted()))
+            let style = v.style(ui.Style {
+                font: ui.Font { size_pt: 12.0, face: ui.FACE_MEDIUM, align: .Center }, color: .Some(OVER.text())
+                bg: .Some(OVER.fill()), hover_bg: .Some(OVER.fill_hover()), corners: .Capsule, pad: ui.Insets.xy(11.0, 3.0)
+            })
+            v.button_box("undo", "Undo", .Hug, .Fixed { pt: 24.0 }, style, .Undo)
+        }
+        return
+    }
+    let text = if h.picked.len() > 1 { "${h.picked.len()} selected" } else if h.grid && !h.field.value.is_empty() && h.unread > 0 && !h.shown.is_empty() { "Still reading ${h.unread}" } else { "" }
+    if !text.is_empty() { v.text("state", text, v.style(ui.Style { font: ui.Font { size_pt: 12.0 }, color: .Some(OVER.muted()), pad: ui.Insets { right: 10.0 } })) }
+}
+
+/// The field is a real one only while it is typed into, so that the keys go to the pictures otherwise.
+priv fn search_field(h: History, mut v: ui.View<HistoryMsg>) {
+    let style = v.style(ui.Style {
+        bg: .Some(OVER.fill()), corners: .Capsule, clip_children: true
+        border_w: if h.searching { 1.5 } else { 0.0 }, border: .Some(OVER.accent())
+    })
+    v.row("search", ui.Box { w: .Fixed { pt: 220.0 }, h: .Fixed { pt: 28.0 }, style, align: .Center }) { mut v =>
+        icon(mut v, "magnifyingglass", OVER.muted(), { mut c, st => paint_find(mut c, st) })
+        let font = ui.Font { size_pt: 13.0 }
+        if h.searching {
+            let words = v.style(ui.Style { font, color: .Some(OVER.text()), bg: .Some(OVER.fill()) })
+            v.text_field("field", "Search", h.field, ui.FieldSpec { h: .Fixed { pt: 20.0 }, style: words }, { move change => .Type { change: move change } })
+        } else {
+            let blank = h.field.value.is_empty()
+            v.text("words", if blank { "Search" } else { h.field.value }, v.style(ui.Style { font, color: .Some(if blank { OVER.muted() } else { OVER.text() }), pad: ui.Insets { left: 8.0 } }))
+        }
+    }
+    if !h.searching {
+        v.describe_label("Search")
+        v.on_click(.Search)
+    }
+}
+
+/// The name of an icon button under the pointer.
+priv fn history_tips(h: History, mut v: ui.View<HistoryMsg>) {
+    let bar = ui.key("history").child("place").child("panel").child("bar")
+    let names: Vec<(str, str, str)> = [
+        ("close", "Close", "")
+        ("pin", if h.pinned { "Don’t keep open" } else { "Keep open" }, "")
+        ("grid", if h.grid { "Show one row" } else { "Show all days" }, "⌘E")
+        ("find", "Search", "⌘F")
+    ]
+    let x = h.panel().w - 12.0 - ICON / 2.0
+    for (key, name, keys) in names {
+        if v.hover_within(bar.child(key)) { tip(mut v, x, HISTORY_BAR - 6.0, h.panel().w, name, if is_mac() { keys } else { "" }) }
+        x -= ICON + 2.0
+    }
+}
+
+priv fn history_pictures(h: History, keep: kliq_core.Keep, area_keys: str, mut v: ui.View<HistoryMsg>) {
+    let a = h.view()
+    let clip = v.style(ui.Style { clip_children: true })
+    v.stack("view place", ui.Box { pad: ui.Insets { top: a.y } }) { mut v =>
+        v.stack("view", ui.Box { w: .Fixed { pt: a.w }, h: .Fixed { pt: a.h }, style: clip }) { mut v =>
+            if h.shown.is_empty() {
+                nothing_here(h, keep, area_keys, mut v)
+            } else {
+                let l = h.layout()
+                for d in l.headings { day_heading(h, d, a, mut v) }
+                let over = h.over()
+                // The one with buttons comes last, so that nothing lies over them.
+                for top in [false, true] {
+                    for i in h.seen(l, 0.0) {
+                        let it = h.items[l.cells[i].item]
+                        if (it.id == over) == top { draw_item(h, it, h.on_view(l.cells[i].at), top, mut v) }
+                    }
+                }
+                if h.grid { scroll_mark(h, l, a, mut v) }
+            }
+        }
+        v.describe_label("Captures. The arrow keys choose one, Enter opens it.")
+        v.on_input_masked(ui.InputMask.empty().with(.Down).with(.Move).with(.Up).with(.Cancel).with(.Leave).with(.Wheel)) { move ev =>
+            let p = kliq_core.Pos.new(ev.x, ev.y)
+            match ev.kind {
+                .Down { button, clicks } => if button is .Left { .Send(.Press { p, twice: clicks == 2, one: ev.mods.cmd, range: ev.mods.shift }) } else { .Take }
+                .Move => .Send(.Point { p })
+                .Up { .. } => .Send(.LetGo)
+                .Leave | .Cancel => .Send(.Leave)
+                // A wheel turns up and down, and the row goes sideways.
+                .Wheel { dx, dy, precise } => .Send(.Wheel { by: (if h.grid { dy } else { dx + dy }) * (if precise { 1.0 } else { 40.0 }) })
+                _ => .Pass
+            }
+        }
+    }
+}
+
+/// Draws something at `a`, which may lie partly outside on the left or above.
+@inline
+priv fn placed(mut v: ui.View<HistoryMsg>, key: str, a: kliq_core.Area, body: |mut ui.View<HistoryMsg>| -> ()) {
+    if a.right() <= 0.0 || a.bottom() <= 0.0 { return }
+    v.row(key, ui.Box { w: .Fixed { pt: a.right() }, h: .Fixed { pt: a.bottom() }, align: .End, justify: .End }) { mut v => body(mut v) }
+}
+
+priv fn day_heading(h: History, d: kliq_core.Heading, view: kliq_core.Area, mut v: ui.View<HistoryMsg>) {
+    let y = d.y - h.offset
+    if y > view.h { return }
+    placed(mut v, "day ${d.y}", kliq_core.Area { x: HISTORY_PAD, y, w: view.w - HISTORY_PAD * 2.0, h: kliq_core.HEADING_H }) { mut v =>
+        v.row("day", ui.Box { w: .Fixed { pt: view.w - HISTORY_PAD * 2.0 }, h: .Fixed { pt: kliq_core.HEADING_H }, align: .Center }) { mut v =>
+            v.text("text", d.text, strong_style(mut v, 13.0, OVER.text()))
+            v.describe_heading()
+        }
+    }
+}
+
+/// The picture itself in its place, in its own proportions.
+fn fitted(it: kliq_core.Item, a: kliq_core.Area) -> kliq_core.Area {
+    let k = kliq_core.min_f(a.w / it.shape(), a.h)
+    let (w, h) = (kliq_core.min_f((k * it.shape() + 0.5).to_u64().to_f32(), a.w), kliq_core.min_f((k + 0.5).to_u64().to_f32(), a.h))
+    kliq_core.Area { x: a.x + ((a.w - w) / 2.0).to_u64().to_f32(), y: a.y + ((a.h - h) / 2.0).to_u64().to_f32(), w, h }
+}
+
+priv fn draw_item(h: History, it: kliq_core.Item, a: kliq_core.Area, over: bool, mut v: ui.View<HistoryMsg>) {
+    let on = h.picked.contains(it.id)
+    let p = fitted(it, a)
+    if on {
+        let r = p.grown(3.5)
+        let ring = v.style(ui.Style { border_w: 2.5, border: .Some(OVER.accent()), radius: 11.5 })
+        placed(mut v, "ring ${it.id}", r) { mut v => v.rect("ring", ui.Box { w: .Fixed { pt: r.w }, h: .Fixed { pt: r.h }, style: ring }) }
+    }
+    placed(mut v, "item ${it.id}", with_words(a)) { mut v =>
+        v.col("item", ui.Box { w: .Fixed { pt: a.w }, h: .Fixed { pt: a.h + kliq_core.WORDS_H } }) { mut v =>
+            let whole = ui.Box { w: .Fixed { pt: a.w }, h: .Fixed { pt: a.h } }
+            v.stack("cell", whole) { mut v =>
+                v.stack("middle", ui.Box { pad: ui.Insets { left: p.x - a.x, top: p.y - a.y } }) { mut v => draw_picture(h, it, ui.Size { w: p.w, h: p.h }, over, mut v) }
+                // Wider than a narrow picture.
+                if over { item_buttons(it, whole, mut v) }
+            }
+            v.row("when", ui.Box { h: .Fixed { pt: kliq_core.WORDS_H }, align: .Center, justify: .Center }) { mut v =>
+                v.text("text", item_words(h, it, a.w), text_style(mut v, 11.0, if on { OVER.text() } else { OVER.muted() }))
+            }
+        }
+        v.describe_label(item_label(it, on))
+    }
+    if over { item_tip(h, it, a, mut v) }
+}
+
+priv fn draw_picture(h: History, it: kliq_core.Item, size: ui.Size, over: bool, mut v: ui.View<HistoryMsg>) {
+    let fixed = ui.Box { w: .Fixed { pt: size.w }, h: .Fixed { pt: size.h } }
+    let back = v.style(ui.Style { bg: .Some(OVER.card()), radius: 8.0, clip_children: true })
+    v.stack("picture", ui.Box { style: back, ..fixed }) { mut v =>
+        let picture = h.texture(it.id)
+        if !picture.is_none() {
+            v.image("image", size, picture)
+        } else if h.bad.contains(it.id) {
+            v.col("bad", ui.Box { align: .Center, justify: .Center, ..fixed }) { mut v => icon(mut v, if it.is_shot() { "photo" } else { "film" }, OVER.faint(), { mut c, st => paint_picture(mut c, st) }) }
+        }
+        if over { v.rect("shade", ui.Box { style: v.style(ui.Style { bg: .Some(ui.Color.srgb(0, 0, 0, 0.35)) }), ..fixed }) }
+        if !it.is_shot() { film_badge(it, fixed, mut v) }
+        let edge = v.style(ui.Style { border_w: 0.5, border: .Some(ui.Color.srgb(255, 255, 255, 0.16)), radius: 8.0 })
+        v.rect("edge", ui.Box { style: edge, ..fixed })
+    }
+}
+
+/// The time; in the row, which has no days over it, the day of an older one too.
+fn item_words(h: History, it: kliq_core.Item, room: f32) -> str {
+    if h.grid || it.day == h.today { it.clock.clone() } else if room >= 170.0 { "${it.day}, ${it.clock}" } else { it.day.clone() }
+}
+
+fn item_label(it: kliq_core.Item, on: bool) -> str {
+    let what = match it.kind {
+        .Shot => "Screenshot"
+        .Film => if it.long_ms > 0 { "Recording, ${kliq_core.clock_text((it.long_ms + 500) / 1000)}" } else { "Recording" }
+        .Gif => "GIF"
+    }
+    "${what}, ${it.day}, ${it.clock}${if on { ", selected" } else { "" }}"
+}
+
+/// How long a recording plays. A screenshot needs no sign.
+priv fn film_badge(it: kliq_core.Item, whole: ui.Box, mut v: ui.View<HistoryMsg>) {
+    let style = v.style(ui.Style { bg: .Some(ui.Color.srgb(28, 28, 30, 0.94)), corners: .Capsule, pad: ui.Insets { left: 7.0, right: 7.0 } })
+    v.row("badge place", ui.Box { align: .End, pad: ui.Insets.xy(6.0, 6.0), ..whole }) { mut v =>
+        v.row("badge", ui.Box { w: .Hug, h: .Fixed { pt: 19.0 }, style, align: .Center, gap: 5.0 }) { mut v =>
+            if it.kind is .Gif {
+                v.text("text", "GIF", strong_style(mut v, 10.0, OVER.text()))
+            } else {
+                v.canvas_static("play", ui.Size { w: 7.0, h: 8.0 }) { mut c => c.tri_solid(ui.canvas.Pt.new(0.0, 0.0), ui.canvas.Pt.new(7.0, 4.0), ui.canvas.Pt.new(0.0, 8.0), OVER.text(), 0u32) }
+                if it.long_ms > 0 { v.text("text", kliq_core.clock_text((it.long_ms + 500) / 1000), v.style(ui.Style { font: ui.Font { size_pt: 11.0, face: ui.FACE_MEDIUM, tabular_digits: true }, color: .Some(OVER.text()) })) }
+            }
+        }
+    }
+}
+
+/// What can be done with an item: the act, its name, and Apple's symbol for it.
+priv fn acts_of(it: kliq_core.Item) -> Vec<(CardAct, str, str)> {
+    match it.kind {
+        .Shot => [(.Copy, "Copy", "doc.on.doc"), (.Save, "Save", "square.and.arrow.down"), (.Delete, "Delete", "trash")]
+        .Film => [(.Copy, "Copy", "doc.on.doc"), (.Open, "Trim", "scissors"), (.Reveal, "Show in folder", "folder")]
+        .Gif => [(.Copy, "Copy", "doc.on.doc"), (.Reveal, "Show in folder", "folder")]
+    }
+}
+
+priv const ACT: f32 = 32.0
+priv const ACT_GAP: f32 = 5.0
+
+priv fn item_buttons(it: kliq_core.Item, whole: ui.Box, mut v: ui.View<HistoryMsg>) {
+    let round = v.style(ui.Style { bg: .Some(ui.Color.srgb(28, 28, 30, 0.94)), hover_bg: .Some(OVER.fill_hover()), radius: ACT / 2.0, border_w: 0.5, border: .Some(ui.Color.srgb(255, 255, 255, 0.16)) })
+    v.row("acts", ui.Box { align: .Center, justify: .Center, gap: ACT_GAP, ..whole }) { mut v =>
+        for (act, name, symbol) in acts_of(it) {
+            v.stack(name, ui.Box { style: round, w: .Fixed { pt: ACT }, h: .Fixed { pt: ACT } }) { mut v => icon(mut v, symbol, OVER.text(), { mut c, st => paint_act(mut c, st, act) }) }
+            v.describe_label(name)
+            v.on_click(.Act { id: it.id, act })
+        }
+    }
+}
+
+/// The name of the button under the pointer. It may be wider than the picture.
+priv fn item_tip(h: History, it: kliq_core.Item, a: kliq_core.Area, mut v: ui.View<HistoryMsg>) {
+    let acts = ui.key("history").child("place").child("panel").child("view place").child("view").child("item ${it.id}").child("item").child("cell").child("acts")
+    let all = acts_of(it)
+    let n = all.len().to_f32()
+    let x = a.x + a.w / 2.0 - (n * ACT + (n - 1.0) * ACT_GAP) / 2.0 + ACT / 2.0
+    for (_, name, _) in all {
+        if v.hover_within(acts.child(name)) { tip(mut v, x, a.y + a.h / 2.0 + ACT / 2.0 + 5.0, h.view().w, name, "") }
+        x += ACT + ACT_GAP
+    }
+}
+
+/// How far the grid is scrolled.
+priv fn scroll_mark(h: History, l: kliq_core.Layout, view: kliq_core.Area, mut v: ui.View<HistoryMsg>) {
+    let most = h.most(l)
+    if most <= 0.0 { return }
+    let room = view.h - 12.0
+    let long = kliq_core.max_f(room * view.h / (most + view.h), 28.0)
+    let style = v.style(ui.Style { bg: .Some(OVER.track()), corners: .Capsule })
+    patch(mut v, "scrolled", kliq_core.Area { x: view.w - 8.0, y: 4.0 + (room - long) * h.offset / most, w: 4.0, h: long }, style)
+}
+
+/// Says why the panel is empty.
+fn empty_words(h: History, keep: kliq_core.Keep, area_keys: str) -> (str, str) {
+    if h.grid && !h.field.value.is_empty() {
+        return ("Nothing found", if h.unread > 0 { "Kliq is still reading ${h.unread} of your captures." } else { "Kliq looks for words inside screenshots." })
+    }
+    if h.only is .Films { return ("No recordings", "Those in your save folder appear here.") }
+    if keep is .Off { return ("Captures aren’t kept", "Choose how long to keep them in Settings.") }
+    (if h.only is .Shots { "No screenshots yet" } else { "No captures yet" }, if area_keys.is_empty() { "New ones appear here." } else { "Press ${area_keys} to take one." })
+}
+
+priv fn nothing_here(h: History, keep: kliq_core.Keep, area_keys: str, mut v: ui.View<HistoryMsg>) {
+    let (title, detail) = empty_words(h, keep, area_keys)
+    v.col("nothing", ui.Box { h: .Fill, align: .Center, justify: .Center, gap: 4.0, pad: ui.Insets { bottom: if h.grid { HISTORY_BAR } else { 10.0 } } }) { mut v =>
+        v.text("title", title, strong_style(mut v, 15.0, OVER.text()))
+        v.text("detail", detail, text_style(mut v, 13.0, OVER.muted()))
+    }
+}
+
+priv fn paint_find(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    c.arc(ui.canvas.Pt.new(13.5, 13.5), 5.5, 0.0, 6.2831853, st)
+    path(mut c, st, [(17.6, 17.6), (22.5, 22.5)])
+}
+
+priv fn frame(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, x: f32, y: f32, w: f32, h: f32) { path(mut c, st, [(x, y), (x + w, y), (x + w, y + h), (x, y + h), (x, y)]) }
+
+priv fn paint_grid(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    for i in 0..4u64 { frame(mut c, st, 8.0 + (i % 2).to_f32() * 8.0, 8.0 + (i / 2).to_f32() * 8.0, 6.0, 6.0) }
+}
+
+priv fn paint_row(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    frame(mut c, st, 7.0, 8.0, 16.0, 14.0)
+    path(mut c, ui.canvas.StrokeStyle { width: 3.4, ink: st.ink }, [(9.0, 18.8), (21.0, 18.8)])
+}
+
+priv fn paint_act(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle, act: CardAct) {
+    match act {
+        .Copy => {
+            frame(mut c, st, 8.0, 8.0, 9.5, 11.0)
+            path(mut c, st, [(20.0, 11.5), (22.0, 11.5), (22.0, 22.5), (12.5, 22.5), (12.5, 21.5)])
+        }
+        .Save => paint_save(mut c, st)
+        .Delete => {
+            path(mut c, st, [(8.0, 10.0), (22.0, 10.0)])
+            path(mut c, st, [(12.5, 10.0), (12.5, 7.5), (17.5, 7.5), (17.5, 10.0)])
+            path(mut c, st, [(9.5, 10.0), (10.5, 23.0), (19.5, 23.0), (20.5, 10.0)])
+        }
+        .Open => {
+            c.arc(ui.canvas.Pt.new(10.5, 20.5), 2.6, 0.0, 6.2831853, st)
+            c.arc(ui.canvas.Pt.new(19.5, 20.5), 2.6, 0.0, 6.2831853, st)
+            path(mut c, st, [(12.0, 18.4), (19.0, 7.5)])
+            path(mut c, st, [(18.0, 18.4), (11.0, 7.5)])
+        }
+        .Reveal => path(mut c, st, [(7.0, 21.5), (7.0, 9.0), (12.5, 9.0), (14.5, 11.5), (23.0, 11.5), (23.0, 21.5), (7.0, 21.5)])
+    }
+}
