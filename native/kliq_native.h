@@ -164,6 +164,7 @@ uint64_t kliq_free_space(const uint8_t *path, size_t len);  // bytes free where 
 // threads and KLIQ_EVENT_CLIP says when something is ready. The original file is never changed.
 #define KLIQ_CAN_TRIM 1u  // save part of a recording as an MP4
 #define KLIQ_CAN_GIF 2u
+#define KLIQ_CAN_PLAY 4u
 uint32_t kliq_clip_can(void);
 #define KLIQ_CLIP_OPENED 1u     // kliq_clip_info has the facts
 #define KLIQ_CLIP_BROKEN 2u     // the file can't be read
@@ -171,6 +172,7 @@ uint32_t kliq_clip_can(void);
 #define KLIQ_CLIP_SAVED 4u      // the file asked for is complete
 #define KLIQ_CLIP_UNSAVED 5u    // saving failed; nothing is left behind
 #define KLIQ_CLIP_CANCELLED 6u  // after kliq_clip_cancel; nothing is left behind
+#define KLIQ_CLIP_PLAYED 7u     // kliq_clip_play came to the end of the part
 // Opens a recording and closes the one before. After this, no event of the earlier one arrives.
 void kliq_clip_open(const uint8_t *path, size_t len);
 typedef struct KliqClip {
@@ -193,6 +195,11 @@ uint32_t kliq_clip_picture_info(KliqClipPicture *out);  // the oldest one waitin
 // Copies its pixels and removes it from the queue. Returns its size in bytes; when `cap` is too
 // small nothing is copied or removed.
 size_t kliq_clip_picture(uint8_t *out, size_t cap);
+// Plays from `from_ms` up to `to_ms` with its sound, at its own speed. The pictures come like those
+// asked for in slot 0, each with the moment it shows; one that nobody took in time is replaced.
+// Returns 0 when it can't. A new call starts again from its own moment.
+uint32_t kliq_clip_play(uint64_t from_ms, uint64_t to_ms, uint32_t max_w, uint32_t max_h);
+void kliq_clip_pause(void);  // silent at once; no picture of it arrives after this
 #define KLIQ_CLIP_MP4 0u
 #define KLIQ_CLIP_GIF 1u
 typedef struct KliqClipSave {

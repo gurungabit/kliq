@@ -187,6 +187,18 @@ pub fn paint_save(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
     path(mut c, st, [(8.0, 17.0), (8.0, 22.5), (22.0, 22.5), (22.0, 17.0)])
 }
 
+/// A triangle that points to the right.
+pub fn paint_play(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    path(mut c, st, [(11.0, 8.5), (21.0, 15.0), (11.0, 21.5), (11.0, 8.5)])
+}
+
+/// Two bars.
+pub fn paint_pause(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
+    let bar = ui.canvas.StrokeStyle { width: 3.0, ink: st.ink }
+    path(mut c, bar, [(12.0, 9.0), (12.0, 21.0)])
+    path(mut c, bar, [(18.0, 9.0), (18.0, 21.0)])
+}
+
 /// A cross.
 pub fn paint_cross(mut c: ui.canvas.Ctx, st: ui.canvas.StrokeStyle) {
     path(mut c, st, [(10.0, 10.0), (20.0, 20.0)])

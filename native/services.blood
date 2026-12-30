@@ -76,6 +76,8 @@ pub enum ClipNews {
     /// Saving failed; nothing is left behind.
     Unsaved
     Cancelled
+    /// Playing came to the end of the part.
+    Played
 }
 
 /// Whether the microphone can be recorded.
@@ -190,7 +192,7 @@ pub service Recorder {
 /// Reads a finished recording and saves part of it. `Event.Clip` tells when something is ready; the
 /// original file stays as it is.
 pub service Clips {
-    /// The `CAN_TRIM` and `CAN_GIF` numbers of what works on this system, added up.
+    /// The `CAN_TRIM`, `CAN_GIF` and `CAN_PLAY` numbers of what works on this system, added up.
     fn abilities() -> u32
     fn open(path: str)
     fn info() -> Option<ClipInfo>
@@ -198,6 +200,9 @@ pub service Clips {
     /// where only the latest request counts; slots from 1 are the film strip.
     fn want(slot: u32, ms: u64, max_w: u32, max_h: u32)
     fn take_picture() -> Option<(ClipPicture, kliq_core.Raster)>
+    /// Plays a part with its sound. Its pictures come as those of slot 0, each with its moment.
+    fn play(from_ms: u64, to_ms: u64, max_w: u32, max_h: u32) -> bool
+    fn pause()
     /// False when a save is already running.
     fn save(what: ClipSave, path: str) -> bool
     /// How far the save is, from 0 to 1.
@@ -351,6 +356,7 @@ pub layer Desktop.Live: Desktop needs { Sys } {
                     3 => return .Some(.Clip { is: .Picture })
                     4 => return .Some(.Clip { is: .Saved })
                     6 => return .Some(.Clip { is: .Cancelled })
+                    7 => return .Some(.Clip { is: .Played })
                     _ => return .Some(.Clip { is: .Unsaved })
                 }
                 EVENT_OCR => return .Some(.TextReady { ticket: ev.id })
@@ -472,6 +478,8 @@ pub layer Clips.Live: Clips needs { Sys } {
         if Sys.clip_picture(mut rgba) != size { return .None }
         .Some((is, kliq_core.Raster { w: is.w.to_u64(), h: is.h.to_u64(), rgba: move rgba }))
     }
+    fn play(from_ms: u64, to_ms: u64, max_w: u32, max_h: u32) -> bool { Sys.clip_play(from_ms, to_ms, max_w, max_h) != 0 }
+    fn pause() { Sys.clip_pause() }
     fn save(what: ClipSave, path: str) -> bool { Sys.clip_save(what, path) != 0 }
     fn progress() -> f32 { Sys.clip_progress().to_f32() / 1000.0 }
     fn cancel() { Sys.clip_cancel() }
@@ -485,6 +493,8 @@ pub layer Clips.Demo: Clips {
     fn info() -> Option<ClipInfo> { .None }
     fn want(slot: u32, ms: u64, max_w: u32, max_h: u32) {}
     fn take_picture() -> Option<(ClipPicture, kliq_core.Raster)> { .None }
+    fn play(from_ms: u64, to_ms: u64, max_w: u32, max_h: u32) -> bool { false }
+    fn pause() {}
     fn save(what: ClipSave, path: str) -> bool { false }
     fn progress() -> f32 { 0.0 }
     fn cancel() {}

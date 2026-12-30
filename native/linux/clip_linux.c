@@ -1042,6 +1042,10 @@ static char *hidden_name(const char *path) {
     return hidden;
 }
 
+// Playing is not written for this system yet, and kliq_clip_can says so.
+uint32_t kliq_clip_play(uint64_t from_ms, uint64_t to_ms, uint32_t max_w, uint32_t max_h) { return 0; }
+void kliq_clip_pause(void) {}
+
 uint32_t kliq_clip_save(const KliqClipSave *what, const uint8_t *path, size_t len) {
     uint32_t can = kliq_clip_can();
     if (!what || !(can & (what->kind == KLIQ_CLIP_GIF ? KLIQ_CAN_GIF : KLIQ_CAN_TRIM))) return 0;

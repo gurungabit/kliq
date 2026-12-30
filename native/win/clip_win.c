@@ -1171,6 +1171,10 @@ size_t kliq_clip_picture(uint8_t *out, size_t cap) {
     return bytes;
 }
 
+// Playing is not written for this system yet, and kliq_clip_can says so.
+uint32_t kliq_clip_play(uint64_t from_ms, uint64_t to_ms, uint32_t max_w, uint32_t max_h) { return 0; }
+void kliq_clip_pause(void) {}
+
 uint32_t kliq_clip_save(const KliqClipSave *what, const uint8_t *path, size_t len) {
     wchar_t *to = what && what->kind <= KLIQ_CLIP_GIF && len > 0 ? kliq_win_wide_path(path, len) : NULL;
     if (!to) return 0;

@@ -43,7 +43,7 @@ Work is on the local branch `v1`; nothing is pushed or published. README.md has 
 | Output | Copy, save to a chosen folder, PNG or JPEG, drag into another app; from the card, the editor, or straight away |
 | Settings | Hotkeys, what happens after a capture, save folder, format, how long recent captures stay, launch at login |
 
-**Not in version 1:** playing recordings, cloud upload, accounts, gradient backgrounds, object removal, mobile.
+**Not in version 1:** cloud upload, accounts, gradient backgrounds, object removal, mobile.
 
 ## Where each piece comes from
 
@@ -138,7 +138,8 @@ Decisions:
 - Nothing cut off may be in the new file, not even behind an edit list. So on macOS the pictures from the start to the first key frame are encoded again and the rest copied, and the sound is always encoded again from exactly its samples. Windows and Linux encode everything again. On Linux Kliq reads the index of the MP4 itself and hands GStreamer's commands only the pieces they need; the part is encoded at constant quality, which makes it about 1.6 times larger than the same stretch of the recording. An edge within 20 ms of a picture there takes the nearest one.
 - Save never touches the original and never overwrites: `… trimmed.mp4`, then `… trimmed 2.mp4`; a GIF is `….gif`. An unfinished file is called `.Kliq ….mp4.part`, also for a GIF, so that the clean-up before a recording finds what a crash left; it runs only while nothing is being saved.
 - The shortest part is half a second. Save is dimmed until something is cut; a GIF can be made of the whole recording.
-- There is no playback. Clicking the film strip shows a moment. Dragging inside the part moves it as a whole, because the user expected that; its white line can be dragged by itself.
+- Play, the space bar or a click on the picture plays the part with its sound, from the white line, and stops at the part's end. On macOS `AVPlayer` keeps the time and Kliq draws its pictures. A still screen is recorded as one picture a second, so the same one is handed over again 30 times a second to keep the line moving. **To do:** Windows and Linux can't play yet, say so through `kliq_clip_can`, and show no button.
+- Clicking the film strip shows a moment. Dragging inside the part moves it as a whole, because the user expected that; its white line can be dragged by itself.
 - GIFs: 15 pictures a second and 960 pixels at most, without options. `native/gif.c` writes only what changed, compares with what the viewer has on screen so that nothing smears, and keeps flat colours exact. Times are whole hundredths of a second, so 15 becomes 14.3. No size is promised, because it depends on how much moves; parts of 30 seconds or more get a hint.
 - Clicks on Cancel in the first half second count for nothing: the second half of a double click on Save would land there.
 
@@ -154,6 +155,7 @@ Decisions:
 - Kliq's bar, frame and reminder stay out of the video. Since macOS 26 Control Center draws every app's menu bar icon, so Kliq finds that one window by its place and leaves it out by itself.
 - The reminder comes after 10 minutes and then every half hour, and stays until it is answered. It never stops a recording by itself: losing the end of a talk is worse than a long file.
 - There is no button to throw a recording away while it runs, because one wrong click could cost hours.
+- On macOS the video has a constant quality, 0.7, instead of a fixed bitrate, because fast scrolling text was visibly smudged. On made-up text scrolling fast, likeness to the original (SSIM) rose from 0.989 to 0.9994 at 13.6 Mbit/s while it moves; slow scrolling takes about as much space as before. A limit on the bitrate made it worse, so there is none. **To do:** Windows and Linux still record at a fixed bitrate.
 - A still screen gets one frame a second. Sound follows its own time stamps, so it can't drift.
 - The computer's sound and the microphone are off at first, and both end up in one track, because many players play only the first one. `native/mix.c` adds them up on macOS and Windows by the time each packet was heard, so a missing or late device leaves silence and holds nothing up. A device whose clock runs differently is brought back by making its packets up to 0.4% longer or shorter. On Linux GStreamer's mixer does this.
 - The microphone's switch shows what will happen: it stays off until the system allows it. On macOS it has a capture session of its own and follows the system's choice of microphone, so unplugging a headset doesn't end the recording.
@@ -197,7 +199,8 @@ On an Apple M5 Max with one built-in 3456 × 2234 display and macOS 26.7.3, 29 D
 | Trimming, speed | 58 s of 1440p in about 1 s; an hour in 32 s with memory level at 45 MB; a picture while dragging in 5 to 6 ms at 1440p, 35 ms in 4K |
 | GIF | 10 s of a mostly still editor 0.6 MB, of full-screen video 20 MB: smaller than every ffmpeg setting tried, at about the same quality. 60 s of video take 14 s |
 | Auto-scroll | On a real page in Chrome on which one line goes sideways: found by itself and followed to its end, 1,800 to 3,568 columns. On a long page with a fixed header and sidebar: to the end, 8,262 rows |
-| Tests | 234 pass (108 in `core`, 102 in `app`, 24 in `native`), and the programs in `tests/` for the mixer, the GIF writer, trimming and reading words; `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
+| Playing a part of 2 seconds | In step with the clock to 3 ms, every picture the right one; in a still stretch the line moves at least every 51 ms. In the app it took 2.2 s from the click to the end. Playing sound has not been listened to |
+| Tests | 238 pass (108 in `core`, 105 in `app`, 25 in `native`), and the programs in `tests/` for the mixer, the GIF writer, trimming and reading words; `blood check` and `blood lint` are clean. On Linux an earlier version passed all but the ones that draw, which are for macOS only |
 | Disk image | 2.3 MB |
 
 - One later run opened its first overlay in 119 ms, with a video playing and right after a new build; the middle was 47 ms.

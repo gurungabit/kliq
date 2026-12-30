@@ -1,10 +1,11 @@
 // The rules of native/mac/clip_mac.m, on recordings it makes itself with the recorder's settings:
 // cc -std=c23 -fobjc-arc -Wall -Wextra -Wno-unused-parameter -Inative -Inative/mac tests/clip_mac_test.m native/mac/clip_mac.m native/gif.c -o /tmp/clip \
-//   -framework AppKit -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework Accelerate -framework VideoToolbox -framework UniformTypeIdentifiers && /tmp/clip
+//   -framework AppKit -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework Accelerate -framework VideoToolbox -framework QuartzCore -framework UniformTypeIdentifiers && /tmp/clip
 // Add -fsanitize=address or -fsanitize=thread to look for those faults as well.
 #import "kliq_mac.h"
 #import <AVFoundation/AVFoundation.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+#import <QuartzCore/QuartzCore.h>
 #import <pthread.h>
 #import <sys/stat.h>
 
@@ -93,7 +94,7 @@ static NSData *record(bool sound) {
         AVVideoCodecKey: AVVideoCodecTypeH264, AVVideoWidthKey: @(W), AVVideoHeightKey: @(H),
         AVVideoColorPropertiesKey: @{ AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2, AVVideoTransferFunctionKey: AVVideoTransferFunction_IEC_sRGB, AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2 },
         AVVideoCompressionPropertiesKey: @{
-            AVVideoAverageBitRateKey: @(MAX(1.5e6, W * H * 1.6)), AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
+            AVVideoQualityKey: @KLIQ_MAC_QUALITY, AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
             AVVideoExpectedSourceFrameRateKey: @60, AVVideoMaxKeyFrameIntervalDurationKey: @2, AVVideoAllowFrameReorderingKey: @NO,
         },
     }];
@@ -282,6 +283,65 @@ static void pictures_are_the_ones_on_the_screen(NSString *recording) {
     CHECK(answers == 100);
 }
 
+// Without sound, so that the test is silent. The player needs a running main loop.
+static uint32_t next_news(double seconds) {
+    NSDate *over = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    KliqEvent e;
+    while (over.timeIntervalSinceNow > 0) {
+        while (kliq_next_event(&e)) if (e.kind == KLIQ_EVENT_CLIP) return e.id;
+        [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.002]];
+    }
+    return 0;
+}
+
+static void playing_keeps_time(NSString *recording) {
+    open_clip(recording);
+    CHECK(news(20000) == KLIQ_CLIP_OPENED);
+    CHECK(!kliq_clip_play(2000, 2000, 640, 640) && !kliq_clip_play(99000, 100000, 640, 640) && !kliq_clip_play(0, 10, 0, 640));
+    CHECK(kliq_clip_play(1500, 3500, 640, 640));
+    double began = CACurrentMediaTime(), first = 0, worst = 0;
+    int pictures = 0, wrong = 0;
+    uint64_t last = 0;
+    KliqClipPicture is = {};
+    uint32_t what;
+    while ((what = next_news(5)) == KLIQ_CLIP_PICTURE)
+        while (kliq_clip_picture_info(&is)) {
+            double now = CACurrentMediaTime();
+            if (!pictures++) { first = now - is.ms / 1000.0; CHECK(is.ms >= 1500 && is.ms < 1700); }
+            CHECK(is.ms >= last && is.ms < 3500);
+            last = is.ms;
+            worst = MAX(worst, fabs(now - is.ms / 1000.0 - first));
+            int n = take(0, is.ms, NULL), exact = picture_at((is.ms + 0.5) / 1000);
+            wrong += abs(n - exact) > 1;
+        }
+    printf("playing: %d pictures in %.2f s, off by %.0f ms at most, %d wrong\n", pictures, CACurrentMediaTime() - began, worst * 1000, wrong);
+    CHECK(what == KLIQ_CLIP_PLAYED && pictures > 60 && wrong == 0 && last > 3400 && worst < 0.1);
+    // One picture a second in a still stretch, but the line moves on evenly.
+    CHECK(kliq_clip_play(5200, 7800, 640, 640));
+    uint64_t gap = 0;
+    for (pictures = 0, last = 5200; (what = next_news(5)) == KLIQ_CLIP_PICTURE;)
+        while (kliq_clip_picture_info(&is)) {
+            pictures++;
+            gap = MAX(gap, is.ms - MIN(last, is.ms));
+            last = is.ms;
+            CHECK(abs(take(0, is.ms, NULL) - picture_at((is.ms + 0.5) / 1000)) <= 1);
+        }
+    printf("playing a still stretch: %d pictures, %llu ms apart at most\n", pictures, gap);
+    CHECK(what == KLIQ_CLIP_PLAYED && gap < 120 && last > 7650);
+    // Silent at once, and the picture asked for afterwards is the next to come.
+    CHECK(kliq_clip_play(1000, 9000, 640, 640) && next_news(5) == KLIQ_CLIP_PICTURE);
+    kliq_clip_pause();
+    CHECK(!kliq_clip_picture_info(&is));
+    while (kliq_next_event(&(KliqEvent){})) {}
+    kliq_clip_want(0, 3000, 640, 640);
+    CHECK(next_news(5) == KLIQ_CLIP_PICTURE && take(0, 3000, NULL) == picture_at(3.0005));
+    CHECK(next_news(0.3) == 0);
+    // Starting over and closing in the middle.
+    for (int i = 0; i < 10; i++) { CHECK(kliq_clip_play(i * 500, 9000, 640, 640)); [NSRunLoop.mainRunLoop runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.03 * (i % 4)]]; }
+    kliq_clip_close();
+    CHECK(next_news(0.3) == 0);
+}
+
 static void gifs_have_even_times(NSString *recording) {
     open_clip(recording);
     CHECK(news(20000) == KLIQ_CLIP_OPENED);
@@ -430,6 +490,7 @@ int main(void) {
         dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
         for (NSString *one in @[whole, crashed, silent]) parts_are_exact(one, one != silent);
         pictures_are_the_ones_on_the_screen(whole);
+        playing_keeps_time(silent);
         gifs_have_even_times(whole);
         stopping_leaves_nothing(whole);
         bad_places_are_refused(whole);

@@ -95,7 +95,7 @@ priv fn trimming(w: u32, h: u32, ms: u64, d: kliq_native.Display) -> App {
     let size = trim_size(w, h, d)
     s.trim = [Trim {
         path: "/Users/someone/Pictures/Kliq/Kliq 2026-12-29 at 14.05.09.mp4"
-        display: d, can: 3, size, room: size, scale: d.scale, late_ns: 0, shown: true, phase: .Ready
+        display: d, can: 7, size, room: size, scale: d.scale, late_ns: 0, shown: true, phase: .Ready
         info: kliq_native.ClipInfo { ms, w, h, sound: 1 }
         part: kliq_core.Part.whole(ms)
     }]
@@ -124,6 +124,9 @@ priv fn save_trims(dir: str) needs { ui.WindowHost, std.sys.Fs, std.sys.Stdio } 
     s.trim[0].update(.Press { x })
     save(dir, "trim-look", mut s, .Trim, s.trim[0].room)
     s.trim[0].update(.LetGo)
+    s.trim[0].playing = true
+    save(dir, "trim-play", mut s, .Trim, s.trim[0].room)
+    s.trim[0].playing = false
     s.trim[0].problem = "Not saved: the disk is too full."
     save(dir, "trim-problem", mut s, .Trim, s.trim[0].room)
     s.trim[0].problem = ""
@@ -232,7 +235,11 @@ priv fn upload_all(mut s: App, mut win: ui.Window) needs { ui.WindowHost } {
         s.trim[0].texture = ui.ImageId.none()
         s.trim[0].asked = .None
         s.trim[0].film = .None
+        // While it plays, nothing is asked for.
+        let playing = s.trim[0].playing
+        s.trim[0].playing = false
         answer_wishes(mut s.trim[0])
+        s.trim[0].playing = playing
         s.trim[0].freed.clear()
         s.trim[0].behind.clear()
         s.trim[0].upload(mut win)

@@ -61,6 +61,9 @@ pub struct Trim {
     /// The moment picked in the film strip, until a handle moves again.
     pub look: Option<u64> = .None
     pub grip: TrimGrip = .None
+    /// Playing the part, or about to; and whether the system was told so.
+    pub playing: bool = false
+    pub started: bool = false
     /// The last request for the large picture, and whether its answer is still to come.
     pub asked: Option<Wish> = .None
     pub due: bool = false
@@ -91,6 +94,8 @@ pub enum TrimMsg {
     Point { x: f32 }
     LetGo
     Step { ms: i64 }
+    /// Starts playing, or stops where it is.
+    Play
     Save { gif: bool }
     Tick
     Cancel
@@ -127,6 +132,9 @@ pub const TRIM_MIN: ui.Size = ui.Size { w: 540.0, h: 400.0 }
 /// Space beside everything, the width of a handle, and the height of the film strip.
 priv const SIDE: f32 = 20.0
 priv const HANDLE: f32 = 12.0
+/// From the window's edge to the play button, and what it takes of the film strip's width.
+const PLAY_X: f32 = 14.0
+const PLAY_W: f32 = 32.0
 priv const FILM_H: f32 = 48.0
 /// The line of a frame above and under the film strip.
 priv const RIM: f32 = 3.0
@@ -159,8 +167,12 @@ pub fn trim_size(w: u32, h: u32, d: kliq_native.Display) -> ui.Size {
 /// is room for a handle on both sides.
 pub fn Trim.film_area(t: Trim) -> kliq_core.Area {
     let x = if t.part.can_shrink() { SIDE + HANDLE } else { SIDE }
-    kliq_core.Area { x, y: stage_of(t.room).h - FILM_UP, w: kliq_core.max_f(t.room.w - x * 2.0, 1.0), h: FILM_H }
+    let left = if t.can_play() { x + PLAY_W } else { x }
+    kliq_core.Area { x: left, y: stage_of(t.room).h - FILM_UP, w: kliq_core.max_f(t.room.w - left - x, 1.0), h: FILM_H }
 }
+
+/// Whether this system can play a recording.
+pub fn Trim.can_play(t: Trim) -> bool { (t.can & kliq_native.CAN_PLAY) != 0 }
 
 /// Where the large picture is.
 pub fn Trim.picture_area(t: Trim) -> kliq_core.Area {
@@ -178,6 +190,25 @@ pub fn Trim.x_of(t: Trim, ms: u64) -> f32 {
 priv fn Trim.ms_at(t: Trim, x: f32) -> i64 {
     let a = t.film_area()
     ((x - a.x).to_f64() / a.w.to_f64() * t.part.long.to_f64()).to_i64()
+}
+
+/// This close to the end of the part, playing starts over.
+priv const NEAR_END_MS: u64 = 100
+
+/// Plays from the white line, or from the start when it is outside the part or at its end.
+priv fn Trim.play(mut t: Trim) {
+    if !(t.phase is .Ready) || !t.can_play() { return }
+    let at = t.look ?? t.part.from
+    t.look = .Some(if at < t.part.from || at + NEAR_END_MS >= t.part.to { t.part.from } else { at })
+    t.grip = .None
+    t.playing = true
+}
+
+/// Stops at the moment it shows. The exact picture is asked for again.
+priv fn Trim.halt(mut t: Trim) {
+    if !t.playing { return }
+    t.playing = false
+    t.asked = .None
 }
 
 /// The moment the large picture shows.
@@ -237,6 +268,7 @@ pub fn Trim.update(mut t: Trim, m: TrimMsg) {
     match m {
         .Room { size, scale } => {
             if size == t.room && scale == t.scale || size.w < 1.0 || size.h < 1.0 { return }
+            t.halt()
             t.room = size
             t.scale = scale
             // Zero is no size, so there are at least two looks.
@@ -244,6 +276,7 @@ pub fn Trim.update(mut t: Trim, m: TrimMsg) {
         }
         .Settle => t.resizing = if t.resizing == .Some(t.room) { .None } else { .Some(t.room) }
         .Press { x } => if t.phase is .Ready {
+            t.halt()
             t.problem = ""
             t.press(x)
         }
@@ -253,21 +286,32 @@ pub fn Trim.update(mut t: Trim, m: TrimMsg) {
             t.grip = .None
         }
         .Step { ms } => if t.phase is .Ready && t.grip is .None {
+            t.halt()
             t.problem = ""
             t.look = .None
             t.part.put(t.edge, t.part.at(t.edge).to_i64() + ms)
         }
+        .Play => {
+            t.problem = ""
+            if t.playing { t.halt() } else { t.play() }
+        }
         _ => {}
     }
+}
+
+/// The large picture at `ms` in the size the window has for it.
+pub fn Trim.large(t: Trim, ms: u64) -> Wish {
+    let a = t.picture_area()
+    Wish { slot: 0, ms, w: kliq_core.round_up(a.w * t.scale).to_u32(), h: kliq_core.round_up(a.h * t.scale).to_u32() }
 }
 
 /// The pictures that are missing for what the window shows now. Each is listed once.
 pub fn Trim.wishes(mut t: Trim) -> Vec<Wish> {
     let out: Vec<Wish> = []
     if !(t.phase is .Ready || t.is_saving()) || !(t.resizing is .None) { return out }
-    let a = t.picture_area()
-    let big = Wish { slot: 0, ms: t.moment(), w: kliq_core.round_up(a.w * t.scale).to_u32(), h: kliq_core.round_up(a.h * t.scale).to_u32() }
-    if t.asked != .Some(big) {
+    let big = t.large(t.moment())
+    // While it plays, its pictures come by themselves.
+    if !t.playing && t.asked != .Some(big) {
         t.asked = .Some(big)
         t.due = true
         out.push(big)
@@ -304,6 +348,13 @@ priv fn Trim.free_behind(mut t: Trim) {
 /// the pointer, and dropping those would show nothing until the pointer rests.
 pub fn Trim.take(mut t: Trim, is: kliq_native.ClipPicture, move image: kliq_core.Raster) {
     if image.is_empty() { return }
+    if is.slot == 0 && t.playing {
+        let want = t.large(is.ms)
+        if !kliq_core.answers(is.w, is.h, want.w, want.h) { return }
+        t.look = .Some(std.num.clamp(is.ms, t.part.from, t.part.to - 1))
+        t.picture = move image
+        return
+    }
     if is.slot == 0 {
         let .Some(want) = t.asked else { return }
         if !t.due || !kliq_core.answers(is.w, is.h, want.w, want.h) { return }
@@ -452,7 +503,23 @@ pub fn trim_job(mut s: App, what: TrimJob) needs { ui.WindowHost, kliq_native.Ca
         _ => {}
     }
     if s.trim.is_empty() { return }
+    play_or_stop(mut s)
     for w in s.trim[0].wishes() { kliq_native.Clips.want(w.slot, w.ms, w.w, w.h) }
+}
+
+/// Tells the system to play or to be silent when that has changed.
+priv fn play_or_stop(mut s: App) needs { kliq_native.Clips } {
+    if s.trim[0].playing == s.trim[0].started { return }
+    if s.trim[0].playing {
+        let w = s.trim[0].large(s.trim[0].moment())
+        if !kliq_native.Clips.play(w.ms, s.trim[0].part.to, w.w, w.h) {
+            s.trim[0].halt()
+            s.trim[0].problem = "This recording can’t be played."
+        }
+    } else {
+        kliq_native.Clips.pause()
+    }
+    s.trim[0].started = s.trim[0].playing
 }
 
 priv fn is_there(path: str) -> bool needs { std.sys.Fs } { (try std.sys.Fs.lstat(path)) is .Ok(_) }
@@ -528,6 +595,7 @@ priv fn close_trim(mut s: App) needs { ui.WindowHost, kliq_native.Capture, kliq_
 priv fn save_trim(mut s: App, gif: bool) needs { ui.WindowHost, kliq_native.Clips, std.sys.Fs } {
     if !s.trim[0].can_save(gif) { return }
     s.trim[0].grip = .None
+    s.trim[0].halt()
     if !is_there(s.trim[0].path) {
         s.trim[0].problem = "The recording is not in its folder any more."
         return
@@ -617,5 +685,10 @@ priv fn trim_news(mut s: App, is: kliq_native.ClipNews) needs { ui.WindowHost, k
             s.trim[0].problem = save_problem(s.trim[0])
         }
         .Cancelled => if s.trim[0].is_saving() { s.trim[0].phase = .Ready }
+        // The line waits at the end; playing again starts over.
+        .Played => if s.trim[0].started && s.trim[0].playing {
+            s.trim[0].look = .Some(s.trim[0].part.to - 1)
+            s.trim[0].halt()
+        }
     }
 }

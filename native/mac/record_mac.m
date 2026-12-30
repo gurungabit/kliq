@@ -410,8 +410,6 @@ int32_t kliq_record_start(const KliqRecord *what, const uint8_t *path, size_t le
         r.writer.outputFileTypeProfile = AVFileTypeProfileMPEG4AppleHLS;
         r.writer.preferredOutputSegmentInterval = CMTimeMake(PIECE_S, 1);
         r.writer.initialSegmentStartTime = kCMTimeZero;
-        // About 12 megabits a second for a full 14-inch Retina display. A still screen needs far less.
-        double bits = MAX(1.5e6, (double)w * (double)h * 1.6);
         r.video = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:@{
             AVVideoCodecKey: AVVideoCodecTypeH264,
             AVVideoWidthKey: @(w),
@@ -422,7 +420,8 @@ int32_t kliq_record_start(const KliqRecord *what, const uint8_t *path, size_t le
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2,
             },
             AVVideoCompressionPropertiesKey: @{
-                AVVideoAverageBitRateKey: @(bits),
+                // The same quality throughout: with a fixed rate, text smudged while it scrolled fast.
+                AVVideoQualityKey: @KLIQ_MAC_QUALITY,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel,
                 AVVideoExpectedSourceFrameRateKey: @60,
                 AVVideoMaxKeyFrameIntervalDurationKey: @2,

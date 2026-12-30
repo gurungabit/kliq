@@ -3,6 +3,9 @@
 #import <AppKit/AppKit.h>
 #import "kliq_native.h"
 
+// How well recordings are encoded, from 0 to 1; trimming uses the same.
+#define KLIQ_MAC_QUALITY 0.7
+
 // Queues an event from any thread and makes kliq_wake_fd readable.
 void kliq_mac_push(uint32_t kind, uint32_t id, uint64_t t_ns);
 // Takes the events of one kind that nobody has seen yet out of the queue.

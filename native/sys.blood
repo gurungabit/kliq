@@ -79,6 +79,7 @@ pub struct Target {
 
 pub const CAN_TRIM: u32 = 1
 pub const CAN_GIF: u32 = 2
+pub const CAN_PLAY: u32 = 4
 
 /// The facts about an opened recording.
 @repr(C) @derive(Copy, Eq)
@@ -181,6 +182,8 @@ pub extern service Sys {
     fn clip_want(slot: u32, ms: u64, max_w: u32, max_h: u32) = "kliq_clip_want"
     fn clip_picture_info(mut out: ClipPicture) -> u32 = "kliq_clip_picture_info"
     fn clip_picture(mut out: [u8]) -> u64 = "kliq_clip_picture"
+    fn clip_play(from_ms: u64, to_ms: u64, max_w: u32, max_h: u32) -> u32 = "kliq_clip_play"
+    fn clip_pause() = "kliq_clip_pause"
     fn clip_save(what: ClipSave, path: [u8]) -> u32 = "kliq_clip_save"
     fn clip_progress() -> u32 = "kliq_clip_progress"
     fn clip_cancel() = "kliq_clip_cancel"

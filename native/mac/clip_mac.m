@@ -34,7 +34,7 @@ static const NSUInteger MOST_WAITING = 16;  // pictures nobody has taken yet; mo
 @implementation KliqClipWish
 @end
 
-@class KliqClipDecoder;
+@class KliqClipDecoder, KliqClipScaler;
 
 @interface KliqClipFile : NSObject {
 @public
@@ -51,6 +51,22 @@ static const NSUInteger MOST_WAITING = 16;  // pictures nobody has taken yet; mo
 @property (nonatomic, strong) KliqClipDecoder *decoder;  // likewise for the large one
 @end
 
+// Plays a part. Made and let go on the UI thread.
+@interface KliqClipPlayer : NSObject {
+@public
+    uint64_t _from, _to;
+    uint32_t _w, _h;
+    double _shown;  // when a picture was last handed over
+}
+@property (nonatomic, strong) KliqClipFile *file;
+@property (nonatomic, strong) NSData *last;  // that picture
+@property (nonatomic, strong) AVPlayer *player;
+@property (nonatomic, strong) AVPlayerItemVideoOutput *output;
+@property (nonatomic, strong) KliqClipScaler *scaler;
+@property (nonatomic, strong) dispatch_source_t beat;
+@property (nonatomic, strong) NSArray *ends;
+@end
+
 @interface KliqClipSaver : NSObject {
 @public
     KliqClipSave _what;
@@ -64,6 +80,7 @@ static const NSUInteger MOST_WAITING = 16;  // pictures nobody has taken yet; mo
 static os_unfair_lock g_lock = OS_UNFAIR_LOCK_INIT;
 static KliqClipFile *g_file;    // with g_lock, as is the next one
 static KliqClipSaver *g_saver;  // runs until its last event
+static KliqClipPlayer *g_player;  // with g_lock too
 
 static dispatch_queue_t queue_for_saves(void) {
     static dispatch_queue_t q;
@@ -361,17 +378,94 @@ static bool plain_times(AVAssetTrack *t) {
     wish.rgba = large ? [self largeAt:wish->_is.ms w:w h:h] : [self picture:wish->_is.ms from:self.strip_maker w:w h:h];
     if (!wish.rgba) return;
     os_unfair_lock_lock(&g_lock);
-    if (g_file == self) {
-        // Nobody needs an earlier picture for the same place any more.
-        for (NSUInteger i = self.made.count; i-- > 0;)
-            if (self.made[i]->_is.slot == wish->_is.slot && !self.made[i]->_announced) [self.made removeObjectAtIndex:i];
-        [self.made addObject:wish];
-        kliq_mac_push(KLIQ_EVENT_CLIP, KLIQ_CLIP_PICTURE, kliq_now_ns());
-    }
+    // One that was wanted before playing began would show the wrong moment now.
+    if (g_file == self && !(large && g_player)) [self hand:wish];
     os_unfair_lock_unlock(&g_lock);
 }
 
+// Takes back a picture for this place that nobody has looked at. Returns whether there was one.
+- (bool)takeBack:(uint32_t)slot {
+    bool any = false;
+    for (NSUInteger i = self.made.count; i-- > 0;)
+        if (self.made[i]->_is.slot == slot && !self.made[i]->_announced) { [self.made removeObjectAtIndex:i]; any = true; }
+    return any;
+}
+
+// Puts a picture out to be taken, with g_lock held. The one it replaces has its event still waiting.
+- (void)hand:(KliqClipWish *)made {
+    bool told = [self takeBack:made->_is.slot];
+    [self.made addObject:made];
+    if (!told) kliq_mac_push(KLIQ_EVENT_CLIP, KLIQ_CLIP_PICTURE, kliq_now_ns());
+}
+
 - (void)serveSoon:(bool)large { dispatch_async(large ? self.large : self.strip, ^{ @autoreleasepool { [self serve:large]; } }); }
+@end
+
+@implementation KliqClipPlayer
+- (bool)start {
+    self.scaler = [KliqClipScaler new];
+    self.output = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:as_pixels()];
+    AVPlayerItem *item = [AVPlayerItem playerItemWithAsset:self.file.asset];
+    [item addOutput:self.output];
+    item.forwardPlaybackEndTime = CMTimeMinimum(at_ms(_to), self.file.end);
+    self.player = [AVPlayer playerWithPlayerItem:item];
+    self.player.allowsExternalPlayback = NO;
+    if (!self.scaler || !self.player) return false;
+    __weak KliqClipPlayer *weak = self;
+    void (^over)(NSNotification *) = ^(NSNotification *note) { (void)note; [weak finish]; };
+    NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
+    self.ends = @[ [center addObserverForName:AVPlayerItemDidPlayToEndTimeNotification object:item queue:nil usingBlock:over],
+                   [center addObserverForName:AVPlayerItemFailedToPlayToEndTimeNotification object:item queue:nil usingBlock:over] ];
+    self.beat = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, dispatch_queue_create("app.kliq.clip.play", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0)));
+    dispatch_source_set_timer(self.beat, DISPATCH_TIME_NOW, NSEC_PER_SEC / 60, NSEC_PER_SEC / 1000);
+    dispatch_source_set_event_handler(self.beat, ^{ @autoreleasepool { [weak look]; } });
+    dispatch_resume(self.beat);
+    [self.player seekToTime:[self.file timeOf:_from] toleranceBefore:kCMTimeZero toleranceAfter:kCMTimeZero];
+    [self.player play];
+    return true;
+}
+
+// Hands over the picture that is due now. A still screen is recorded as one picture a second, so the
+// same one goes out again 30 times a second, with its new moment: that is what moves the line.
+- (void)look {
+    double host = CACurrentMediaTime();
+    CMTime now = [self.output itemTimeForHostTime:host], at = kCMTimeInvalid;
+    if (!CMTIME_IS_NUMERIC(now)) return;
+    // Until the jump to its start is done, the player may show something earlier.
+    double ms = CMTimeGetSeconds(now) * 1000;
+    bool inside = ms >= _from && ms < _to;
+    if ([self.output hasNewPixelBufferForItemTime:now]) {
+        CVPixelBufferRef px = [self.output copyPixelBufferForItemTime:now itemTimeForDisplay:&at];
+        if (!px) return;
+        NSMutableData *out = inside ? [NSMutableData dataWithLength:(size_t)_w * _h * 4] : nil;
+        bool ok = out && [self.scaler shrink:px into:out.mutableBytes w:_w h:_h];
+        CVPixelBufferRelease(px);
+        if (!ok) return;
+        self.last = out;
+    } else if (!inside || !self.last || host - _shown < 1.0 / 30) {
+        return;
+    }
+    _shown = host;
+    KliqClipWish *made = [KliqClipWish new];
+    made->_is = (KliqClipPicture){ .ms = (uint64_t)ms, .w = _w, .h = _h };
+    made.rgba = self.last;
+    os_unfair_lock_lock(&g_lock);
+    if (g_player == self) [self.file hand:made];
+    os_unfair_lock_unlock(&g_lock);
+}
+
+- (void)finish {
+    os_unfair_lock_lock(&g_lock);
+    if (g_player == self) kliq_mac_push(KLIQ_EVENT_CLIP, KLIQ_CLIP_PLAYED, kliq_now_ns());
+    os_unfair_lock_unlock(&g_lock);
+}
+
+- (void)stop {
+    [self.player pause];
+    if (self.beat) dispatch_source_cancel(self.beat);
+    for (id one in self.ends) [NSNotificationCenter.defaultCenter removeObserver:one];
+    [self.player replaceCurrentItemWithPlayerItem:nil];
+}
 @end
 
 // Reads the pictures or the sound of a part in order.
@@ -385,8 +479,6 @@ static AVAssetReaderTrackOutput *read_part(KliqClipFile *file, AVAssetTrack *tra
     *reader = r;
     return [r startReading] ? out : nil;
 }
-
-static double bits_for(CMVideoDimensions size) { return MAX(1.5e6, (double)size.width * size.height * 1.6); }  // as record_mac.m
 
 // The pictures of a part for an MP4, their times counted from its start.
 @interface KliqClipPictures : NSObject {
@@ -451,7 +543,7 @@ static void took_encoded(void *into, void *frame, OSStatus status, VTEncodeInfoF
     NSMutableDictionary *how = [@{
         (id)kVTCompressionPropertyKey_RealTime: @YES,
         (id)kVTCompressionPropertyKey_ProfileLevel: (id)kVTProfileLevel_H264_High_AutoLevel,
-        (id)kVTCompressionPropertyKey_AverageBitRate: @(bits_for(size)),
+        (id)kVTCompressionPropertyKey_Quality: @KLIQ_MAC_QUALITY,
         (id)kVTCompressionPropertyKey_ExpectedFrameRate: @60,
         (id)kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration: @2,
         (id)kVTCompressionPropertyKey_AllowFrameReordering: @NO,
@@ -593,7 +685,7 @@ static bool stands_alone(CMSampleBufferRef s) {
     CMVideoDimensions size = CMVideoFormatDescriptionGetDimensions(p.format);
     bool hevc = CMFormatDescriptionGetMediaSubType(p.format) == kCMVideoCodecType_HEVC;
     NSMutableDictionary *how = [@{
-        AVVideoAverageBitRateKey: @(MAX(bits_for(size), self.file.video.estimatedDataRate)),
+        AVVideoQualityKey: @KLIQ_MAC_QUALITY,
         AVVideoExpectedSourceFrameRateKey: @60, AVVideoMaxKeyFrameIntervalDurationKey: @2, AVVideoAllowFrameReorderingKey: @NO,
     } mutableCopy];
     if (!hevc) how[AVVideoProfileLevelKey] = AVVideoProfileLevelH264HighAutoLevel;
@@ -782,7 +874,17 @@ static NSString *part_name(NSString *path) {
     return [path.stringByDeletingLastPathComponent stringByAppendingPathComponent:[NSString stringWithFormat:@".%@.part", name]];
 }
 
+static void replace_player(KliqClipPlayer *player) {
+    os_unfair_lock_lock(&g_lock);
+    KliqClipPlayer *old = g_player;
+    g_player = player;
+    if (old) [old.file takeBack:0];
+    os_unfair_lock_unlock(&g_lock);
+    [old stop];
+}
+
 static void replace_file(KliqClipFile *file) {
+    replace_player(nil);
     os_unfair_lock_lock(&g_lock);
     KliqClipFile *old = g_file;
     if (g_saver) g_saver->_stop = true;
@@ -795,7 +897,7 @@ static void replace_file(KliqClipFile *file) {
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ (void)old; });
 }
 
-uint32_t kliq_clip_can(void) { return KLIQ_CAN_TRIM | KLIQ_CAN_GIF; }
+uint32_t kliq_clip_can(void) { return KLIQ_CAN_TRIM | KLIQ_CAN_GIF | KLIQ_CAN_PLAY; }
 
 void kliq_clip_open(const uint8_t *path, size_t len) {
     @autoreleasepool {
@@ -863,6 +965,28 @@ size_t kliq_clip_picture(uint8_t *out, size_t cap) {
         [file serveSoon:false];
         return size;
     }
+}
+
+uint32_t kliq_clip_play(uint64_t from_ms, uint64_t to_ms, uint32_t max_w, uint32_t max_h) {
+    @autoreleasepool {
+        os_unfair_lock_lock(&g_lock);
+        KliqClipFile *file = g_file.ready ? g_file : nil;
+        os_unfair_lock_unlock(&g_lock);
+        if (!file || max_w == 0 || max_h == 0 || from_ms >= MIN(to_ms, file->_info.ms)) return 0;
+        KliqClipPlayer *p = [KliqClipPlayer new];
+        p.file = file;
+        p->_from = from_ms;
+        p->_to = MIN(to_ms, file->_info.ms);
+        fit(file->_info.w, file->_info.h, max_w, max_h, &p->_w, &p->_h);
+        replace_player(p);
+        if ([p start]) return 1;
+        replace_player(nil);
+        return 0;
+    }
+}
+
+void kliq_clip_pause(void) {
+    @autoreleasepool { replace_player(nil); }
 }
 
 uint32_t kliq_clip_save(const KliqClipSave *what, const uint8_t *path, size_t len) {

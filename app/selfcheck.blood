@@ -5,7 +5,7 @@
 namespace kliq
 
 @derive(Copy, Eq, Show)
-priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Shelf, Shelved, Timer, Timed, Bare, Read, Reading, Hide, Hidden, Scroll, Scrolling, Record, Recording, Recorded, Trimming, TrimShown, Trimmed, Again, Gif, Done }
+priv enum Step { Pattern, Keep, Open, Compare, Edit, Copy, Save, Window, Settings, Reopened, Repeated, Shelf, Shelved, Timer, Timed, Bare, Read, Reading, Hide, Hidden, Scroll, Scrolling, Record, Recording, Recorded, Trimming, TrimShown, Playing, Trimmed, Again, Gif, Done }
 
 pub struct Check {
     pub dir: str
@@ -17,6 +17,7 @@ pub struct Check {
     /// Also what the microphone hears.
     pub mic: bool = false
     priv paused_ns: u64 = 0
+    priv play_ns: u64 = 0
     priv step: Step = .Pattern
     /// Nothing happens before this time, so windows can appear or close first.
     priv after_ns: u64 = 0
@@ -516,6 +517,20 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             let long = s.trim[0].info.ms
             let _ = c.own_window(s, "trim window on the screen", s.trim[0].size)
             s.trim[0].part = kliq_core.Part { from: 1000, to: 3000, long }
+            if s.trim[0].can_play() {
+                s.trim[0].update(.Play)
+                s.jobs.push(.Trim { what: .Ask })
+                c.play_ns = kliq_native.Desktop.now_ns()
+            }
+            c.go(.Playing, 0)
+        }
+        .Playing => {
+            if s.trim[0].playing { return true }
+            if s.trim[0].can_play() {
+                let took = (kliq_native.Desktop.now_ns() - c.play_ns) / 1_000_000
+                c.say("play the part", s.trim[0].problem.is_empty() && s.trim[0].moment() == 2999 && took >= 1900 && took < 3500, "2000 ms took ${took} ms, ${s.trim[0].problem}")
+            }
+            s.trim[0].look = .None
             s.saved = .None
             s.jobs.push(.Trim { what: .Save { gif: false } })
             c.go(.Trimmed, 0)

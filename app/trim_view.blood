@@ -21,12 +21,14 @@ pub fn draw_trim(t: Trim, look: Look, mut v: ui.View<TrimMsg>) {
                 _ => {
                     draw_moment(t, look, mut v)
                     draw_film(t, look, mut v)
+                    if t.can_play() { play_button(t, look, mut v) }
                     trim_words(t, look, mut v)
                 }
             }
         }
     }
     v.key(.Escape, ui.Mods {}, .Escape)
+    v.key(letter(" "), ui.Mods {}, .Play)
     v.key(.Enter, ui.Mods {}, .Save { gif: false })
     v.key(letter("s"), ui.Mods { cmd: true }, .Save { gif: false })
     v.key(letter("w"), ui.Mods { cmd: true }, .Close)
@@ -106,6 +108,19 @@ priv fn draw_moment(t: Trim, look: Look, mut v: ui.View<TrimMsg>) {
     v.stack("moment", ui.Box { pad: ui.Insets { left: a.x, top: a.y } }) { mut v =>
         v.stack("picture", ui.Box { w: .Fixed { pt: a.w }, h: .Fixed { pt: a.h }, style: back }) { mut v =>
             if !t.texture.is_none() { v.image("image", ui.Size { w: a.w, h: a.h }, t.texture) }
+        }
+        if t.can_play() { v.on_click(.Play) }
+    }
+}
+
+/// Beside the film strip, as in Apple's own apps.
+priv fn play_button(t: Trim, look: Look, mut v: ui.View<TrimMsg>) {
+    v.stack("play place", ui.Box { pad: ui.Insets { left: PLAY_X, top: t.film_area().y + (FILM_H - ICON) / 2.0 } }) { mut v =>
+        let state: IconState = if t.is_saving() { .Disabled } else { .Idle }
+        if t.playing {
+            icon_button(mut v, look, "play", "Pause", "pause.fill", state, { mut c, st => paint_pause(mut c, st) }, .Play)
+        } else {
+            icon_button(mut v, look, "play", "Play", "play.fill", state, { mut c, st => paint_play(mut c, st) }, .Play)
         }
     }
 }
@@ -228,7 +243,9 @@ priv fn trim_words(t: Trim, look: Look, mut v: ui.View<TrimMsg>) {
         .Warning => look.warning()
     }
     v.stack("words", ui.Box { pad: ui.Insets { top: y } }) { mut v =>
-        v.row("row", ui.Box { w: .Fixed { pt: t.room.w }, pad: ui.Insets.xy(SIDE, 0.0) }) { mut v =>
+        // The times stand under the ends of the film strip.
+        let left = if t.can_play() { SIDE + PLAY_W } else { SIDE }
+        v.row("row", ui.Box { w: .Fixed { pt: t.room.w }, pad: ui.Insets { left, right: SIDE } }) { mut v =>
             let side: ui.Sizing = .Fixed { pt: 72.0 }
             v.text_box("start", kliq_core.moment_text(t.part.from), side, .Hug, time_style(mut v, look.muted(), .Left))
             v.text_box("text", text, .Fill, .Hug, time_style(mut v, color, .Center))

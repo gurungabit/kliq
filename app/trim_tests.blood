@@ -10,7 +10,7 @@ priv struct FakeClips {
     pub saved: Option<kliq_native.ClipSave> = .None
     pub path: str = ""
     pub busy: bool = false
-    pub can: u32 = 3
+    pub can: u32 = 7
 }
 
 /// The test's side of the fake.
@@ -52,6 +52,11 @@ priv layer FakeStudio(): kliq_native.Clips, Studio {
         f.path = path.clone()
         !f.busy
     } }
+    fn play(from_ms: u64, to_ms: u64, max_w: u32, max_h: u32) -> bool { state.with_mutex<FakeClips, bool> { mut f =>
+        f.calls.push("play ${from_ms} to ${to_ms}")
+        !f.busy
+    } }
+    fn pause() { state.with_mutex<FakeClips, ()> { mut f => f.calls.push("pause") } }
     fn progress() -> f32 { 0.5 }
     fn cancel() { state.with_mutex<FakeClips, ()> { mut f => f.calls.push("cancel") } }
     fn close() { state.with_mutex<FakeClips, ()> { mut f =>
@@ -323,6 +328,56 @@ test "the part moves as a whole, and the line in it by itself" {
         // Beside the part, a drag looks through the recording.
         pull(mut s, s.trim[0].x_of(40_000), step)
         assert s.trim[0].part.from == 0 && s.trim[0].moment() >= 44_980 && s.trim[0].moment() <= 45_020
+    }
+}
+
+test "playing follows the recording from the line to the end of the part" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        let s = opened()
+        s.trim[0].part = kliq_core.Part { from: 10_000, to: 20_000, long: 60_000 }
+        let (w, h) = (s.trim[0].large(0).w, s.trim[0].large(0).h)
+        let _ = Studio.calls()
+        let _ = Studio.wants()
+        act(mut s, .Play)
+        assert s.trim[0].playing && Studio.calls() == ["play 10000 to 20000"]
+        // Its pictures move the line, and none is asked for.
+        Studio.draw(Wish { slot: 0, ms: 12_345, w, h })
+        news(mut s, .Picture)
+        assert s.trim[0].moment() == 12_345 && !s.trim[0].picture.is_empty() && Studio.wants().is_empty()
+        // Again stops there, with the exact picture, and goes on from there.
+        act(mut s, .Play)
+        let wants = Studio.wants()
+        assert !s.trim[0].playing && Studio.calls() == ["pause"] && wants.len() == 1 && wants[0].ms == 12_345
+        act(mut s, .Play)
+        assert Studio.calls() == ["play 12345 to 20000"]
+        news(mut s, .Played)
+        assert !s.trim[0].playing && s.trim[0].moment() == 19_999 && Studio.calls() == ["pause"]
+        act(mut s, .Play)
+        assert Studio.calls() == ["play 10000 to 20000"]
+        // Whatever changes what is seen stops it.
+        for m in [TrimMsg.Step { ms: 100 }, .Press { x: s.trim[0].x_of(15_000) }, .Room { size: ui.Size { w: 900.0, h: 700.0 }, scale: 2.0 }, .Save { gif: false }] {
+            act(mut s, .LetGo)
+            if !s.trim[0].playing { act(mut s, .Play) }
+            let _ = Studio.calls()
+            act(mut s, m)
+            assert !s.trim[0].playing && Studio.calls().contains("pause")
+        }
+        act(mut s, .Play)
+        assert !s.trim[0].playing
+    }
+}
+
+test "a system that can't play shows no button and says when playing fails" {
+    provide { ui.WindowHost, std.sys.MemFs, QuietDesktop, OneDisplay, Disk(ROOMY), FakeStudio } {
+        Studio.allow(3)
+        let s = opened()
+        let _ = Studio.calls()
+        act(mut s, .Play)
+        assert !s.trim[0].playing && Studio.calls().is_empty() && s.trim[0].film_area().x == 32.0
+        s.trim[0].can = 7
+        Studio.set(true)
+        act(mut s, .Play)
+        assert !s.trim[0].playing && !s.trim[0].problem.is_empty() && s.trim[0].film_area().x == 64.0
     }
 }
 
