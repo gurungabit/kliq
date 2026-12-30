@@ -222,7 +222,7 @@ test "the frame around text fits it" {
         for text in ["Look at this button", "Click here!", "Willi (illi)", "NOT THIS ONE", "10:45, $1,299.00", "émigré"] {
             let m = kliq_core.Mark { shape: .Text { at: pos(0.0, 0.0), text: text.clone(), size: 1.0 } }
             let share = m.bounds().w / real_width(text)
-            assert share > 0.88 && share < 1.15
+            assert share > 0.95 && share < 1.06
         }
     }
 }

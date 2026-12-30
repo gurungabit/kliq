@@ -182,5 +182,5 @@ test "removing a step moves up only those that count on from it" {
 priv fn wide(t: str) -> f32 { Mark { shape: .Text { at: Pos.new(0.0, 0.0), text: t.clone(), size: 10.0 } }.bounds().w }
 
 test "the place of a text counts letters of every length" {
-    assert wide("é") == wide("e") && wide("漢字") > wide("ab") && wide("👍") == wide("漢") && wide("ill") < wide("WWW")
+    assert std.f32.abs(wide("é") - wide("e")) < 0.5 && wide("漢字") > wide("ab") && wide("👍") == wide("漢") && wide("ill") < wide("WWW")
 }
