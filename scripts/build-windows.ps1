@@ -1,4 +1,4 @@
-# Builds dist\Kliq-VERSION-windows.zip. Run it on Windows; see README.md for what it needs.
+# Builds dist\Kliq-VERSION-windows.zip. Run it on Windows; see docs/BUILDING.md for what it needs.
 $ErrorActionPreference = 'Stop'
 Push-Location (Split-Path -Parent $PSScriptRoot)
 try {

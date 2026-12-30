@@ -10,7 +10,7 @@ A fast screenshot and screen recording app like Shottr, for macOS, Windows and L
 | Windows | Runs on one Windows 11 Pro PC (build 26300, x86-64, one 3440 × 1440 display at 100%). The whole self-check passed there, with scrolling, recording, playing, trimming and GIF, and so did all tests that are not for macOS only (113 in `core`, 85 in `app`, 24 in `native`). **Not tried there:** shortcuts, menus and dragging by hand, sound by ear, the microphone, a scaled or second display, ARM64, Windows 10 |
 | Linux | The self-check, the test suites and recording by mouse passed on Omarchy 4.6.3 (Hyprland, Wayland, x86-64) in a virtual machine, and under X11 there and in a Debian 13 container on ARM64; all drawn in software. See [Measured](#measured). Sidebar removal, sideways capture, Auto-scroll, the circle and the spotlight have not run there. **Not run** on a real Linux computer or graphics card, with two displays, with a scaled display, or on GNOME, KDE or Sway; `vah264enc` neither. Playing was checked by recording it, not by ear |
 
-Work is on the local branch `v1`; nothing is pushed or published. README.md has the build steps and the self-check for each platform.
+Work is on `main`; a new number in `VERSION` makes a release. docs/BUILDING.md has the build steps and the self-check for each platform.
 
 **Next:**
 1. Use Kliq by hand on the Windows PC: shortcuts, the tray menu, dragging, sound, a display scaled to 150%. Run the self-check on a real Linux computer, and on GNOME or KDE.
@@ -151,7 +151,7 @@ Decisions:
 - Clicks on Cancel in the first half second count for nothing: the second half of a double click on Save would land there.
 
 **Recent captures**
-- Each is the untouched picture and a small file with its marks and crop, in a folder only the user can read. That includes what was blurred or cut off, so README.md says so.
+- Each is the untouched picture and a small file with its marks and crop, in a folder only the user can read. That includes what was blurred or cut off, so docs/GUIDE.md says so.
 - On Windows a new folder takes over its parent's rights, and on the test PC another program's group could read AppData. So Kliq closes its folder there to all but the user and the system each time it starts.
 - 20 at most, for a week unless Settings says a day, a month or not at all. A shorter time deletes only when Settings closes, so a wrong click does no harm.
 - The picture is written right after the editor opens, as QOI rather than PNG: 25 ms instead of several hundred for a full-screen photo.
@@ -177,7 +177,7 @@ Decisions:
 **System**
 - Kliq is in the Dock only while an editor or Settings is open; otherwise it lives in the menu bar.
 - Starting Kliq while it runs opens Settings in the running one.
-- On Linux every Kliq window is an X11 window, through XWayland on Wayland, because Wayland can't place a window. That settles the earlier open question: Wayland is included, with the limits in README.md.
+- On Linux every Kliq window is an X11 window, through XWayland on Wayland, because Wayland can't place a window. That settles the earlier open question: Wayland is included, with the limits in docs/GUIDE.md.
 - The Screenshot portal packs each picture into a PNG file, which took 0.8 s for one 1920 × 1080 screen. So once the user has allowed Kliq there, `native/linux/wlr_linux.c` reads the screen from the compositor itself. Kliq looks up that permission before every capture, so taking it back stops both ways. Where the protocol is missing, a display is turned, displays differ in scale or its colors have more than 8 bits, the portal does it.
 - Hyprland needed four things, all in `native/linux/system_linux.c`: the overlay says it is a dialog, or it would be tiled and move the user's windows; Kliq takes the keyboard itself once the overlay is there, because Hyprland hands it over too early and Escape went nowhere in 5 of 6 tries; bars and cards become dialogs a quarter of a second after they appear, because Hyprland sends clicks on notifications to another window; and Settings says that the desktop gives out the keys.
 - PipeWire's clock for a sound stands still about 63 ms before its end, which once held up playing for 49 s. Kliq stops asking once everything is written and goes on by the computer's clock.
@@ -256,7 +256,7 @@ The container found four faults that compiling could not: the build script stopp
 | 4 | Scrolling capture | Done. Sticky headers are tested with generated images only; long repeated content is not tested, and Facebook itself only by the user |
 | 5 | Windows | Runs on one PC; the row at the top says what was not tried |
 | 6 | Linux | Runs under X11 and on Omarchy in a virtual machine; the row at the top says what was not tried |
-| 7 | Release | DMG for this Mac only; the rest below |
+| 7 | Release | GitHub builds and releases all three, unsigned; the rest below |
 
 ### 7. Release
 - macOS: Developer ID signing, notarization, DMG. Needs the $99/year Apple Developer account. Until then other Macs refuse to open Kliq without an override.

@@ -1,0 +1,155 @@
+# Builds and tests Kliq on every system. On main, a VERSION without a release yet becomes one.
+name: Build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  macos:
+    name: macOS (Apple silicon)
+    runs-on: macos-26
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: scripts/ci-blood.sh
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Check
+        run: blood check && blood lint
+      - name: Test
+        run: |
+          for p in kliq_core kliq kliq_native; do blood test $p; done
+          cc -std=c23 -Inative tests/mix_test.c native/mix.c -lm -o /tmp/mix && /tmp/mix
+          cc -std=c23 -Inative tests/gif_test.c native/gif.c -lm -o /tmp/gif && /tmp/gif
+      - name: Build
+        run: |
+          scripts/make-dmg.sh
+          codesign --verify --strict build/Kliq.app
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: macos
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  linux:
+    name: Linux (${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            wgpu: 95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            wgpu: 015fcdf1dbae82e614a783cc38017e5399ae0927a889fe9b69c9b664bc61b47a
+    env:
+      CLANG: clang-19
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install what Kliq is built with
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends clang-19 lld-19 libglib2.0-dev libxcb1-dev \
+            libxcb-randr0-dev libxcb-shm0-dev libxcb-composite0-dev libpng-dev libwayland-dev \
+            libxkbcommon-dev libfreetype-dev libharfbuzz-dev libfontconfig-dev libdbus-1-dev \
+            mesa-vulkan-drivers tesseract-ocr fonts-dejavu-core
+          curl -fsSL --retry 3 -o /tmp/wgpu.zip https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-${{ matrix.arch }}-release.zip
+          echo "${{ matrix.wgpu }}  /tmp/wgpu.zip" | sha256sum -c -
+          sudo unzip -q /tmp/wgpu.zip -d /usr/local
+          sudo ldconfig
+      - run: scripts/ci-blood.sh
+      - run: echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build
+        run: scripts/build-linux.sh
+      - name: Test
+        run: |
+          export BLOOD_CC="$PWD/build/linux/kliq-clang"
+          for p in kliq_core kliq kliq_native; do blood test $p; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+
+  windows:
+    name: Windows (x64)
+    runs-on: windows-2025
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          $zip = "$env:RUNNER_TEMP\blood.zip"
+          Invoke-WebRequest https://github.com/anomalyco/blood/releases/download/v0.0.26/blood-0.0.26-windows-x86_64.zip -OutFile $zip
+          if ((Get-FileHash $zip).Hash -ne '99CE754484151E748BB0A02D67C5E2889C25BA56F1B1A805A28BC4D96D3F3CBB') { throw 'Blood has another hash' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\blood"
+          "$env:RUNNER_TEMP\blood\bin" | Add-Content $env:GITHUB_PATH
+          & "$env:RUNNER_TEMP\blood\bin\blood.exe" --version
+      - name: Build
+        run: scripts\build-windows.ps1
+      - name: Test
+        run: |
+          foreach ($p in 'kliq_core', 'kliq', 'kliq_native') {
+            blood test $p
+            if ($LASTEXITCODE -ne 0) { throw "tests of $p failed" }
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: windows
+          path: dist/*.zip
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: [macos, linux, windows]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Is this version out already?
+        id: version
+        run: |
+          version=$(cat VERSION)
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" >/dev/null 2>&1; then
+            echo "v$version is out already. Put a new number in VERSION for the next release."
+          else
+            echo "new=yes" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.version.outputs.new
+        with:
+          path: files
+          merge-multiple: true
+      - name: Publish
+        if: steps.version.outputs.new
+        env:
+          TAG: ${{ steps.version.outputs.tag }}
+        run: |
+          (cd files && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          gh release create "$TAG" files/* --target "$GITHUB_SHA" --title "Kliq ${TAG#v}" --notes-file docs/RELEASE.md --generate-notes

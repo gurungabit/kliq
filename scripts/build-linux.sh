@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds dist/kliq-VERSION-linux-ARCH.tar.gz. Run it on Linux; see README.md for what it needs.
+# Builds dist/kliq-VERSION-linux-ARCH.tar.gz. Run it on Linux; see docs/BUILDING.md for what it needs.
 # wgpu-native 29 is looked for in $WGPU_NATIVE (default /usr/local): include/webgpu and lib.
 set -eu
 cd "$(dirname "$0")/.."
