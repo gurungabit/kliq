@@ -819,7 +819,7 @@ test "the card waits under the pointer, and its Trim button works" {
 
 @target(os: "macos")
 test "the window loop opens the window, uploads the pictures and gives everything back" {
-    provide { ui.WindowHost, std.sys.MemFs, std.sys.Clock.Live, QuietDesktop, OneDisplay, kliq_native.Sys, kliq_native.Ocr.Live, Disk(ROOMY), FakeStudio, kliq_native.Updater.Demo } {
+    provide { ui.WindowHost, TitleBar, std.sys.MemFs, std.sys.Clock.Live, QuietDesktop, OneDisplay, kliq_native.Sys, kliq_native.Ocr.Live, Disk(ROOMY), FakeStudio, kliq_native.Updater.Demo } {
         let s = finished()
         let r = ui.app.Runner.open_headless<Win, Msg>()
         defer r.close()
@@ -837,6 +837,8 @@ test "the window loop opens the window, uploads the pictures and gives everythin
             for job in move jobs { run_job(mut s, mut r, move job) }
             let _ = sync_textures(mut s, mut r)
         }
+        let _ = sync_bars(mut s, mut r)
+        assert s.bars.len() == 1 && s.bars[0].win == .Trim && s.bars[0].rects.len() == 4 && s.bars[0].rects[2] > 100.0
         assert r.is_open(.Trim) && !s.trim[0].texture.is_none() && s.trim[0].picture.is_empty()
         for one in s.trim[0].stills { assert !one.texture.is_none() && one.picture.is_empty() }
         s.jobs.push(.Trim { what: .Close })

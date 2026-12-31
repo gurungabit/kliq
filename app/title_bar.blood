@@ -1,0 +1,87 @@
+/// Buttons in the title bar on Windows. The system takes the top of a window for moving it, and with
+/// it every move and click there, so it has to be told where the buttons are.
+namespace kliq
+
+pub extern service TitleBar {
+    /// Gives the pointer over `rects` (x, y, w, h each, in points) to the window. Returns 0 when it can't.
+    fn buttons(host: u64, rects: [f32]) -> u32 = "kliq_bar_buttons"
+    /// 1 when a click there reaches the window instead of moving it.
+    fn clickable(host: u64, x: f32, y: f32) -> u32 = "kliq_bar_clickable"
+}
+
+/// A window's buttons, as the system was last told.
+pub struct Bar {
+    pub win: Win
+    pub host: u64
+    pub rects: Vec<f32>
+}
+
+/// What can be clicked in the title bar of `win`.
+priv fn bar_parts(win: Win) -> Vec<ui.Id> {
+    match win {
+        .Editor { .. } => {
+            let bar = ui.key("editor").child("window").child("bar")
+            [bar.child("zoom"), bar.child("buttons")]
+        }
+        .Trim => [ui.key("trim").child("window").child("bar").child("buttons")]
+        _ => []
+    }
+}
+
+pub fn bar_rects(scene: ui.Scene<Msg>, win: Win) -> Vec<f32> {
+    let rects: Vec<f32> = []
+    for id in bar_parts(win) {
+        if scene.rect_of(id) is .Some(r) && r.w > 0.0 && r.h > 0.0 {
+            for n in [r.x, r.y, r.w, r.h] { rects.push(n) }
+        }
+    }
+    rects
+}
+
+/// Tells the system about buttons that are new or have moved. Returns whether any had, because the
+/// frame they were read from may not be the last one.
+pub fn sync_bars(mut s: App, mut r: ui.app.Runner<Win, Msg>) -> bool needs { TitleBar } {
+    let wins: Vec<Win> = []
+    for e in s.editors { wins.push(.Editor { id: e.id }) }
+    if !s.trim.is_empty() { wins.push(.Trim) }
+    let old = move s.bars
+    s.bars = []
+    let changed = false
+    for win in wins {
+        let .Some(slot) = r.find_slot(win) else { continue }
+        let host = r.window_handle(win)
+        let rects: Vec<f32> = []
+        if r.take_slot(slot) is .Some(lw) {
+            rects = bar_rects(lw.session.scene, win)
+            r.restore_slot(slot, move lw)
+        }
+        let same = false
+        for b in old { if b.win == win && b.host == host && b.rects == rects { same = true } }
+        if !same {
+            // Tried again next turn.
+            if TitleBar.buttons(host, rects) == 0 { continue }
+            changed = true
+        }
+        s.bars.push(Bar { win, host, rects: move rects })
+    }
+    changed
+}
+
+/// Why the pointer doesn't reach the buttons in the title bar of `win`, or nothing when it does.
+/// The space between two groups has to go on moving the window.
+pub fn bar_problem(s: App, win: Win) -> str needs { TitleBar } {
+    for b in s.bars {
+        if b.win != win { continue }
+        let n = b.rects.len() / 4
+        if n != bar_parts(win).len() { return "${n} groups of buttons were found" }
+        for i in 0..n {
+            let (x, y, w, h) = (b.rects[i * 4], b.rects[i * 4 + 1], b.rects[i * 4 + 2], b.rects[i * 4 + 3])
+            for (px, py) in [(x + 2.0, y + 2.0), (x + w / 2.0, y + 2.0), (x + w - 2.0, y + 2.0), (x + w / 2.0, y + h / 2.0), (x + w / 2.0, y + h - 2.0)] {
+                if TitleBar.clickable(b.host, px, py) == 0 { return "a click at ${px}, ${py} moves the window" }
+            }
+            if is_windows() && TitleBar.clickable(b.host, x - 6.0, 20.0) != 0 { return "the window can't be moved at ${x - 6.0}, 20" }
+        }
+        return ""
+    }
+    "the system was not told of any"
+}

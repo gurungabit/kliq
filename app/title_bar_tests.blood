@@ -1,0 +1,51 @@
+namespace kliq
+
+/// The window loop for `turns` turns, as in `run`.
+priv fn go_round(mut s: App, mut r: ui.app.Runner<Win, Msg>, turns: u64) needs { ui.WindowHost, TitleBar } {
+    for _ in 0..turns {
+        r.wake_now()
+        let _ = r.next(mut s, shell, draw, { mut s, move m, mut cmds => update(mut s, move m, mut cmds) })
+        let _ = sync_textures(mut s, mut r)
+        let _ = sync_bars(mut s, mut r)
+    }
+}
+
+@target(os: "macos")
+test "the bar's groups cover its buttons, and follow the window's edge" {
+    provide { ui.WindowHost, TitleBar } {
+        let s = two_editors()
+        let r = ui.app.Runner.open_headless<Win, Msg>()
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+        go_round(mut s, mut r, 4)
+        assert s.bars.len() == 2
+        for i in 0..2u64 {
+            let b = s.bars[i].rects
+            assert b.len() == 8
+            // The zoom on the left, then seven buttons and Copy up to the end of the bar.
+            assert b[0] == bar_inset() && b[4] > b[0] + b[2] + 20.0
+            assert b[5] == (BAR - ICON) / 2.0 && b[7] == ICON && b[6] > ICON * 7.0 + 50.0
+            let width = if r.window(s.bars[i].win) is .Some(info) { info.w } else { 0.0 }
+            assert b[4] + b[6] == width - bar_end()
+        }
+        // Nothing moved, so there is nothing to tell. A closed window is forgotten.
+        assert !sync_bars(mut s, mut r)
+        s.leave(0)
+        go_round(mut s, mut r, 2)
+        assert s.bars.len() == 1 && s.bars[0].win == .Editor { id: 2 }
+    }
+}
+
+@target(os: "windows")
+test "Windows gives the pointer over the buttons to the window, and moves it by the rest" {
+    provide { ui.WindowHost, TitleBar } {
+        let s = two_editors()
+        let r = ui.app.Runner.open<Win, Msg>()
+        defer r.close()
+        r.set_quit_policy(.Explicit)
+        go_round(mut s, mut r, 8)
+        assert r.is_open(.Editor { id: 1 })
+        assert bar_problem(s, .Editor { id: 1 }) == ""
+        assert bar_problem(s, .Editor { id: 2 }) == ""
+    }
+}

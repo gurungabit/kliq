@@ -53,17 +53,19 @@ priv fn trim_bar(t: Trim, look: Look, mut v: ui.View<TrimMsg>) {
         v.stack("name", ui.Box { style: v.style(ui.Style { clip_children: true }) }) { mut v =>
             v.text("text", file_name(kliq_core.without_ending(t.path)), text_style(mut v, 13.0, look.muted()))
         }
-        match t.phase {
-            .Saving { stopping, .. } => {
-                v.text("saving", if stopping { "Cancelling…" } else { "Saving…" }, text_style(mut v, 13.0, look.muted()))
-                save_bar(mut v, look, t.done)
-                if !stopping { bar_button(mut v, look, "cancel", "Cancel", .Cancel) }
+        v.row("buttons", ui.Box { w: .Hug, h: .Fixed { pt: ICON }, gap: 8.0, align: .Center }) { mut v =>
+            match t.phase {
+                .Saving { stopping, .. } => {
+                    v.text("saving", if stopping { "Cancelling…" } else { "Saving…" }, text_style(mut v, 13.0, look.muted()))
+                    save_bar(mut v, look, t.done)
+                    if !stopping { bar_button(mut v, look, "cancel", "Cancel", .Cancel) }
+                }
+                .Ready => {
+                    if (t.can & kliq_native.CAN_GIF) != 0 { bar_button(mut v, look, "gif", "Save as GIF", .Save { gif: true }) }
+                    if t.can_save(false) { main_button(mut v, look, "save", "Save", .Save { gif: false }) } else { idle_button(mut v, look, "Save") }
+                }
+                _ => {}
             }
-            .Ready => {
-                if (t.can & kliq_native.CAN_GIF) != 0 { bar_button(mut v, look, "gif", "Save as GIF", .Save { gif: true }) }
-                if t.can_save(false) { main_button(mut v, look, "save", "Save", .Save { gif: false }) } else { idle_button(mut v, look, "Save") }
-            }
-            _ => {}
         }
     }
 }
@@ -235,7 +237,7 @@ pub fn Trim.words(t: Trim, over_gif: bool) -> (str, Tone) {
 
 priv fn trim_words(t: Trim, look: Look, mut v: ui.View<TrimMsg>) {
     let y = t.film_area().bottom() + RIM + 10.0
-    let gif = ui.key("trim").child("window").child("bar").child("gif")
+    let gif = ui.key("trim").child("window").child("bar").child("buttons").child("gif")
     let (text, tone) = t.words(v.hover_within(gif))
     let color = match tone {
         .Plain => look.text()

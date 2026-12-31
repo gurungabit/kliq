@@ -178,7 +178,7 @@ priv fn Check.trim_failed(mut c: Check, mut s: App) -> bool needs { kliq_native.
 }
 
 /// One turn. Returns false when everything has run.
-pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr, kliq_native.Recorder, std.sys.Stdio, std.sys.Fs } {
+pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, TitleBar, kliq_native.Capture, kliq_native.Desktop, kliq_native.Ocr, kliq_native.Recorder, std.sys.Stdio, std.sys.Fs } {
     let now = kliq_native.Desktop.now_ns()
     if now < c.after_ns { return true }
     let late = c.until_ns > 0 && now > c.until_ns
@@ -271,6 +271,10 @@ pub fn Check.turn(mut c: Check, mut s: App) -> bool needs { ui.WindowHost, kliq_
             c.go(.Copy, 300)
         }
         .Copy => {
+            if is_windows() {
+                let wrong = bar_problem(s, .Editor { id: s.editors[0].id })
+                c.say("title bar buttons", wrong.is_empty(), if wrong.is_empty() { "all of each can be clicked" } else { wrong })
+            }
             c.say("copy", s.notice is .Some(n) && n.text == "Copied", if s.notice is .Some(n) { n.text.clone() } else { "no message" })
             s.settings.folder = c.dir.clone()
             s.jobs.push(.Output { id: s.editors[0].id, what: .Save })

@@ -173,6 +173,8 @@ pub struct App {
     pub jobs: Vec<Job> = []
     /// Textures nothing draws any more.
     pub unused: Vec<(Win, ui.ImageId)> = []
+    /// The buttons in title bars that the system knows of.
+    pub bars: Vec<Bar> = []
     pub next_id: u32 = 1
     pub wake_fd: Option<i32> = .None
     pub look: Look = Look { dark: true }

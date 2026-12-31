@@ -4,6 +4,11 @@ Package {
     entry: "kliq.main"
     // What Windows shows for Kliq.exe. The icon has to be in this folder.
     windows: Windows { icon: "Kliq.ico", product: "Kliq", description: "Kliq" }
+    ffi: Ffi {
+        symbols: ["kliq_bar_*"]
+        common: Link { c_sources: ["title_bar.c"], c_flags: ["-std=c23", "-O2", "-Wall", "-Wextra"] }
+        windows: Link { libs: ["user32"] }
+    }
     deps: [
         Dep { name: "kliq_core" }
         Dep { name: "kliq_native", allow_ffi: true }

@@ -115,20 +115,23 @@ priv fn title_bar(e: Editor, look: Look, mut v: ui.View<EditMsg>) {
         let quiet = v.style(ui.Style { font: ui.Font { size_pt: 13.0 }, bg: .Some(ui.Color.clear()), hover_bg: .Some(ui.Color.clear()), color: .Some(look.muted()), hover_color: .Some(look.text()) })
         v.button_box("zoom", "${(e.zoom * e.scale * 100.0 + 0.5).to_u64()}%", .Hug, .Fixed { pt: 28.0 }, quiet, .Fit)
         v.space()
-        icon_button(mut v, look, "undo", "Undo", "arrow.uturn.backward", if e.doc.can_undo() { .Idle } else { .Disabled }, { mut c, st => paint_turn(mut c, st, false) }, .Undo)
-        icon_button(mut v, look, "redo", "Redo", "arrow.uturn.forward", if e.doc.can_redo() { .Idle } else { .Disabled }, { mut c, st => paint_turn(mut c, st, true) }, .Redo)
-        v.spacer("gap", .Fixed { pt: 14.0 }, .Fixed { pt: 1.0 })
-        if e.hiding {
-            busy_button(mut v, look, "hide", "Looking for private details")
-        } else {
-            icon_button(mut v, look, "hide", "Hide private details", "eye.slash", .Idle, { mut c, st => paint_hide(mut c, st) }, .Do { what: .Hide })
+        // One group, whose place Windows is told; see `title_bar.blood`.
+        v.row("buttons", ui.Box { w: .Hug, h: .Fixed { pt: ICON }, gap: 2.0, align: .Center }) { mut v =>
+            icon_button(mut v, look, "undo", "Undo", "arrow.uturn.backward", if e.doc.can_undo() { .Idle } else { .Disabled }, { mut c, st => paint_turn(mut c, st, false) }, .Undo)
+            icon_button(mut v, look, "redo", "Redo", "arrow.uturn.forward", if e.doc.can_redo() { .Idle } else { .Disabled }, { mut c, st => paint_turn(mut c, st, true) }, .Redo)
+            v.spacer("gap", .Fixed { pt: 14.0 }, .Fixed { pt: 1.0 })
+            if e.hiding {
+                busy_button(mut v, look, "hide", "Looking for private details")
+            } else {
+                icon_button(mut v, look, "hide", "Hide private details", "eye.slash", .Idle, { mut c, st => paint_hide(mut c, st) }, .Do { what: .Hide })
+            }
+            icon_button(mut v, look, "backdrop", "Background", "inset.filled.rectangle", if e.backing_open || e.backdrop() is .Some(_) { .On } else { .Idle }, { mut c, st => paint_backdrop(mut c, st) }, .Backdrop { m: .Panel })
+            icon_button(mut v, look, "read", "Copy text", "text.viewfinder", .Idle, { mut c, st => paint_read(mut c, st) }, .Do { what: .Text })
+            icon_button(mut v, look, "pin", "Pin to screen", "pin", .Idle, { mut c, st => paint_pin(mut c, st) }, .Do { what: .Pin })
+            icon_button(mut v, look, "save", "Save", "square.and.arrow.down", .Idle, { mut c, st => paint_save(mut c, st) }, .Do { what: .Save })
+            v.spacer("gap 2", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
+            main_button(mut v, look, "copy", "Copy", .Do { what: .Copy })
         }
-        icon_button(mut v, look, "backdrop", "Background", "inset.filled.rectangle", if e.backing_open || e.backdrop() is .Some(_) { .On } else { .Idle }, { mut c, st => paint_backdrop(mut c, st) }, .Backdrop { m: .Panel })
-        icon_button(mut v, look, "read", "Copy text", "text.viewfinder", .Idle, { mut c, st => paint_read(mut c, st) }, .Do { what: .Text })
-        icon_button(mut v, look, "pin", "Pin to screen", "pin", .Idle, { mut c, st => paint_pin(mut c, st) }, .Do { what: .Pin })
-        icon_button(mut v, look, "save", "Save", "square.and.arrow.down", .Idle, { mut c, st => paint_save(mut c, st) }, .Do { what: .Save })
-        v.spacer("gap 2", .Fixed { pt: 8.0 }, .Fixed { pt: 1.0 })
-        main_button(mut v, look, "copy", "Copy", .Do { what: .Copy })
     }
 }
 
