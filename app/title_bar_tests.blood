@@ -47,5 +47,11 @@ test "Windows gives the pointer over the buttons to the window, and moves it by 
         assert r.is_open(.Editor { id: 1 })
         assert bar_problem(s, .Editor { id: 1 }) == ""
         assert bar_problem(s, .Editor { id: 2 }) == ""
+        // Left to itself, Windows takes all but the lowest points of each button for moving the window.
+        assert TitleBar.buttons(s.bars[0].host, []) == 1
+        assert bar_problem(s, .Editor { id: 1 }).ends_with("moves the window")
+        s.bars.clear()
+        go_round(mut s, mut r, 1)
+        assert bar_problem(s, .Editor { id: 1 }) == ""
     }
 }
